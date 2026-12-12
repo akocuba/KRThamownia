@@ -1,0 +1,40 @@
+HAMOWNIA — URUCHOMIENIE I TESTY
+
+Windows
+  EXE nie jest wersjonowany. Po zbudowaniu znajdziesz go w dist\hamownia.exe.
+  Ze źródeł: Python 3.13 z Tkinterem. W katalogu projektu wykonaj:
+    python -m venv .venv
+    .\.venv\Scripts\python -m pip install -r requirements.txt
+    .\.venv\Scripts\python hamownia.py
+  Budowanie EXE:
+    .\.venv\Scripts\python -m PyInstaller --clean --noconfirm hamownia.spec
+
+Arduino
+  W Arduino IDE wybierz model swojej płytki i jej port COM.
+  Zainstaluj HX711 Arduino Library (bogde) 0.7.5 przez menedżer bibliotek.
+  Otwórz hamownia_arduino_gotowy\hamownia_arduino_gotowy.ino i wybierz Wgraj.
+  Do symulacji na drugiej płytce służy hamownia_arduino_mock.
+  Ustawienia istniejącego stanowiska: DOUT 6, SCK 5, Hall 2, jeden magnes na obrót,
+  214,4 jednostki na gram. Kompilację sprawdzono dla Uno / ATmega328P.
+  Przy starcie i po poleceniu tary pozostaw nieobciążony tensometr na 20 odczytów.
+  PC potwierdzi zakończenie tary po odebraniu TARE_OK.
+
+Pomiar i CSV
+  Wybierz port, połącz, ustaw długość ramienia w metrach i rozpocznij pomiar.
+  Próbki od 300 RPM trafiają do sesji. Stop zachowuje je do zapisu.
+  Pole G zachowuje znak. Do wyliczenia siły domyślnie używana jest wartość bezwzględna.
+  Nowy firmware wysyła MS (millis odczytu), SEQ (numer wysłanej ramki)
+  oraz STATE (OK, TARING lub STALE). Do zapisu trafiają tylko ważne próbki.
+  Dla pierwszej ramki czas sesji uwzględnia odstęp od Startu do odbioru na PC.
+  Kolejne odstępy pochodzą z zegara urządzenia. Braki SEQ są zliczane.
+  Stary format RPM/G pozostaje obsługiwany z czasem odbioru na PC.
+  Starszy firmware nie przesyła stanu HX711 ani potwierdzenia tary.
+  CSV zachowuje separator średnik, UTF-8 z BOM i pierwotne osiem kolumn.
+  Na końcu dodano device_ms i device_seq. Dla starego firmware są puste.
+  Do porównania wykresów można wczytywać także poprzednie CSV.
+
+Testy w katalogu projektu
+    python -m unittest discover -s tests -v
+  Testy aplikacji używają kontrolowanego portu i zastępników widżetów.
+  Testy obu szkiców wymagają g++ z obsługą C++17 w PATH. Przy jego braku
+  unittest wyświetla dwa pominięcia. Sprzęt USB nie jest potrzebny.

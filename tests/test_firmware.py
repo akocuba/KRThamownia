@@ -1,0 +1,33 @@
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+FIXTURES = Path(__file__).parent / "firmware"
+
+
+@unittest.skipUnless(shutil.which("g++"), "requires g++")
+class Firmware(unittest.TestCase):
+    def simulate(self, mock=False):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "sketch.exe"
+            args = ["g++", "-std=c++17", "-I", str(FIXTURES)]
+            if mock:
+                args.append("-DMOCK_SKETCH")
+            subprocess.run([*args, str(FIXTURES / "simulate.cpp"), "-o", str(exe)], check=True)
+            return subprocess.check_output([str(exe)], text=True)
+
+    def test_sensor_lifecycle(self):
+        startup, rest = self.simulate().split("AFTER_REQUEST")
+        self.assertIn("STATE:TARING", startup)
+        self.assertNotIn("TARE_OK", startup)
+        acquired, stale = rest.split("NO_SENSOR")
+        self.assertIn("TARE_OK", acquired)
+        self.assertRegex(acquired, r"G:1000(?:\.0)?;.*STATE:OK")
+        self.assertIn("STATE:STALE", stale.splitlines()[-1])
+
+    def test_mock_protocol(self):
+        output = self.simulate(mock=True)
+        self.assertIn("TARE_OK", output)
+        self.assertRegex(output, r"MS:\d+;SEQ:\d+;STATE:OK")

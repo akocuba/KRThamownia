@@ -21,11 +21,11 @@ Arduino
 
 Pomiar i CSV
   Wybierz port, połącz, ustaw długość ramienia w metrach i rozpocznij pomiar.
-  Próbki od 300 RPM trafiają do sesji. Stop zachowuje je do zapisu.
+  Próbki od 300 RPM trafiają do pomiaru. Stop zachowuje je do zapisu.
   Pole G zachowuje znak. Do wyliczenia siły domyślnie używana jest wartość bezwzględna.
   Nowy firmware wysyła MS (millis odczytu), SEQ (numer wysłanej ramki)
   oraz STATE (OK, TARING lub STALE). Do zapisu trafiają tylko ważne próbki.
-  Dla pierwszej ramki czas sesji uwzględnia odstęp od Startu do odbioru na PC.
+  Dla pierwszej ramki czas pomiaru uwzględnia odstęp od Startu do odbioru na PC.
   Kolejne odstępy pochodzą z zegara urządzenia. Braki SEQ są zliczane.
   Stary format RPM/G pozostaje obsługiwany z czasem odbioru na PC.
   Starszy firmware nie przesyła stanu HX711 ani potwierdzenia tary.

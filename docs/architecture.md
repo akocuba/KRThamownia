@@ -1,0 +1,540 @@
+# Architektura Hamowni
+
+Dokument rozwija [decyzję o pilocie](adr/0001-pilot-rust.md) i [podział odpowiedzialności między pakietami](adr/0007-cztery-pakiety.md). Opisuje uzgodniony zakres pilota. [Słownik](../GLOSSARY.md) definiuje pojęcia pomiarowe.
+
+[Plan pilota](plan-pilota.md) opisuje sześć etapów i warunki ich ukończenia. [Kryteria pilota](kryteria-pilota.md) służą do osobnej decyzji o zastąpieniu Pythona.
+
+## Granice systemu
+
+Jeden operator korzysta z jednego komputera i jednego stanowiska. Aplikacja obsługuje maksymalnie jedno aktywne połączenie z Arduino i jeden aktywny pomiar. W trakcie jednej próby stanowiskowej operator może kolejno rozpocząć i zakończyć kilka pomiarów.
+
+Aplikacja służy do pomiaru i diagnostyki. Operator może zlecić tarowanie i reset wskazania RPM. Sterowanie obciążeniem, przepustnicą i zabezpieczeniami stanowiska pozostaje poza zakresem pilota.
+
+Rdzeń obliczeń korzysta z wielkości fizycznych niezależnie od technologii czujnika. Firmware wyznacza RPM. Aplikacja nie wymaga wyboru czujnika przez operatora. Wymiana czujnika przy zachowaniu znaczenia, jednostek i czasu odniesienia odczytów nie zmienia reguł obliczania momentu i mocy.
+
+## Pomiar i zdalna diagnostyka
+
+Najpierw rejestrujemy strumień obecnego firmware i porównujemy Pythona z Rustem na tym samym wejściu. Następnie, bez czekania na gotowe GUI, rozszerzamy firmware zgodnie z [ADR-0003](adr/0003-diagnostyka-czujnikow.md).
+
+- Płytka na stanowisku według operatora nadal wysyła starsze ramki RPM/G. Dla tego formatu obsługujemy odbiór, zapis sesji, diagnostykę, odtwarzanie i testy porównawcze z Pythonem. Nie możemy potwierdzić świeżości obciążenia ani zakończenia tary.
+- Firmware w repozytorium wysyła również MS, SEQ i STATE. Pełna obsługa operatora wymaga protokołu pozwalającego potwierdzić gotowość.
+- Przyszłe rozszerzenie diagnostyczne wprowadza [jawną wersję protokołu, wersję firmware oraz listę możliwości](adr/0008-wersjonowanie-protokolu.md). Oba dotychczasowe formaty pozostają bez przypisanej przez nas fikcyjnej wersji.
+
+Po połączeniu i wykryciu restartu adapter na żywo inicjuje [identyfikację urządzenia](protocol.md#identyfikacja-urządzenia) komendą `V`. Wersja protokołu określa sposób interpretacji danych, a 16-bitowa maska `Capabilities` dostępne funkcje. Jawnie nieobsługiwana wersja blokuje pomiar i automatyczne komendy. Operator otrzymuje ostrzeżenie, a zapis surowych danych trwa, o ile działa zapis sesji. Podczas odtwarzania identyfikacja pochodzi z pliku.
+
+```mermaid
+flowchart TD
+    A["Arduino"] --> P["Podstawowe dane pomiarowe"]
+    A -.-> H["Diagnostyka impulsów obrotowych"]
+    A -.-> X["Dodatkowe dane HX711"]
+    P --> R["Rejestracja odebranych bajtów na PC"]
+    H --> R
+    X --> R
+    R --> N["Niezmienne dane źródłowe sesji"]
+    N --> B["Analiza z ustawieniami odniesienia"]
+    N --> C["Analiza z innymi ustawieniami"]
+```
+
+W sesji zapisujemy dostępne informacje o sposobie wyznaczania RPM, w tym rodzaj czujnika, liczbę impulsów na obrót, metodę i parametry przetwarzania sygnału. W rozszerzonym protokole źródłem jest deklaracja firmware w odpowiedzi na `V` po połączeniu i po wykrytym restarcie. Deklaracja opisuje konfigurację firmware. Fizyczne wskazania sprawdzamy [na stanowisku](kryteria-pilota.md#weryfikacja-wskazań-rpm). Brak danych nie uprawnia do przypisania czujnika na podstawie samego pola RPM.
+
+Przerywane strzałki oznaczają niezależnie włączane źródła [diagnostyki szczegółowej](protocol.md#diagnostyka-szczegółowa). Domyślnie oba są wyłączone. Automatyczny zapis odebranych bajtów działa niezależnie od tego ustawienia. W pilocie zachowujemy tekst i 115200 bit/s. Na sprzęcie sprawdzimy kompletność danych, rozdzielczość czasową i wpływ diagnostyki na pomiar podstawowy przed ewentualną zmianą kodowania.
+
+Ryzyko zgodności wykryte w [szkicu stanowiska](../hamownia_arduino_gotowy/hamownia_arduino_gotowy.ino) i [symulatorze](../hamownia_arduino_mock/hamownia_arduino_mock.ino) dotyczy jednobajtowych komend. Oba rozpoznają R wewnątrz hipotetycznego zapytania VERSION? jako reset RPM. Reakcji starszego firmware na stanowisku nie znamy.
+
+## Organizacja Cargo Workspace
+
+Wirtualny Cargo Workspace ma manifest `rust/Cargo.toml` i cztery pakiety w `rust/crates/`. Python, szkice Arduino i dotychczasowe testy pozostają w obecnych katalogach. Jeden wspólny `rust/Cargo.lock` przechowujemy w Git. Aktualizacje zależności podlegają przeglądowi i testom. Po utworzeniu workspace standardowe polecenie testów CI z katalogu repozytorium to `cargo test --workspace --locked --manifest-path rust/Cargo.toml`.
+
+| Pakiet | Odpowiedzialność |
+|---|---|
+| `hamownia-core` | Domena i przypadki użycia wspólne dla obu programów |
+| `hamownia-infrastructure` | Wspólne adaptery, w tym dostęp do portu COM i plików sesji |
+| `hamownia-desktop` | GUI operatora oraz dobór i połączenie komponentów aplikacji desktopowej |
+| `hamownia-cli` | Polecenia, wyniki tekstowe i JSON, kody zakończenia oraz dobór komponentów dla wybranej operacji |
+
+Moduły grupujemy według odpowiedzialności. Przykładowe nazwy to `domain::measurement`, `domain::session` i `domain::quality`. Wydzielamy je w miarę pojawiania się kodu. Udostępniamy tylko operacje i typy potrzebne odbiorcom. Angielskie nazwy z kodu zachowujemy w polskiej dokumentacji. Komentarze w kodzie piszemy po angielsku. GUI i ustawienia operatora są po polsku.
+
+### Dobór bibliotek
+
+Wybrana biblioteka trafia do manifestu pakietu dopiero wraz z pierwszą funkcją, która jej potrzebuje. Wersje dobieramy przy implementacji i sprawdzamy na Windows. Tabela opisuje plan wykorzystania zależności.
+
+| Pakiet lub obszar | Biblioteki i ich rola |
+|---|---|
+| `hamownia-core` | Obliczenia i stan korzystają ze standardowej biblioteki Rusta. `thiserror` pomaga implementować standardowe kontrakty typowanych błędów w pakietach, które ich potrzebują. |
+| `hamownia-infrastructure` | `serialport` do synchronicznej obsługi portu i wyszukiwania urządzeń, `rusqlite` z opcją `bundled` do plików sesji, `serde` i `toml` do ustawień. |
+| `hamownia-desktop` | `eframe` do uruchomienia okna, `egui` do interakcji i `egui_plot` do wykresów. |
+| `hamownia-cli` | `clap` z opcją `derive` do argumentów, `serde` i `serde_json` do odpowiedzi. `try_parse()` umożliwia obsługę błędów zgodnie z kontraktem CLI. Pomoc i wyświetlenie wersji to poprawne wywołania. |
+| Logi obu programów | `tracing` rejestruje zdarzenia z polami, `tracing-subscriber` filtruje i formatuje wpisy, `tracing-appender` odpowiada za pliki i rotację. Konfigurację inicjujemy przy uruchomieniu programu. |
+| Testy | `proptest` w pakietach z testami właściwości i `egui_kittest` w aplikacji desktopowej jako zależności testowe. |
+
+Przy wprowadzaniu `thiserror` pokażemy ręczną implementację prostego błędu i omówimy, co zastępuje makro.
+
+### Wersjonowanie
+
+Aplikacja (wspólne wydanie GUI i CLI) oraz firmware mają niezależne wersje według [SemVer](https://semver.org/lang/pl/). W pilocie stosujemy `0.x.y`. Przed wydaniem 1.0 określimy publiczne gwarancje zgodności, w tym dla CLI, odczytu danych i komunikacji ze stanowiskiem. O współpracy z urządzeniem decydują [protokół i obsługiwane funkcje](protocol.md). Poprawka wykresu może wymagać wydania samej aplikacji.
+
+Protokół stanowiska, schemat pliku sesji, algorytm obliczeniowy i schemat JSON CLI mają osobne rosnące numery całkowite. Numer algorytmu zmieniamy przy zmianie reguł wpływających na wyniki. Dla JSON CLI zwiększamy `schema_version` wyłącznie przy zmianach niezgodnych ze starszymi odbiorcami. Zachowujemy rozpoznawanie wcześniejszych ramek bez jawnej wersji.
+
+Każda kompilacja aplikacji zawiera identyfikator commita Git i profil kompilacji. Przy lokalnych zmianach źródeł dodajemy oznaczenie `dirty`, ponieważ sam commit nie wystarcza do odtworzenia takiej kompilacji. Dane te wraz z wersją aplikacji udostępniamy w GUI, CLI, metadanych sesji i paczce diagnostycznej.
+
+### Composition Root
+
+Każdy program ma własne miejsce inicjalizacji, w którym dobiera konkretne adaptery i łączy je z logiką aplikacji. Przy odtwarzaniu sesji CLI korzysta z czytnika pliku i zapisanej osi czasu bez otwierania portu COM. Przy pracy na żywo GUI korzysta z adaptera urządzenia po wybraniu połączenia. Wspólne funkcje tworzące komponenty mogą służyć obu programom. Reguły dopuszczenia Startu i obliczenia pozostają w `hamownia-core`.
+
+### Kontrola jakości Rusta
+
+Wszystkie cztery pakiety dziedziczą reguły z `[workspace.lints]` przez `[lints]` z `workspace = true`. Reguła `unsafe_code = "forbid"` dotyczy własnego kodu Rusta. Zależności zewnętrzne mogą wewnętrznie korzystać z `unsafe`.
+
+Po utworzeniu workspace uruchamiamy z katalogu `rust/`:
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+```
+
+Stosujemy standardowy styl rustfmt i domyślne reguły Clippy uzupełnione o `clippy::unwrap_used` i `clippy::expect_used`. Dla testów włączamy w `clippy.toml` opcje `allow-unwrap-in-tests` i `allow-expect-in-tests`. W kodzie produkcyjnym wyjątek wymaga lokalnego uzasadnienia zgodnego z [zasadami obsługi błędów](#obsługa-błędów). W CI ostrzeżenia powodują niepowodzenie kontroli. Grupy `pedantic` oraz `restriction` pozostają poza globalnym zestawem.
+
+Publiczne kontrakty o nieoczywistym zachowaniu opisujemy po angielsku w Rustdoc. Wyjaśniamy istotne jednostki, warunki brzegowe, znaczenie wyników i błędów. Tam, gdzie przykład ułatwia poprawne użycie API, sprawdzamy go jako doctest (`cargo test --workspace --doc --locked` z katalogu `rust/`). Nie ustalamy procentowego progu pokrycia dokumentacją.
+
+Po zmianach zależności oraz okresowo w CI uruchamiamy `cargo-deny`. Sprawdzamy opublikowane ostrzeżenia dotyczące bibliotek, pochodzenie pakietów i zgodność licencji z konfiguracją projektu. Wyniki kontroli licencji raportujemy do przeglądu. Sama obecność kilku wersji zależności nie blokuje pracy. Narzędzie służy wyłącznie do kontroli projektu.
+
+### Kontrola granic
+
+Graf poniżej wyznacza dozwolone bezpośrednie zależności między pakietami. Test architektury w CI sprawdzi deklaracje w manifestach i graf rozwiązywany przez Cargo na podstawie `cargo metadata --format-version 1 --locked` z katalogu `rust/`. Przy ocenie zależności rozróżni kod produkcyjny i testowy. Przykładowe naruszenia to dodanie biblioteki portu COM lub GUI do rdzenia oraz zależność CLI od aplikacji desktopowej. Sprawdzamy także, czy testy `hamownia-core` działają samodzielnie.
+
+## Zależności i odtwarzanie
+
+```mermaid
+flowchart TD
+    desktop["hamownia-desktop"] --> core["hamownia-core"]
+    cli["hamownia-cli"] --> core
+    desktop --> infra["hamownia-infrastructure"]
+    cli --> infra
+    infra --> core
+    desktop --> gui["egui, eframe, egui_plot"]
+```
+
+Strzałka prowadzi od pakietu do jego zależności. W jednym Cargo Workspace obie aplikacje korzystają z tych samych reguł protokołu, obliczeń i obsługi sesji i pomiarów. GUI przekazuje polecenia i prezentuje wyniki. CLI umożliwia prześledzenie drogi od wejścia do wyniku bez okna i podłączonego Arduino. Udostępnia tekst, stabilny JSON oraz udokumentowane kody zakończenia.
+
+Plik sesji ze stanowiska ma umożliwić autorowi zbadanie problemu na innym komputerze. Dla każdej istotnej operacji pomiarowej trzeba móc ustalić, jakie dane i reguły doprowadziły do wyniku lub pominięcia odczytu.
+
+Każda analiza korzysta z niezmienionych danych źródłowych sesji i daje osobny wynik. Zachowujemy znak odczytu obciążenia. W wariancie zgodnym z Pythonem wartość bezwzględną stosujemy przy obliczaniu siły. Docelowa reguła wykorzystania znaku i przyczyny ujemnych wskazań pozostają otwarte. Ponowne obliczenia są możliwe tylko w zakresie informacji zapisanych przez stanowisko i aplikację.
+
+## Rdzeń i adaptery
+
+Zgodnie z [ADR-0006](adr/0006-rdzen-i-adaptery.md) oddzielamy odpowiedzialności logiczne. Poniższe nazwy modułów i typów są projektowane.
+
+| Obszar | Odpowiedzialność | Kierunek zależności |
+|---|---|---|
+| Domena | Wielkości fizyczne, obliczenia, reguły kwalifikacji próbek i oceny jakości | Bez zależności od interfejsów użytkownika, sprzętu, zegara systemowego i plików |
+| Logika aplikacji | Obsługa poleceń i zdarzeń, przebieg sesji i pomiarów, koordynacja analiz i porównań | Korzysta z domeny i określa kontrakty wejść oraz działań |
+| Powłoka i adaptery | Dostarczanie wejść, realizacja działań, raportowanie rezultatów, komunikacja z otoczeniem | Korzystają z kontraktów rdzenia i bibliotek technicznych |
+| GUI i CLI | Tłumaczenie żądań operatora lub skryptu na polecenia, prezentacja wyników | Korzystają ze wspólnych przypadków użycia |
+
+Port oznacza kontrakt na granicy aplikacji. Może nim być funkcja przyjmująca polecenie albo typ opisujący działanie. Stosujemy `trait`, gdy wymienność implementacji lub wspólne zachowanie dają konkretną korzyść.
+
+### Granica protokołu i odtwarzania
+
+W `hamownia-infrastructure` moduł `serial` obsługuje port i przenosi bajty. `session_file` rejestruje porcje przed interpretacją, także przy błędach parsera. `arduino_protocol` składa ramki, interpretuje komunikaty i koduje polecenia bez dostępu do portu. `replay` dostarcza zapisane porcje oraz pozostałe zdarzenia w kolejności z pliku. Obie ścieżki korzystają z tego samego parsera.
+
+```mermaid
+flowchart TD
+    S["serial"] --> R["Rejestracja porcji przed parsowaniem"]
+    R --> F["session_file"]
+    R --> P["arduino_protocol"]
+    F --> L["replay"]
+    L -->|Odebrane bajty| P
+    L -->|Pozostałe wejścia w kolejności sesji| A["hamownia-core"]
+    P -->|Zdarzenia niezależne od Arduino| A
+    A --> D["Analysis i wyniki"]
+```
+
+`hamownia-core` odpowiada za `Analysis`, w tym kwalifikację próbek i obliczenia. Otrzymuje znaczenie zdarzeń wraz z czasem i powiązaniem ze źródłem. Dla STALE adapter przekazuje niedostępność świeżego obciążenia i zachowuje dostępne RPM. Dla TARE_OK przekazuje fakt zakończenia tary. Szczegóły pisowni pól i komend pozostają w adapterze.
+
+### Przebieg operacji
+
+`Command` to żądanie kierowane do rdzenia, które reguły aplikacji mogą odrzucić. `Event` opisuje zaobserwowany fakt. `Effect` opisuje pracę zewnętrzną zleconą przez rdzeń powłoce. Samo utworzenie opisu nie wykonuje operacji. Polecenie lub zdarzenie może zmienić stan bez zlecania jakiegokolwiek działania zewnętrznego.
+
+Poniższy diagram pokazuje przepływ informacji. Zwrócenie opisu działania nie tworzy zależności rdzenia od wykonującego je adaptera.
+
+```mermaid
+flowchart TD
+    L["Obsługa na żywo"] --> I["Uporządkowane polecenia i zdarzenia"]
+    R["Odtwarzanie sesji lub test"] --> I
+    I --> A["Logika aplikacji"]
+    A --> D["Reguły domenowe"]
+    D --> A
+    A --> V["Stan i wyniki dla GUI, CLI i testów"]
+    A --> E["Opis działania"]
+    E -->|Na żywo| X["Wykonanie przez powłokę"]
+    X -->|Wynik operacji| I
+    E -->|Odtwarzanie| C["Porównanie z historią bez sterowania sprzętem"]
+```
+
+Rdzeń może modyfikować własny stan. Nie wymaga kopiowania historii próbek przy każdym wejściu. Dla tego samego stanu początkowego, ustawień i kolejności wejść ma podejmować te same decyzje. Kolejność ma znaczenie także przy jednakowych znacznikach czasu.
+
+### Przykład weryfikacji granicy
+
+1. Operator żąda tary podczas pomiaru. Rdzeń odmawia i nie zleca wysyłki.
+2. Przy połączonym, gotowym urządzeniu poza pomiarem rdzeń może zlecić tarę. Na żywo adapter tłumaczy to działanie na komendę urządzenia i zgłasza wynik wysyłki. Błąd wysyłki nie może dać potwierdzenia zakończenia tary.
+3. Sukces wysyłki, odebranie TARE_OK i świeża ramka OK to odrębne fakty. W aktualnym protokole samo TARE_OK nie wystarcza do dopuszczenia Startu.
+4. Podczas odtwarzania ponownie wyznaczamy działania, a rezultaty operacji i bajty urządzenia pochodzą z pliku sesji. Sprawdzamy, że żadne żądanie z historii nie trafia do fizycznego portu COM.
+
+## Runtime i własność danych
+
+Zgodnie z [ADR-0009](adr/0009-runtime-pomiaru.md) oba programy korzystają z tych samych bibliotek, lecz każdy proces ma własny stan i dobiera sposób wykonania do zadania. Poniższe strzałki pokazują przepływ informacji podczas pomiaru na żywo. Każdy kierunek może wymagać innej polityki dostarczania wiadomości.
+
+```mermaid
+flowchart TD
+    G["Main Thread — egui"] -->|Polecenia operatora| M["Measurement Thread — serial, arduino_protocol, Core"]
+    M -->|Snapshot i ostrzeżenia| G
+    M -->|Sample Batch| G
+    M -->|Porcje bajtów i historia zdarzeń| S["Storage Thread — zapis i synchronizacja"]
+    S -->|Stan zapisu i błędy| M
+```
+
+`Measurement Thread` jest jedynym właścicielem otwartego portu COM oraz modyfikowalnego stanu bieżącej sesji i pomiaru. Otwiera port, odbiera i wysyła bajty oraz zamyka połączenie. Każda strzałka oznacza osobny kanał logiczny. Polecenia, dane do zapisu, potwierdzenia zapisu, stan i porcje próbek mają różne wymagania dotyczące dostarczenia.
+
+Początkowy limit oczekiwania na odczyt wynosi 20 ms. Po upływie limitu bez danych wątek sprawdza polecenia i wraca do odczytu. Parser zachowuje fragment ramki. Ostrzeżenie po sekundzie ciszy ma osobny licznik. Na Windows sprawdzimy odbiór ramki podzielonej przerwą dłuższą niż 20 ms i czas reakcji na Stop przy milczącym urządzeniu oraz ciągłym napływie danych.
+
+Właściciel pomiaru nadaje wejściom rosnący numer w ramach sesji zgodnie z kolejnością obsługi. Numer odróżnia także wejścia z tym samym czasem. Zachowujemy osobno czas odbioru i SEQ urządzenia. Po odebraniu porcji bajtów przekazujemy jej kopię do kolejki zapisu przed parsowaniem. Parser może korzystać z oryginalnego bufora. To prosty punkt wyjścia przy obecnej przepustowości portu.
+
+Kanały mają ograniczoną pojemność. Polecenia Start i Stop oraz istotne błędy nie mogą znikać bez informacji dla operatora. Zaczynamy od `std::thread` i ograniczonych kolejek `std::sync::mpsc::sync_channel`. Wątek pomiarowy przekazuje dane do zapisu przez `try_send`. Zwykła kolejka FIFO nie zastępuje starszego stanu najnowszym. Sposób dostarczania `Snapshot` oraz pojemności kolejek pozostają do ustalenia. Dodatkową bibliotekę kanałów rozważymy przy wykazanej potrzebie.
+
+Jeżeli kolejka zapisu jest pełna, `Measurement Thread` zgłasza błąd zapisu bez czekania na wolne miejsce. Kończy przekazywanie danych do ciągłej rejestracji tej sesji i oznacza zapis jako niekompletny. Zachowujemy już utrwalone dane. Późniejsze potwierdzenie zapisu wcześniejszej porcji nie usuwa ostrzeżenia. Pomiar i podgląd trwają zgodnie z [zasadami obsługi błędu zapisu](#rejestracja-i-odzyskiwanie). Nie wznawiamy rejestracji automatycznie.
+
+Test zatrzymuje odbiorcę małej kolejki, doprowadza do jej przepełnienia i sprawdza dalszy odbiór próbek oraz obsługę Stop. Po odblokowaniu odbiorcy zapis nadal musi być oznaczony jako niekompletny.
+
+GUI odświeża się niezależnie od odbioru. Osobno otrzymuje aktualny stan (`Snapshot`) oraz kolejne porcje próbek wykresu (`Sample Batch`). Nowsze wskazanie może zastąpić poprzednie. Pominięcie pośredniego odświeżenia nie usuwa próbek z historii. Początkowy cel do sprawdzenia podczas pracy to do 20–30 odświeżeń na sekundę przy zmieniających się danych.
+
+Wczytanie wyniku historycznego do porównania podczas pomiaru powinno być możliwe bez ponownego przetworzenia całego strumienia. Na początek nie tworzymy stałego `Analysis Thread`. Sprawdzimy responsywność na realistycznych plikach. Kosztowna analiza nie powinna blokować `Measurement Thread`.
+
+### Zgodność GUI i CLI
+
+Oba programy korzystają ze wspólnej implementacji `Replay`, parsera i `Analysis`. CLI może przetwarzać plik sekwencyjnie w jednym wątku. Dla automatycznych testów i diagnostyki CLI ma też umożliwiać wykrywanie portów, sprawdzenie urządzenia i rejestrację sesji przez ten sam runtime co GUI. Dany port otwiera jeden proces naraz. Zajęty port zgłaszamy wywołującemu. Analiza pliku działa bez otwierania portu i bez komunikacji z działającym GUI.
+
+Interfejsy odpowiadają za dobór wejścia i prezentację, a wspólne biblioteki za reguły i domyślne ustawienia pomiarowe. Automatyczny test przechodzi przez oba interfejsy dla tej samej sekwencji wejść i wersji algorytmu. Sprawdza zgodność ustawień domyślnych oraz porównuje przyjęte próbki, ich czasy, powody pominięć, maksima i ostrzeżenia przed formatowaniem wyników. Powtarzamy test z jawnie podaną konfiguracją. Pierwotny wynik historyczny i ponowna analiza z innymi ustawieniami mogą się różnić.
+
+### Potwierdzenie zapisu i Graceful Shutdown
+
+Rozróżniamy przyjęcie do kolejki, zapis do pliku, udaną synchronizację z nośnikiem i błąd. Potwierdzenia synchronizacji mogą być zbiorcze. Samo wysłanie wiadomości do `Storage Thread` nie uprawnia GUI do pokazania „Zapisano”.
+
+Przy normalnym zamykaniu kończymy aktywny pomiar, zatrzymujemy odbiór i przekazujemy ostatnie dane sesji. `Storage Thread` opróżnia kolejkę i synchronizuje plik. Po potwierdzeniu wyniku aplikacja zwalnia zasoby i kończy pracę wątków. Po udanym zapisie GUI zamyka się bez pytania. Podczas oczekiwania pozostaje responsywne i pokazuje postęp. Jeśli zapis się nie udał, operator może zapisać dostępne wyniki w innym miejscu, zamknąć mimo ostrzeżenia lub anulować zamknięcie okna. Anulowanie nie wznawia zakończonego pomiaru. Zapis odzyskanych wyników nie przywraca brakujących bajtów sesji.
+
+### Obsługa błędów
+
+Wskazujemy, która operacja się nie udała, znaną przyczynę i wpływ na dalszą pracę. Jeśli przyczyna pozostaje nieznana, podajemy zaobserwowany problem. Przykładowo pełna kolejka nie dowodzi awarii dysku. Informacja musi dotrzeć do GUI lub CLI również wtedy, gdy zawiodła sama ścieżka zapisu. Dla rzadkich błędów zaczynamy od prostej reakcji i czytelnego komunikatu. Rozbudowę mechanizmów odzyskiwania uzasadniamy skutkami awarii lub doświadczeniami ze stanowiska.
+
+Dla przewidywalnych niepowodzeń stosujemy `Result`. Odrębne typy błędów wprowadzamy tam, gdzie odbiorca potrzebuje rozróżnienia, np. dla pomiaru, protokołu, pliku sesji i urządzenia. Typy błędów bibliotek pozostają w adapterach. W kodzie produkcyjnym każde `unwrap()` lub `expect()` wymaga wskazania, dlaczego konstrukcja programu wyklucza `Err` lub `None`. W testach dopuszczamy przerwanie testu, gdy oczekiwany sukces nie nastąpił.
+
+GUI pokazuje krótki komunikat po polsku, umożliwia rozwinięcie szczegółów technicznych i skopiowanie ich do schowka. Log techniczny rejestruje również problemy sprzed rozpoczęcia sesji. Zdarzenia potrzebne do odtworzenia pomiaru pozostają w pliku sesji. W `tracing-appender` ustawiamy rotację dzienną i początkowy limit 14 plików technicznych. Sprawdzimy rozmiar logów podczas prób długotrwałych. Limit dotyczy liczby plików, bez gwarancji konkretnego rozmiaru lub liczby dni historii. Rotacja nigdy nie usuwa plików sesji.
+
+### Diagnostyka zdalna
+
+GUI umożliwia przygotowanie lokalnego pakietu ZIP również wtedy, gdy problem wystąpił przed nawiązaniem połączenia. Operator widzi listę składników i wybiera, czy dołączyć jedną sesję. Pakiet obejmuje dostępne informacje potrzebne do diagnozy danego problemu, np. odpowiedni fragment logu, wersje programu i urządzenia, istotne ustawienia oraz podsumowanie braków. Przed dołączeniem pliku sesji informujemy, że zawiera również opisy i notatki. Pomijamy zbędne dane użytkownika. Operator sam decyduje o przekazaniu archiwum. Aplikacja działa lokalnie bez telemetrii zewnętrznej i automatycznej wysyłki.
+
+Po poprawnym zamknięciu plik sesji można dołączyć bezpośrednio. Bieżącą sesję można dołączyć po zatrzymaniu pomiaru bez rozłączania Arduino. Tworzymy spójną kopię przez SQLite Online Backup API. W podsumowaniu zaznaczamy, że sesja w chwili kopiowania była otwarta. Jeśli kopia się nie uda, informujemy operatora o braku sesji w pakiecie. Nie kopiujemy bezpośrednio otwartej bazy. GUI proponuje zapis ZIP na pulpicie i pozwala wybrać inne miejsce.
+
+Wpisy techniczne dotyczące sesji identyfikujemy przez `SessionId` oraz, gdy mają zastosowanie, numer pomiaru i numer zdarzenia. Identyfikatory uzupełniają istniejące wpisy. Nie generujemy wpisu dla każdej próbki ani nie powielamy surowego strumienia. Domyślnie zapisujemy `ERROR`, `WARN` i `INFO`. Na żądanie włączamy również `DEBUG`. W pilocie pomijamy `TRACE`. Rejestrujemy istotne zdarzenia i zmiany stanu, ograniczając powtarzające się komunikaty. Przykładowo rejestrujemy początek ciszy i powrót danych bez wpisu po każdym przekroczeniu limitu czasu odczytu portu.
+
+Testy obejmują pakiet bez połączenia, kopię otwartej sesji po Stop, odmowę zapisu kopii i serię timeoutów. Sprawdzamy czytelność kopii, dalszy zapis oryginału, poprawność informacji o brakach i liczbę komunikatów o tej samej przerwie.
+
+## CLI i automatyzacja
+
+`hamownia-cli` udostępnia przypadki użycia stopniowo, wraz z implementacją wspólnych bibliotek. Poniższe polecenia opisują projektowany interfejs.
+
+| Polecenie | Zadanie |
+|---|---|
+| `devices` | Lista portów i urządzeń |
+| `probe` | Sprawdzenie urządzenia i protokołu |
+| `record` | Rejestracja sesji na żywo |
+| `inspect` | Odczyt metadanych i spisu pomiarów |
+| `replay` | Odtworzenie zdarzeń według zapisanej kolejności i czasu |
+| `analyze` | Ponowne obliczenia wybranym algorytmem |
+| `diagnose` | Ocena jakości danych i komunikacji |
+| `explain` | Prześledzenie pochodzenia próbki |
+| `compare` | Porównanie pomiarów lub wyników analiz |
+| `validate` | Sprawdzenie poprawności pliku sesji |
+
+Operacje na plikach domyślnie pozostawiają źródło i konfigurację bez zmian. Nie otwierają portu. Zapis wyniku wymaga jawnego żądania. Jeżeli odczyt wymaga odzyskania bazy po awarii, CLI informuje o tym zamiast samoczynnie modyfikować oryginał. Rejestracja na żywo jest jawnym żądaniem zapisu.
+
+CLI działa bez pytań interaktywnych. Przy błędnym wywołaniu wskazuje problem, którego argumentu lub wartości dotyczy i jak poprawić wywołanie. Wynik jest dostępny jako tekst lub JSON. W trybie JSON `stdout` zawiera wyłącznie odpowiedź w JSON. Logi, postęp i dodatkowe komunikaty diagnostyczne trafiają do `stderr`. Odpowiedź o błędzie zawiera stabilny kod tekstowy w `error.code`, zrozumiały opis w `error.message` i kontekst zależny od operacji. Skrypty podejmują decyzje na podstawie kodów. Zmiana treści komunikatu nie zmienia znaczenia kodu.
+
+Wszystkie odpowiedzi JSON mają wspólne pole `schema_version` o wartości początkowej 1. Numer zwiększamy przy zmianie niezgodnej ze starszymi odbiorcami, np. usunięciu pola lub zmianie jednostki. Dodanie opcjonalnego pola zachowuje numer. Odbiorcy pomijają nieznane pola. Wersja dotyczy struktury i znaczenia odpowiedzi CLI niezależnie od wersji aplikacji, algorytmu i pliku sesji. W pilocie CLI emituje jeden aktualny format.
+
+### Kody zakończenia CLI
+
+| Kod | Znaczenie |
+|---|---|
+| 0 | Operacja zakończona pomyślnie, także gdy analiza wykryła zakłócenia |
+| 1 | Pozostały błąd wykonania |
+| 2 | Nieprawidłowe argumenty |
+| 3 | Problem z plikiem lub formatem danych |
+| 4 | Problem z urządzeniem lub komunikacją |
+| 5 | Wykryty i obsłużony błąd wewnętrzny aplikacji |
+
+Kod zakończenia opisuje wykonanie polecenia. Jakość pomiaru opisuje jego wynik. Test procesu rozróżnia pomyślną analizę zakłóconej sesji (0), brak wymaganego argumentu (2) i wskazanie nieistniejącego pliku (3). Kod 5 nie gwarantuje przechwycenia paniki lub awarii procesu.
+
+Testy procesu CLI sprawdzają odczyt JSON przy włączonych logach, zakończenie bez oczekiwania na użytkownika przy braku argumentu oraz niezmienność pliku źródłowego i ustawień podczas analizy.
+
+## Rejestracja i odzyskiwanie
+
+Zgodnie z [ADR-0004](adr/0004-plik-sesji.md) połączenie wyznacza granice sesji. Start i Stop wyznaczają granice pomiaru wewnątrz sesji.
+
+### Plik sesji i tożsamość danych
+
+Każda sesja ma własną bazę SQLite w pliku `.krt` zgodnie z [ADR-0010](adr/0010-sqlite-plik-sesji.md). Po poprawnym zamknięciu wystarcza jeden plik. Po awarii zachowujemy pliki pomocnicze SQLite do czasu odzyskania danych. Aplikacja przegląda pliki w katalogu i odczytuje ich metadane bez centralnej bazy sesji.
+
+Przy rozpoczęciu sesji nadajemy jej `SessionId` typu UUID. Pomiar identyfikujemy przez `SessionId` i rosnący numer w sesji. Zmiana nazwy lub skopiowanie pliku zachowuje te wartości. Kopie tej samej sesji mogą różnić się opisami lub kompletnością danych.
+
+Ponowna analiza domyślnie działa w pamięci i nie zmienia pliku źródłowego. Trwały zapis jej wyniku wymaga jawnego żądania. Format takiego zapisu pozostaje otwarty.
+
+Test przenosi poprawnie zamknięty plik do pustego katalogu pod inną nazwą i sprawdza identyfikatory, opisy oraz wyniki. Po ponownej analizie porównuje zawartość pliku z kopią sprzed analizy.
+
+### Obsługa SQLite
+
+Moduł `session_file` w `hamownia-infrastructure` korzysta z synchronicznej biblioteki `rusqlite` z opcją `bundled`. SQLite kompilujemy razem z aplikacją. Środowisko budowania na Windows potrzebuje kompilatora C, a stanowisko operatora nie wymaga osobnej instalacji SQLite. Zapytania SQL i typy biblioteki pozostają wewnątrz adaptera.
+
+W pilocie używamy `PRAGMA journal_mode = DELETE`. Podczas zapisu SQLite może utworzyć obok pliku sesji dziennik `-journal`. Po awarii otwieramy bazę w miejscu wraz z zachowanym dziennikiem, aby SQLite mogło wycofać niedokończoną transakcję. Na każdym połączeniu zapisującym ustawiamy `PRAGMA synchronous = FULL`. SQLite odpowiada za synchronizację danych i dziennika. Na Windows sprawdzimy koszt zatwierdzenia transakcji i wpływ na kolejkę zapisu. Porównanie z `NORMAL` ma sens, jeśli pomiary wykażą problem z wydajnością.
+
+Pole `PRAGMA user_version` zawiera rosnący numer całkowity wersji schematu pliku sesji. Obsługiwaną starszą wersję czytamy bez zmiany zawartości. Jeśli potrzeba migracji, wykonujemy ją na kopii. Dla nieobsługiwanej wersji zgłaszamy jej numer i kończymy odczyt bez zgadywania struktury. Testy obejmują zachowanie oryginału po odczycie, udanej i nieudanej migracji oraz odmowie otwarcia nowszego schematu.
+
+### Dziennik i pochodzenie danych
+
+Jeden dziennik `events` porządkuje porcje bajtów, działania operatora i pozostałe zdarzenia według numeru w sesji. Przy odtwarzaniu rozróżniamy wejścia sterujące przebiegiem i zapisane rezultaty służące do porównania. Na przykład zapis próby wysłania komendy nie inicjuje ponownej wysyłki.
+
+Zachowujemy surowe porcje, pierwotne próbki z wartościami wejściowymi (w tym G ze znakiem), podsumowania i diagnostykę. Nie utrwalamy osobnej kopii wszystkich sparsowanych ramek. Parser może je odtworzyć z porcji. Późniejsza interpretacja nie zastępuje pierwotnych decyzji.
+
+Każda porcja ma pozycję w strumieniu bajtów odebranych od początku sesji. Próbka i diagnostyka konkretnej ramki wskazują dokładny zakres jej bajtów w tym strumieniu. Zakres może przecinać granice porcji. Przy luce w SEQ nie przypisujemy bajtów brakującej ramce. Test sprawdza odzyskanie identycznych bajtów dla podzielonej ramki oraz kilku ramek w jednej porcji.
+
+Diagnostyka obejmuje również okresy poza pomiarami. Zachowujemy pierwotne powody pominięcia i oznaczenia odczytu jako podejrzanego. Przyjęcie wynika z istnienia próbki. Ostrzeżenie może dotyczyć także przyjętej próbki.
+
+CLI udostępni wyjaśnienie pochodzenia wybranej próbki (polecenie `explain`). Pokaże źródłowe bajty, zinterpretowane wartości, ustawienia, walidację, wzory, wartości pośrednie i wynik. Rozróżni dane utrwalone od odtworzonych i wskaże brak źródła lub niedostępność historycznego algorytmu. Test porówna pierwotny powód pominięcia z wynikiem ponownej analizy przy innym progu RPM.
+
+### Zakres i trwałość zapisu
+
+- Przed parsowaniem zachowujemy bajty każdej porcji zwróconej przez port, w tym błędy i fragmenty ramek. Rejestrujemy czas odbioru na komputerze oraz kolejność względem innych zdarzeń.
+- Zapisujemy przebieg połączenia, polecenia operatora wpływające na pomiar, próby wysłania komend i ich rezultaty, granice pomiarów, zmiany ustawień, błędy komunikacji i wykryte straty danych. Potwierdzenie z urządzenia może nadejść później albo wcale.
+- Utrwalamy rozpoczęcie i zakończenie sesji oraz każdego pomiaru osobno. Po odzyskaniu pliku brak potwierdzenia zakończenia sesji sygnalizujemy operatorowi. Pomiar z zapisanym początkiem bez końca pokazujemy jako przerwany. Nie przypisujemy przyczyny bez dowodów. Wcześniejsze zakończone pomiary zachowują swój status. Test przerywa proces podczas kolejnego pomiaru i sprawdza te rozróżnienia po ponownym otwarciu pliku.
+- Utrwalamy wersje formatu, aplikacji i algorytmów oraz dostępne informacje o urządzeniu, firmware, czujnikach, tarze, kalibracji, geometrii stanowiska i ustawieniach pomiaru. Braki oznaczamy jawnie.
+- Po awarii aplikacji lub komputera odzyskujemy poprawnie utrwaloną część pliku sesji. Wątek zapisu grupuje dane w transakcje i zatwierdza oczekujące zmiany co około sekundę oraz przy Stop i zamknięciu pliku sesji. To cel do sprawdzenia na Windows. Przy zaniku zasilania utracony fragment może być dłuższy. Operacje dyskowe nie powinny blokować odbioru z portu.
+- Gdy zapis jest niedostępny, operator widzi stały komunikat z przyczyną. Start działa bez dodatkowego potwierdzenia. Pomiar i podgląd trwają, aplikacja zachowuje próbki w granicach dostępnej pamięci i umożliwia zapis uratowanych wyników w innym miejscu. Oznacza zapis jako niekompletny i jawnie zgłasza utratę danych. Test wymusza błąd zapisu przy działającym porcie i sprawdza te zachowania.
+
+Odtwarzanie korzysta z zapisanej kolejności i czasu zdarzeń. Przy tych samych ustawieniach i wersji algorytmu wynik ma być powtarzalny niezależnie od tempa odtwarzania. W porównaniach stosujemy [początkowe tolerancje numeryczne](#tolerancje-numeryczne). Przypadek testowy obejmuje Start między dwiema częściami jednej ramki oraz analogiczny przypadek ze Stop.
+
+## Cykl życia pomiaru
+
+Stan połączenia, gotowość urządzenia, aktywność pomiaru i stan zapisu opisujemy oddzielnie. Przykładowo błąd zapisu podczas pomiaru zmienia stan zapisu, a pomiar trwa dalej.
+
+```mermaid
+stateDiagram-v2
+    [*] --> BezPomiaru
+    BezPomiaru --> Aktywny: Start przy gotowym urządzeniu i poprawnej konfiguracji
+    Aktywny --> Aktywny: Chwilowa cisza lub STALE
+    Aktywny --> BezPomiaru: Stop
+    Aktywny --> BezPomiaru: Utrata połączenia lub wykryty restart
+```
+
+Diagram przedstawia aktywność pomiaru. Historia zachowuje każdy zakończony lub przerwany pomiar, także bez próbek. Sposób zakończenia i liczba przyjętych próbek to odrębne informacje.
+
+- **Przed Startem.** W protokole z repozytorium wymagamy połączenia, świeżej ramki ze stanem OK i poprawnej konfiguracji, w tym dodatniej, skończonej długości ramienia. Samo potwierdzenie tary nie wystarcza. Próg RPM nie blokuje Startu. Odbiór starszej ramki RPM/G potwierdza komunikację, ale nie wystarcza do potwierdzenia gotowości.
+- **Start.** Operator rozpoczyna nowy pomiar. Ustalamy na jego czas długość ramienia, próg RPM, regułę znaku, parametry filtrów, współczynniki i wersję algorytmu. Blokujemy tarowanie i reset RPM do zakończenia pomiaru.
+- **Dobór próbek.** Wariant zgodny z Pythonem przyjmuje poprawne odczyty od 300 RPM włącznie. Spadek poniżej progu nie kończy pomiaru. Zachowujemy także odczyty poniżej progu, aby porównać wpływ różnych progów na tych samych danych. Docelową wartość zweryfikujemy na stanowisku.
+- **Przerwa w danych.** Przy braku świeżego odczytu HX711 lub sekundzie ciszy portu (wartość do weryfikacji na stanowisku) ostrzegamy operatora i oznaczamy nieaktualne wskazania. Pomiar trwa. Sama cisza nie kończy pomiaru. Nie dodajemy zastępczych próbek ani nie łączymy wykresu przez lukę. Po powrocie poprawnych danych wznawiamy przyjmowanie próbek.
+- **Stop.** Zachowujemy pomiar bez ręcznego eksportu. Kolejny Start nie usuwa poprzedniego pomiaru. Przy zerowej liczbie próbek zachowujemy granice pomiaru i dostępne odczyty bez wyznaczania fikcyjnych maksimów.
+- **Przerwanie.** Utrata połączenia lub wykryty restart Arduino przerywa aktywny pomiar i zachowuje dotychczasowe wyniki. Utrata połączenia kończy również sesję. Po restarcie przy otwartym porcie rejestracja trwa dalej. Kolejny pomiar wymaga ponownego potwierdzenia gotowości i nowego Startu.
+
+W wariancie zgodnym z Pythonem o przynależności ramki do pomiaru decyduje kolejność odbioru końca linii względem Start i Stop. Ramka rozpoczęta przed Startem i zakończona w trakcie pomiaru podlega ocenie. Ramka zakończona po Stop pozostaje tylko w danych sesji. Tę samą kolejność stosujemy przy odtwarzaniu.
+
+Test graniczny dla wariantu zgodnego z Pythonem obejmuje kolejno 299, 300, 200 i 450 RPM w jednym pomiarze. Przy poprawnych odczytach obciążenia oczekujemy czterech odczytów źródłowych i dwóch próbek pomiaru (300 oraz 450 RPM). Powtórzenie z samymi wartościami poniżej 300 RPM powinno zachować pomiar bez próbek.
+
+## Model domenowy i jednostki
+
+W bibliotece `hamownia-core` kluczowe wielkości fizyczne reprezentujemy własnymi typami opakowującymi `f64` (wzorzec newtype). Tworzenie wartości wymaga sprawdzenia jej zakresu. Wszystkie wielkości muszą być skończone, także po obliczeniach. Zaokrąglamy dopiero przy prezentacji. Zachowujemy precyzję dostępną na wejściu, bez odtwarzania cyfr utraconych w urządzeniu.
+
+| Wielkość | Jednostka | Dodatkowy warunek |
+|---|---|---|
+| Prędkość obrotowa | obr./min (RPM) | Co najmniej zero |
+| Długość ramienia | m | Większa od zera |
+| Wskazanie obciążenia | g | Zachowujemy znak |
+| Siła | N | Znak zależy od reguły obliczeń |
+| Moment obrotowy | N·m | Znak zależy od reguły obliczeń |
+| Moc | KM (konie mechaniczne metryczne) | Typ `Power` przechowuje w pilocie wartość w KM |
+
+W pilocie zachowujemy wzór i kolejność działań z [measurement.py](../measurement.py). Moc w KM obliczamy jako `rpm * torque_nm / 7023.5`. Dla 3000 RPM, −1000 g, ramienia 0,5 m i reguły wartości bezwzględnej otrzymujemy 9,80665 N, 4,903325 N·m i około 2,09439382 KM. Prezentacja 2,09 KM nie zmienia wartości w obliczeniach.
+
+Oddzielamy interpretację komunikatu, poprawność liczbową odczytu, ocenę jego wiarygodności i decyzję o przyjęciu próbki. Plik sesji zachowuje wejście niezależnie od wyniku tych kroków.
+
+```mermaid
+flowchart TD
+    B["Bajty z portu lub pliku sesji"] --> K["Rozpoznanie komunikatu"]
+    K -->|Potwierdzenie| S["Aktualizacja stanu"]
+    K -->|Błąd lub brak świeżego odczytu| D["Diagnostyka"]
+    K -->|Dane pomiarowe| W["Walidacja wielkości"]
+    W -->|Błąd| D
+    W -->|Odczyt pomiarowy| O["Ocena wiarygodności i reguły pomiaru"]
+    O -->|Pominięcie| D
+    O -->|Przyjęcie po udanych obliczeniach| P["Próbka pomiaru"]
+    O -->|Błąd obliczeń| D
+```
+
+W firmware z repozytorium pole G równe zero przy STALE oznacza brak świeżego wskazania. Test powinien odróżniać ten przypadek od rzeczywistego zera przy OK. Poprawny odczyt 299 RPM może zasilać podgląd mimo pominięcia w pomiarze z progiem 300 RPM. Samo przekroczenie progu nie potwierdza wiarygodności fizycznej.
+
+### Częstotliwość odczytów i transmisji
+
+Rozdzielamy tempo pozyskiwania danych, odstęp między transmisjami, dopuszczalny wiek odczytu i tempo odświeżania GUI. Zmiana jednego parametru nie zmienia automatycznie pozostałych. Kilka odczytów może trafić do jednej ramki lub jednego odświeżenia wykresu. Zachowujemy czasy pozyskania poszczególnych odczytów, gdy urządzenie je podaje.
+
+Po potwierdzeniu zgodności z Pythonem przeprowadzimy [eksperyment z częstotliwością próbkowania](kryteria-pilota.md#wpływ-częstotliwości-próbkowania). Dotychczasowe tempo około 5 ramek na sekundę jest punktem odniesienia. Docelową częstotliwość dobierzemy na podstawie wyników ze stanowiska.
+
+## Czas i odtwarzanie
+
+Zachowujemy dwa źródła czasu. Komputer rejestruje odbiór porcji bajtów i działania operatora na wspólnej osi czasu od początku sesji. Zachowujemy również czas urządzenia, gdy występuje w ramce. W [firmware](../hamownia_arduino_gotowy/hamownia_arduino_gotowy.ino) pole MS dla OK dotyczy pozyskania odczytu, a dla TARING i STALE chwili przygotowania ramki. Zegary mają różne początki, więc różnica ich bezwzględnych wskazań nie wyznacza opóźnienia transmisji.
+
+Czas pomiaru wyliczamy. W wariancie zgodnym z [Pythonem](../hamownia.py) pierwsza poprawnie rozpoznana ramka z MS po Starcie ustala początkowy odstęp według czasu komputera, jeszcze przed oceną stanu czujnika i progu RPM. Dalej dodajemy różnice MS z uwzględnieniem zawinięcia licznika. Dla starszego protokołu korzystamy z czasu komputera względem Startu. Przy odtwarzaniu używamy zapisanych czasów zdarzeń.
+
+Test odtwarzania powinien objąć trzy poprawne ramki odebrane razem, z MS równym 1000, 1200 i 1400. Jeżeli pierwsza trafiła do aplikacji 0,6 s po Starcie, oczekiwane czasy pomiaru to 0,6 s, 0,8 s i 1,0 s niezależnie od tempa odtwarzania.
+
+## Przetwarzanie i jakość danych
+
+W `hamownia-core` oddzielamy walidację, wykrywanie anomalii, filtrowanie i wyznaczanie wyniku. Na początek wystarczą osobne funkcje i moduły. Walidacja sprawdza możliwość użycia danych. Wykrywanie anomalii opisuje wątpliwości bez modyfikowania wartości. Algorytm określa, które odczyty dopuścić do obliczeń i jak je przetworzyć.
+
+Wariant porównawczy zachowuje obliczenia Pythona bez dodatkowego filtrowania. Oznaczenie podejrzanego odczytu samo w sobie nie zmienia przyjęcia próbki ani wartości maksymalnych. Inne warianty mogą inaczej potraktować ten sam odczyt. Filtry eksperymentalne oceniamy najpierw na tych samych zapisanych sesjach, zanim dopuścimy je do pracy na żywo. Progi wykrywania zakłóceń dobierzemy na podstawie rzeczywistych danych i właściwości stanowiska. Na tym etapie zweryfikujemy także próg przyjęcia próbki 300 RPM, zachowany w wariancie porównawczym.
+
+### Filtry i stan pomiaru
+
+Wspólny `trait` dla wymiennych filtrów wydzielimy przy drugiej rzeczywistej implementacji. Kontrakt oprzemy na potrzebach obu algorytmów. Wariant porównawczy może początkowo korzystać ze zwykłych funkcji.
+
+Każdy Start rozpoczyna pomiar z pustą pamięcią filtrów wyniku. Diagnostyka sesji zachowuje ciągłość. Po utracie ciągłości danych resetujemy pamięć filtra danego toru. Sam reset nie kończy pomiaru. Kryteria przerwy i zachowanie przy braku historii określa konkretny algorytm.
+
+Na żywo stosujemy filtry przyczynowe. Odtwarzanie tej samej wersji algorytmu zachowuje kolejność i dostępność danych z pomiaru na żywo. Eksperymentalna analiza historyczna może dodatkowo korzystać z późniejszych odczytów. W pilocie parametry eksperymentalne udostępniamy wyłącznie w CLI. Do porównania zachowujemy w pamięci wartości wejściowe i przetworzone bez automatycznego zapisu eksperymentu do pliku sesji.
+
+Testy sprawdzają niezależność kolejnych pomiarów, reset tylko dotkniętego przerwą toru oraz przyczynowość. Dla filtra przyczynowego zmiana końcówki sesji nie może zmienić wyników obliczonych przed tą zmianą.
+
+### Informacja o jakości danych
+
+Rozróżniamy dane nieprawidłowe, odczyty podejrzane oraz odczyty bez wykrytych zastrzeżeń. Nieprawidłowe dane, np. G równe NaN, nie uczestniczą w obliczeniach. Decyzję o wykorzystaniu odczytu podejrzanego podejmuje reguła analizy. Próg RPM jest osobnym warunkiem przyjęcia próbki.
+
+Dla próbki, odczytu podejrzanego i pominiętych danych ma być możliwe wskazanie źródłowych bajtów w sesji oraz odtworzenie ustawień, zastosowanych reguł i powodów decyzji. Jedna ramka może obejmować kilka porcji, a jedna porcja kilka ramek. Samo SEQ nie wystarcza do identyfikacji, bo może się powtórzyć po restarcie lub w ogóle nie wystąpić. Przy utracie części zapisu wskazujemy brak źródła zamiast domyślać się jego treści.
+
+Oceniamy osobno RPM i obciążenie. Wątpliwe obciążenie wpływa na wiarygodność momentu i mocy. Wątpliwe RPM wpływa na moc oraz położenie punktu na osi obrotów. Samo obliczenie wartości momentu z siły i ramienia pozostaje niezależne od RPM. Dla każdego maksimum wskazujemy osobno, czy pochodzi z podejrzanej próbki, oraz czego dotyczy zastrzeżenie. GUI i CLI przekazują to ostrzeżenie wraz z wynikiem.
+
+Dla każdego pomiaru zliczamy przyjęte próbki i powody pominięcia danych. Oddzielamy prawidłowe odczyty poniżej progu RPM od problemów z odczytem czujnika, błędów ramek i duplikatów. Luki w SEQ dotyczą ramek, których nie zaobserwowano w ciągu numerów. Liczymy je osobno. Sam udział pominiętych danych nie określa wiarygodności wyniku.
+
+## Interfejs operatora
+
+Jedno okno `hamownia-desktop` udostępnia trzy widoki. W każdym podczas aktywnego pomiaru widać jego stan i przycisk Stop. Start i Stop mają osobne skróty klawiaturowe. Przyciski i skróty wysyłają te same polecenia i podlegają tym samym regułom dostępności.
+
+- **Pomiar** jest widokiem domyślnym. Operator widzi z odległości RPM, moment, moc i stan pomiaru. Ma też dostęp do stanu urządzenia i zapisu, odczytów pomocniczych, maksimów oraz wykresu. Układ uwzględnia rozmiar okna i skalowanie Windows.
+- **Historia** udostępnia sesje, pomiary, opisy i porównania.
+- **Diagnostyka** pokazuje informacje o urządzeniu, jakości sygnałów i komunikacji. Pozwala włączyć dodatkowe strumienie diagnostyczne.
+
+Każdy pomiar otrzymuje nazwę domyślną z numerem i godziną rozpoczęcia, np. „Pomiar 3 — 14:41:12”. Po Stop podsumowanie pokazuje czas, liczbę próbek, jakość danych i dostępne maksima wraz z odpowiadającymi im RPM. Operator może zmienić nazwę, dodać notatkę lub od razu rozpocząć kolejny pomiar bez zamykania okna dialogowego. Zmiana nazwy zachowuje numer pomiaru.
+
+### Stan i organizacja GUI
+
+`hamownia-desktop` buduje widok na podstawie ostatniego potwierdzonego `Snapshot`. Po wysłaniu Start może wyświetlić oczekiwanie. Aktywny pomiar pokazuje dopiero po potwierdzeniu przez logikę aplikacji. Test obejmuje odmowę Startu oraz przerwanie pomiaru bez kliknięcia Stop.
+
+`UiState` przechowuje wybrany widok, widoczność serii, przybliżenie i roboczą treść edytowanej notatki. Zmiana widoku nie wpływa na pomiar. Operacje pomiarowe z GUI, skrótów i CLI przechodzą przez ten sam mechanizm `Command`. Ostateczną decyzję o dopuszczeniu operacji podejmuje `hamownia-core`.
+
+Moduły `views` grupują ekrany pomiaru, historii i diagnostyki. Współdzielone elementy, np. wykres i kontrolki pomiaru, wydzielamy do `widgets` w miarę potrzeb. `app` łączy widoki z obsługą poleceń i aktualizacją stanu.
+
+### Ustawienia między uruchomieniami
+
+Zapamiętujemy ostatnio używany port COM, długość ramienia, katalog sesji, rozmiar i położenie okna, preferencje wykresu i tryb porównywania. Uruchomienie programu nie otwiera automatycznie portu i nie wznawia pomiaru. Zmiana preferencji nie modyfikuje ustawień zapisanych w historii pomiarów.
+
+Na Windows ustawienia użytkownika przechowujemy w `%LOCALAPPDATA%\Hamownia\settings.toml`, a logi w podkatalogu `logs`. Domyślny katalog sesji to `Hamownia\Sesje` w systemowym folderze Dokumenty. Operator może wskazać inny katalog docelowy w GUI. Aplikacja zapamiętuje wybór dla kolejnych sesji.
+
+Przy pierwszym uruchomieniu operator ustawia długość ramienia w metrach. Przed Startem widzi obowiązującą wartość. Jeżeli nie da się wczytać poprawnych ustawień, aplikacja ostrzega i stosuje zastępcze preferencje wyglądu. Parametry wpływające na wynik, których nie udało się odczytać, wymagają ponownego potwierdzenia przed Startem. Sprawdzamy to również przy uszkodzonym pliku TOML.
+
+Jeżeli zapamiętany port jest dostępny, GUI zaznacza go i czeka na polecenie Połącz. Gdy portu brakuje, informuje o tym i umożliwia wybór dostępnego portu. Nie wybiera samodzielnie innego urządzenia.
+
+## Porównanie pomiarów
+
+Zakres pilota obejmuje wspólny wykres, wartości maksymalne i ostrzeżenia o różnicach ustawień oraz algorytmów. Interpolację, różnice punkt po punkcie i analizę statystyczną odkładamy.
+
+Główny wykres ma wspólną oś RPM, lewą oś momentu w N·m i prawą oś mocy w KM. Operator może ukrywać poszczególne serie. W porównaniu dwóch pomiarów wykres zawiera do czterech krzywych. Przy każdej wielkości skala jest wspólna dla obu pomiarów. Test wykresu sprawdzi zgodność wartości na obu osiach z próbkami również po zmianie skali.
+
+Wskazanie kursorem pokazuje najbliższą rzeczywistą próbkę widocznej serii wraz z oznaczeniem pomiaru, RPM, momentem, mocą, czasem i ewentualnymi zastrzeżeniami. Nie interpolujemy wartości między próbkami. Test obejmuje powtarzające się RPM, różne czasy i dwie serie z różnych pomiarów po przybliżeniu.
+
+Podczas pomiaru wykres domyślnie dopasowuje zakres do danych. Operator może przybliżać i przesuwać wykres. Ręczna zmiana zakresu zawiesza automatyczne dopasowanie do czasu wybrania „Pokaż całość”. Odbiór próbek i zapis trwają również poza widocznym zakresem.
+
+Operator może wyłączyć odniesienie, włączyć automatyczne porównanie z poprzednim pomiarem lub przypiąć wybrany pomiar odniesienia do czasu jego zmiany bądź odpięcia. Przy nowym Starcie tryb automatyczny wybiera ostatni prawidłowo zakończony pomiar z próbkami w bieżącej sesji. Pomija pomiary puste i przerwane. Jeśli nie ma odpowiedniego odniesienia, pokazujemy tylko bieżący pomiar. Przypięte odniesienie może pochodzić z innej sesji. Na wykresie identyfikujemy najwyżej dwa pomiary. Zmiana odniesienia nie usuwa pomiarów z historii.
+
+Test z trzema kolejnymi pomiarami sprawdza, że przy trzecim widzimy drugi i trzeci w trybie automatycznym, a pierwszy i trzeci po przypięciu pierwszego. Jeżeli drugi był pusty lub przerwany, automatycznym odniesieniem dla trzeciego jest pierwszy zakończony z próbkami.
+
+GUI odpowiada za wybór pomiarów i rysowanie przebiegów, w tym kolory, osie i legendę. Wspólne reguły porównywania wyników i wykrywanie różnic ustawień należą do `hamownia-core`. CLI może przekazać te same ustalenia jako tekst lub JSON.
+
+Operator może nadać pomiarowi nazwę i dodać notatkę o zmianach w silniku. Aktualną treść przechowujemy w pliku sesji bez historii edycji. Edycja opisu zachowuje dane źródłowe, ustawienia pomiaru i [wynik pierwotny](adr/0005-wynik-pierwotny.md).
+
+Operator wybiera dwa pomiary z jednej lub różnych sesji i ogląda moment oraz moc względem RPM na wspólnym wykresie. Porównanie zakończonych pomiarów działa bez Arduino. Można też nałożyć bieżący pomiar na wynik wcześniejszego pomiaru. Przy różnych algorytmach lub ustawieniach przetwarzania aplikacja ostrzega o możliwym wpływie na przebiegi i pozwala kontynuować. To samo ostrzeżenie obejmuje znane, istotne różnice w sposobie pomiaru, np. zmianę uśredniania RPM. Sama zmiana oznaczenia modelu czujnika lub brak metadanych nie potwierdza takiej różnicy.
+
+W pilocie zapis i porównanie zapewniają pliki sesji z wynikami pomiarów. Import i eksport CSV pozostają poza zakresem. Porównanie implementacji wykorzystuje wspólne pliki sesji, w tym dane z symulatora oraz rzeczywiste zakłócenia ze stanowiska.
+
+## Weryfikacja wyników
+
+- **Zgodność z Pythonem.** Obie implementacje przetwarzają ten sam plik sesji przy tych samych ustawieniach. Rozbieżności oceniamy według [kryteriów pilota](kryteria-pilota.md).
+- **Poprawność fizyczna.** Wzory, jednostki i wyniki sprawdzamy także na niezależnie wyznaczonych przykładach. Obie implementacje mogą dzielić ten sam błąd. Zgodność obliczeń nie potwierdza kalibracji stanowiska.
+
+### Poziomy testów
+
+- Testy jednostkowe `hamownia-core` obejmują obliczenia, walidację, stan pomiaru i reguły jakości bez GUI, portu i SQLite.
+- Testy integracyjne łączą parser, rdzeń i adapter zapisu. Sprawdzają wynik po ponownym otwarciu rzeczywistej bazy SQLite w katalogu tymczasowym.
+- Testy całego procesu uruchamiają CLI i sprawdzają wynik, JSON, kody zakończenia, komunikaty oraz zachowanie pliku źródłowego.
+- Próby sprzętowe obejmują Arduino z symulatorem, docelowy firmware oraz rzeczywiste stanowisko. Oddzielnie oceniamy komunikację i poprawność fizyczną wskazań.
+
+Test regresyjny umieszczamy na poziomie, który odtwarza błąd. [Zasady poprawek](../AGENTS.md#poprawki-błędów) wymagają sprawdzenia, czy test wykrywa właściwy problem, gdy można to wykonać. W repozytorium utrzymujemy niewielkie sesje referencyjne, początkowo syntetyczne, później także wybrane fragmenty rzeczywistych sesji. Przypadki obejmują przebieg prawidłowy, ujemne obciążenie, skoki RPM, uszkodzone i brakujące ramki, przerwanie pomiaru oraz restart urządzenia.
+
+### Testy właściwości i awarii
+
+Używamy `proptest` jako zależności testowej (`dev-dependencies`) w pakietach, które jej potrzebują. Testujemy zależności fizyczne, podział strumienia na porcje, zawijanie liczników, przejścia stanów i deterministyczne odtwarzanie. Przykładowo przy stałej kolejności bajtów zmiana granic porcji nie może zmienić linii rozpoznanych przez parser. Test dotyczy składania ramek. Przesunięcie Startu względem końca ramki może zmienić decyzję o przyjęciu próbki. W pilocie odkładamy osobną infrastrukturę fuzzingu.
+
+W integracji korzystamy z rzeczywistego parsera, obliczeń i SQLite. Zegar oraz źródło danych kontrolujemy w testach wymagających powtarzalnego czasu i kolejności. Wymuszamy rozłączenie, restart urządzenia, przeciążenie kolejki, błąd zapisu i przerwanie procesu podczas zapisu do tymczasowej bazy. Sprawdzamy skutki dla operatora, stan pomiaru, ujawnienie strat i możliwość odczytu zatwierdzonych danych. Przerwanie procesu nie odtwarza fizycznego zaniku zasilania.
+
+Raport pokrycia kodu testami służy do wyszukiwania pominiętych przypadków, szczególnie w obliczeniach, protokole i cyklu pomiaru. Na początku nie ustalamy wymaganego procentu pokrycia.
+
+### Porównanie próbka po próbce
+
+Planowane narzędzie odtwarzające po stronie Pythona korzysta z istniejącego parsera, reguł przyjmowania próbek i obliczeń. Dostarcza z pliku `.krt` oryginalne porcje bajtów i działania operatora w zapisanej kolejności. Zegar sesji zastępuje odczyty bieżącego czasu już przed Startem. Obie implementacje otrzymują te same wejścia i ustawienia. Raport identyfikuje wersję kodu Pythona, wersję algorytmu Rusta i pierwszą rozbieżność wraz z obiema wartościami oraz zdarzeniem źródłowym.
+
+W zakresie wspólnym sprawdzamy dokładnie liczbę i kolejność próbek, numery ramek, stany i decyzje o przyjęciu. Porównujemy również RPM, obciążenie, czas, siłę, moment, moc oraz maksima i ich próbki źródłowe. Dla wyników zmiennoprzecinkowych stosujemy tolerancje zależne od wielkości przed zaokrągleniem do prezentacji. Weryfikujemy je na sesjach referencyjnych i docelowych platformach. Osobno dokumentujemy uzasadnione różnice.
+
+Niezależne testy wzorów sprawdzają jednostki i wartości odniesienia. Przy stałej sile podwojenie ramienia podwaja moment. Przy stałym momencie podwojenie RPM podwaja moc. Zerowy moment lub zerowe RPM dają zerową moc. Regułę dla zera testujemy bezpośrednio w obliczeniach, niezależnie od progu przyjęcia próbki.
+
+### Tolerancje numeryczne
+
+Dla skończonych wartości `a` i `b` sprawdzamy `abs(a - b) <= max(abs_tol, rel_tol * max(abs(a), abs(b)))`. Początkowa tolerancja bezwzględna wynosi 1e-9 w jednostce porównywanej wielkości dla RPM, g, N, N·m i KM. Dla czasu pomiaru wynosi 1e-6 s. Dla wyników obliczeń stosujemy dodatkowo tolerancję względną 1e-12. Wartości odczytane wprost z ramki sprawdzamy z tolerancją bezwzględną. Przed zmianą tolerancji ustalamy przyczynę przekroczenia i dokumentujemy uzasadnienie.
+
+Maksima momentu i mocy wyznaczamy niezależnie. Przy dokładnym remisie zachowujemy pierwszą próbkę w kolejności pomiaru, jak w `Run.append` w Pythonie. Tolerancje testowe nie wpływają na wybór maksimum. Test obejmuje remis i dwa różne wyniki wyglądające identycznie po zaokrągleniu.
+
+### Wspólna kontrola jakości
+
+Programista, agent i CI będą uruchamiać `python tools/check.py` z katalogu głównego repozytorium. Skrypt wywołuje istniejące narzędzia bez automatycznych poprawek. Kolejne kontrole dodajemy wraz z funkcjami, których dotyczą. Python jest potrzebny do tej procedury deweloperskiej. Operator korzystający z wydania aplikacji w Ruście nie musi go instalować.
+
+Każda wymagana kontrola ma wynik `OK` (przeszła), `FAIL` (wykryła problem) lub `BLOCKED` (nie udało się jej wykonać) z przyczyną problemu. Kod zakończenia skryptu wynosi zero wyłącznie po przejściu wszystkich wymaganych kontroli. Przykładowo przed testami firmware sprawdzamy dostępność `g++`, bo przy jego braku `unittest` pomija te testy i zwraca sukces. Próby wymagające fizycznego stanowiska uruchamiamy osobno.
+
+### Automatyzacja i próby przed wydaniem
+
+GitHub Actions uruchamia wspólną kontrolę jakości na Linux i Windows. Linux służy do sprawdzania przenośnej części projektu używanej także przez agentów, w tym logiki, CLI, odtwarzania i testów firmware. Windows obejmuje też budowanie aplikacji docelowej i testy specyficzne dla platformy. W pilocie dostarczamy GUI dla Windows.
+
+Oprócz symulacji na komputerze CI kompiluje oba szkice przez Arduino CLI dla Arduino Uno i raportuje zajętość pamięci programu oraz statycznego RAM. Raport nie określa maksymalnego zużycia stosu ani zachowania pod obciążeniem. Te właściwości wymagają prób urządzenia.
+
+Przy zmianach kodu automatycznie uruchamiamy testy jednostkowe, integracyjne, właściwości, regresji, CLI, symulację firmware na komputerze oraz wybrane scenariusze GUI. W `hamownia-desktop` używamy `egui_kittest` jako zależności testowej. Sprawdzamy gotowość do Startu, blokadę ramienia, dostępność Stop w każdym widoku, ostrzeżenia o zapisie i maksimach oraz wybór odniesienia. Wykresy sprawdzamy przez dane, przeliczenia współrzędnych i interakcje. Odkładamy porównywanie zrzutów piksel po pikselu. Wygląd, skalowanie i zachowanie natywnego okna sprawdzamy ręcznie na Windows.
+
+Na żądanie wykonujemy próby z portem COM, Arduino z symulatorem i firmware stanowiska, czujnikami oraz komputerem operatora. Przed istotnym wydaniem wykonujemy dwugodzinny test ciągłej pracy z symulatorem. Obserwujemy pamięć, CPU, rozmiar pliku, kolejki, straty danych i responsywność GUI. Na koniec otwieramy zapisaną sesję i sprawdzamy kompletność wyników. Przed zastąpieniem Pythona rozważymy dłuższą próbę.
+
+### Dystrybucja na Windows
+
+Na pilota przygotowujemy ZIP z GUI, CLI, krótką instrukcją, opisem zmian i wymaganymi licencjami. Wariant x64 wymaga potwierdzenia zgodności komputera operatora. Przed przekazaniem sprawdzamy uruchomienie rozpakowanej paczki na czystym Windows bez środowiska deweloperskiego.
+
+Operator ręcznie rozpakowuje nowe wydanie do osobnego katalogu i zachowuje poprzednie. Sesje i ustawienia pozostają poza katalogiem programu. Przy powrocie do wcześniejszego wydania uwzględniamy zgodność współdzielonych ustawień i ograniczenia odczytu nowszych sesji. Migracje sesji wykonujemy na kopiach.
+
+Firmware aktualizujemy ręcznie, niezależnie od aplikacji. GUI informuje o zgodności i dostępności diagnostyki. W pilocie nie wgrywa firmware.
+
+### Wydania na stanowisko
+
+Używamy dwóch niezależnych wersji produktu i informacji o obsługiwanym protokole. Nie utrzymujemy listy rekomendowanych par aplikacji i firmware. Numery schematów i algorytmu służą do interpretacji danych. Kontrolę automatyczną ograniczamy do prostych porównań numerów i istniejących testów zgodności. Znaczenie zmian sprawdzamy podczas przeglądu.
+
+1. W trakcie pracy dopisujemy do `CHANGELOG.md` krótkie informacje po polsku o nowych funkcjach, poprawkach i istotnych zmianach zgodności. Do zwykłych prób wystarcza identyfikator commita.
+2. Wyłącznie dla wersji przeznaczonej na fizyczne stanowisko oznaczamy wybrany commit tagiem, np. `app-v0.3.0` lub `firmware-v0.2.1`. Są to niezależne wydania. Opublikowanego tagu nie przesuwamy.
+3. GitHub Actions sprawdza zgodność tagu z wersją wydawanego komponentu i uruchamia kontrole jakości. Dla aplikacji sprawdza też wspólną wersję GUI i CLI, wykonuje testy w profilu `release`, buduje paczkę Windows w tym profilu i przygotowuje szkic wydania w GitHub Releases. Symbole PDB z tej samej kompilacji zachowujemy prywatnie, poza ZIP dla operatora.
+4. Przed ręczną publikacją sprawdzamy gotową paczkę i opis zmian. Przekazanie jej na stanowisko wymaga osobnej decyzji. W pilocie rezygnujemy z podpisywania kodu i zakupu certyfikatu. Windows może wyświetlić ostrzeżenie o nieznanym wydawcy.

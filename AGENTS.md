@@ -1,6 +1,8 @@
-# Nauka Rusta w projekcie Hamownia
+# Zasady pracy agenta w projekcie Hamownia
 
-Te zasady uzupełniają ogólne zasady edukacyjne SandboxAI w tym projekcie. Użytkownik zna Delphi i zaczyna naukę składni Rusta. Wyjaśniaj po polsku.
+## Nauka Rusta
+
+Te zasady uzupełniają wspólne zasady edukacyjne agenta w projekcie Hamownia, niezależnie od środowiska pracy. Użytkownik zna Delphi i zaczyna naukę składni Rusta. Wyjaśniaj po polsku.
 
 - W kodzie używaj angielskich nazw i pisz komentarze po angielsku. Omawiając kod po polsku, zachowuj dokładne nazwy typów, operacji i modułów z kodu. Przy pierwszym użyciu objaśnij ich rolę. Dokumentację pisz po polsku z tymi samymi angielskimi identyfikatorami. Odróżniaj nazwy proponowane od już istniejących w kodzie. GUI, ustawienia i komunikaty dla operatora są po polsku.
 

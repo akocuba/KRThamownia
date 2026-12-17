@@ -1,4 +1,4 @@
-use hamownia_core::{Meters, calculate};
+use hamownia_core::{Meters, evaluate_reading};
 use hamownia_infrastructure::arduino_protocol::FrameDecoder;
 
 // Extended example in docs/protocol.md, with the firmware CRLF terminator.
@@ -21,7 +21,8 @@ fn every_split_matches_python() {
         assert_eq!(reading.load.value(), -1000.0);
         assert_eq!((reading.device_ms, reading.sequence), (1200, 5));
 
-        let result = calculate(reading.rpm, reading.load, arm).unwrap();
+        let evaluated = evaluate_reading(reading.rpm, reading.load, arm).unwrap();
+        let result = evaluated.sample().unwrap().calculation;
         assert!((result.force.newtons() - 9.80665).abs() <= 1e-9);
         assert!((result.torque.newton_meters() - 4.903325).abs() <= 1e-9);
         assert!((result.power.metric_horsepower() - 2.0943938207446426).abs() <= 1e-9);
@@ -88,9 +89,44 @@ fn bad_frame_then_good_at_every_split() {
             assert_eq!(results[0], Err(error), "split at {split}");
             let reading = results[1].unwrap();
             assert_eq!((reading.device_ms, reading.sequence), (1200, 5));
-            let result = calculate(reading.rpm, reading.load, arm).unwrap();
+            let evaluated = evaluate_reading(reading.rpm, reading.load, arm).unwrap();
+            let result = evaluated.sample().unwrap().calculation;
             assert!((result.torque.newton_meters() - 4.903325).abs() <= 1e-9);
             assert!((result.power.metric_horsepower() - 2.0943938207446426).abs() <= 1e-9);
         }
     }
+}
+
+#[test]
+fn falling_below_threshold_does_not_stop_sampling() {
+    check_active_measurement(&[299, 300, 200, 450], &[300.0, 450.0]);
+}
+
+#[test]
+fn all_readings_below_threshold_remain_visible_without_samples() {
+    check_active_measurement(&[299, 200, 0], &[]);
+}
+
+#[cfg(test)]
+fn check_active_measurement(speeds: &[u32], expected_samples: &[f64]) {
+    let arm = Meters::new(0.5).unwrap();
+    let mut decoder = FrameDecoder::default();
+    let mut samples = Vec::new();
+    for (index, rpm) in speeds.iter().enumerate() {
+        let ms = 1200 + index * 200;
+        let line = format!("RPM:{rpm}.0;G:-1000.0;MS:{ms};SEQ:{index};STATE:OK\r\n");
+        let frames = decoder.feed(line.as_bytes());
+        assert_eq!(frames.len(), 1);
+        let reading = frames[0].unwrap();
+        let evaluated = evaluate_reading(reading.rpm, reading.load, arm).unwrap();
+        let preview = evaluated.preview();
+        assert_eq!(preview.rpm.value(), f64::from(*rpm));
+        assert_eq!(preview.calculation.load.value(), -1000.0);
+        assert!((preview.calculation.torque.newton_meters() - 4.903325).abs() <= 1e-9);
+        if let Some(sample) = evaluated.sample() {
+            assert_eq!(sample, preview);
+            samples.push(sample.rpm.value());
+        }
+    }
+    assert_eq!(samples, expected_samples);
 }

@@ -1,0 +1,3 @@
+[licenses.private]
+# The unpublished workspace crates are internal to KRT.
+ignore = true

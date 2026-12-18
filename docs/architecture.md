@@ -100,7 +100,7 @@ Po zmianach zależności oraz okresowo w CI uruchamiamy `cargo-deny`. Sprawdzamy
 
 ### Kontrola granic
 
-Graf poniżej wyznacza dozwolone bezpośrednie zależności między pakietami. Test architektury w CI sprawdzi deklaracje w manifestach i graf rozwiązywany przez Cargo na podstawie `cargo metadata --format-version 1 --locked` z katalogu `rust/`. Przy ocenie zależności rozróżni kod produkcyjny i testowy. Przykładowe naruszenia to dodanie biblioteki portu COM lub GUI do rdzenia oraz zależność CLI od aplikacji desktopowej. Sprawdzamy także, czy testy `hamownia-core` działają samodzielnie.
+Graf poniżej wyznacza dozwolone bezpośrednie zależności między pakietami. Test architektury sprawdza deklaracje w manifestach i graf rozwiązywany przez Cargo na podstawie `cargo metadata --format-version 1 --locked` z katalogu `rust/`. Przy ocenie zależności rozróżnia kod produkcyjny i testowy. Przykładowe naruszenia to dodanie biblioteki portu COM lub GUI do rdzenia oraz zależność CLI od aplikacji desktopowej. Sprawdzamy także, czy testy `hamownia-core` działają samodzielnie.
 
 ## Zależności i odtwarzanie
 
@@ -508,7 +508,9 @@ Maksima momentu i mocy wyznaczamy niezależnie. Przy dokładnym remisie zachowuj
 
 ### Wspólna kontrola jakości
 
-Programista, agent i CI będą uruchamiać `python tools/check.py` z katalogu głównego repozytorium. Skrypt wywołuje istniejące narzędzia bez automatycznych poprawek. Kolejne kontrole dodajemy wraz z funkcjami, których dotyczą. Python jest potrzebny do tej procedury deweloperskiej. Operator korzystający z wydania aplikacji w Ruście nie musi go instalować.
+Programista i agent uruchamiają `python tools/check.py` z katalogu głównego repozytorium. Skrypt wywołuje istniejące narzędzia bez automatycznych poprawek. Kolejne kontrole dodajemy wraz z funkcjami, których dotyczą. Python jest potrzebny do tej procedury deweloperskiej. Operator korzystający z wydania aplikacji w Ruście nie musi go instalować.
+
+Skrypt uruchamia rustfmt, Clippy, kontrolę granic pakietów, samodzielne testy rdzenia, testy workspace z doctestami, regresję Pythona i symulację firmware. Przy dodaniu zależności sprawdzamy reguły w `tools/check.py` dla danego pakietu i rodzaju zależności. Po zmianie zależności oraz okresowo w CI uruchamiamy `python tools/check.py --deny`. W `rust/deny.toml` pomijamy przy kontroli licencji prywatne pakiety workspace z `publish = false`. Zależności zewnętrzne nadal podlegają kontroli.
 
 Każda wymagana kontrola ma wynik `OK` (przeszła), `FAIL` (wykryła problem) lub `BLOCKED` (nie udało się jej wykonać) z przyczyną problemu. Kod zakończenia skryptu wynosi zero wyłącznie po przejściu wszystkich wymaganych kontroli. Przykładowo przed testami firmware sprawdzamy dostępność `g++`, bo przy jego braku `unittest` pomija te testy i zwraca sukces. Próby wymagające fizycznego stanowiska uruchamiamy osobno.
 

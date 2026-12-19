@@ -44,6 +44,10 @@ Po włączeniu zasilania szkic stanowiska sam rozpoczyna tarowanie. `TARE_OK` mo
 
 Oba szkice ignorują pojedynczy bajt `V`. Tekst `VERSION?` zawiera `R` i wywołałby reset RPM. Zachowanie starszej płytki wymaga osobnego sprawdzenia.
 
+### Zapis liczb w odbiorniku Rust
+
+Szkice wysyłają `RPM` i `G` z jednym miejscem po kropce. Odbiornik `FrameDecoder` przyjmuje również inne zapisy skończonych liczb akceptowane przez `f64::from_str`, w tym liczby całkowite i zapis wykładniczy. Przykładowo `RPM:3e3;G:-1000` i `RPM:3000.0;G:-1000.0` dają te same wartości. RPM musi być nieujemne. Znak obciążenia pozostaje zachowany. Liczniki `MS` i `SEQ` nadal wymagają liczb całkowitych z zakresu `u32`.
+
 ### Granice zgodności z Pythonem
 
 Jedno wywołanie odczytu portu może dostarczyć fragment linii lub kilka linii. Python składa fragmenty do LF i pomija linie dłuższe niż 256 bajtów przed LF. To ograniczenie obecnego parsera. Zapis sesji zachowuje wszystkie odebrane porcje przed interpretacją. Jeśli pojawia się którekolwiek z pól MS, SEQ lub STATE, Python wymaga kompletu trzech pól.

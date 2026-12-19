@@ -65,6 +65,11 @@ impl FrameDecoder {
     /// Returns one result per LF, in stream order. An unfinished line produces
     /// no result. Only extended CRLF frames in firmware order with STATE:OK
     /// are supported. The caller can reuse the input buffer immediately.
+    /// RPM and G accept finite f64 values including integers and scientific
+    /// notation. RPM must be non-negative.
+    /// The 256-byte limit includes CR and excludes LF. For a longer line,
+    /// the decoder discards excess bytes, returns [`FrameError::LineTooLong`]
+    /// at LF, then resumes with the next line.
     pub fn feed(&mut self, chunk: &[u8]) -> Vec<Result<FreshReading, FrameError>> {
         let mut results = Vec::new();
         for &byte in chunk {
@@ -184,6 +189,20 @@ mod tests {
             parse_line(b"RPM:1;G:;MS:1;SEQ:2;STATE:OK\r"),
             Err(FrameError::InvalidNumber(Field::Grams))
         );
+    }
+
+    #[test]
+    fn accepts_equivalent_numeric_formats() {
+        let mut decoder = FrameDecoder::default();
+        let standard = decoder.feed(b"RPM:3000.0;G:-1000.0;MS:1200;SEQ:5;STATE:OK\r\n");
+        assert!(matches!(standard.as_slice(), [Ok(_)]));
+        for frame in [
+            b"RPM:3e3;G:-1000;MS:1200;SEQ:5;STATE:OK\r\n".as_slice(),
+            b"RPM:+3000;G:-1e3;MS:1200;SEQ:5;STATE:OK\r\n",
+            b"RPM:3000.000;G:-1000.00;MS:1200;SEQ:5;STATE:OK\r\n",
+        ] {
+            assert_eq!(decoder.feed(frame), standard);
+        }
     }
 
     #[test]

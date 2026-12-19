@@ -105,6 +105,42 @@ mod tests {
     }
 
     #[test]
+    fn doubling_arm_length_doubles_torque() {
+        let rpm = Rpm::new(3000.0).unwrap();
+        let load = Grams::new(-1000.0).unwrap();
+        let short = calculate(rpm, load, Meters::new(0.5).unwrap()).unwrap();
+        let long = calculate(rpm, load, Meters::new(1.0).unwrap()).unwrap();
+        assert_close(
+            long.torque.newton_meters(),
+            2.0 * short.torque.newton_meters(),
+        );
+    }
+
+    #[test]
+    fn doubling_rpm_doubles_power() {
+        let load = Grams::new(1000.0).unwrap();
+        let arm = Meters::new(0.5).unwrap();
+        let slow = calculate(Rpm::new(3000.0).unwrap(), load, arm).unwrap();
+        let fast = calculate(Rpm::new(6000.0).unwrap(), load, arm).unwrap();
+        assert_close(
+            fast.power.metric_horsepower(),
+            2.0 * slow.power.metric_horsepower(),
+        );
+    }
+
+    #[test]
+    fn zero_torque_at_positive_rpm_produces_no_power() {
+        let result = calculate(
+            Rpm::new(3000.0).unwrap(),
+            Grams::new(0.0).unwrap(),
+            Meters::new(0.5).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(result.torque.newton_meters(), 0.0);
+        assert_eq!(result.power.metric_horsepower(), 0.0);
+    }
+
+    #[test]
     fn rejects_overflow_in_force_torque_or_power() {
         for (rpm, grams, arm) in [
             (1.0, f64::MAX, 1.0),

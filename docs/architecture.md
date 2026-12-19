@@ -100,7 +100,7 @@ Po zmianach zależności oraz okresowo w CI uruchamiamy `cargo-deny`. Sprawdzamy
 
 ### Kontrola granic
 
-Graf poniżej wyznacza dozwolone bezpośrednie zależności między pakietami. Test architektury sprawdza deklaracje w manifestach i graf rozwiązywany przez Cargo na podstawie `cargo metadata --format-version 1 --locked` z katalogu `rust/`. Przy ocenie zależności rozróżnia kod produkcyjny i testowy. Przykładowe naruszenia to dodanie biblioteki portu COM lub GUI do rdzenia oraz zależność CLI od aplikacji desktopowej. Sprawdzamy także, czy testy `hamownia-core` działają samodzielnie.
+Graf poniżej wyznacza dozwolone bezpośrednie zależności między pakietami. Test architektury sprawdza deklaracje w manifestach i graf rozwiązywany przez Cargo na podstawie `cargo metadata --format-version 1 --locked` z katalogu `rust/`. Przy ocenie zależności rozróżnia kod produkcyjny i testowy. Przykładowe naruszenia to dodanie biblioteki portu COM lub GUI do rdzenia oraz zależność CLI od aplikacji desktopowej. Dla zależności między pakietami workspace porównujemy ścieżkę z deklaracji z katalogiem właściwego manifestu, także gdy zależność opcjonalna jest nieaktywna. W rozwiązanym grafie sprawdzamy również identyfikator pakietu. Sprawdzamy także, czy testy `hamownia-core` działają samodzielnie.
 
 ## Zależności i odtwarzanie
 

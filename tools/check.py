@@ -69,6 +69,10 @@ def find_violations(metadata):
     packages = {p["id"]: p for p in metadata["packages"]}
     nodes = {n["id"]: n for n in metadata["resolve"]["nodes"]}
     members = set(metadata["workspace_members"])
+    member_dirs = {
+        packages[member]["name"]: Path(packages[member]["manifest_path"]).resolve().parent
+        for member in members
+    }
     errors = set()
     for member in members:
         package = packages[member]
@@ -80,6 +84,11 @@ def find_violations(metadata):
         for dep in package["dependencies"]:
             if not is_allowed(name, dep["name"], dep["kind"]):
                 errors.add(f'{name} -> {dep["name"]} ({dep["kind"] or "normal"})')
+            target = dep["name"]
+            if target in ALLOWED:
+                path = dep.get("path")
+                if not path or Path(path).resolve() != member_dirs.get(target):
+                    errors.add(f"{name} -> non-workspace {target}")
         for dep in nodes[member]["deps"]:
             target = packages[dep["pkg"]]["name"]
             if target in ALLOWED and dep["pkg"] not in members:

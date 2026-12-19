@@ -508,13 +508,17 @@ Maksima momentu i mocy wyznaczamy niezależnie. Przy dokładnym remisie zachowuj
 
 ### Wspólna kontrola jakości
 
-Programista i agent uruchamiają `python tools/check.py` z katalogu głównego repozytorium. Skrypt wywołuje istniejące narzędzia bez automatycznych poprawek. Kolejne kontrole dodajemy wraz z funkcjami, których dotyczą. Python jest potrzebny do tej procedury deweloperskiej. Operator korzystający z wydania aplikacji w Ruście nie musi go instalować.
+Programista, agent i CI uruchamiają `python tools/check.py` z katalogu głównego repozytorium. Skrypt wywołuje istniejące narzędzia bez automatycznych poprawek. Kolejne kontrole dodajemy wraz z funkcjami, których dotyczą. Python jest potrzebny do tej procedury deweloperskiej. Operator korzystający z wydania aplikacji w Ruście nie musi go instalować.
 
-Skrypt uruchamia rustfmt, Clippy, kontrolę granic pakietów, samodzielne testy rdzenia, testy workspace z doctestami, regresję Pythona i symulację firmware. Przy dodaniu zależności sprawdzamy reguły w `tools/check.py` dla danego pakietu i rodzaju zależności. Po zmianie zależności oraz okresowo w CI uruchamiamy `python tools/check.py --deny`. W `rust/deny.toml` pomijamy przy kontroli licencji prywatne pakiety workspace z `publish = false`. Zależności zewnętrzne nadal podlegają kontroli.
+Skrypt uruchamia rustfmt, Clippy, kontrolę granic pakietów, samodzielne testy rdzenia, testy workspace z doctestami, regresję Pythona i symulację firmware. Przy dodaniu zależności sprawdzamy reguły w `tools/check.py` dla danego pakietu i rodzaju zależności. Po zmianie zależności lokalnie uruchamiamy `python tools/check.py --deny`. W CI osobne zadanie wykonuje tę samą kontrolę zależności przez `cargo deny --locked check` z katalogu `rust/`. W `rust/deny.toml` pomijamy przy kontroli licencji prywatne pakiety workspace z `publish = false`. Zależności zewnętrzne nadal podlegają kontroli.
 
 Każda wymagana kontrola ma wynik `OK` (przeszła), `FAIL` (wykryła problem) lub `BLOCKED` (nie udało się jej wykonać) z przyczyną problemu. Kod zakończenia skryptu wynosi zero wyłącznie po przejściu wszystkich wymaganych kontroli. Przykładowo przed testami firmware sprawdzamy dostępność `g++`, bo przy jego braku `unittest` pomija te testy i zwraca sukces. Próby wymagające fizycznego stanowiska uruchamiamy osobno.
 
 ### Automatyzacja i próby przed wydaniem
+
+[Hamownia CI](../.github/workflows/ci.yml) uruchamia testy i kompilację obu szkiców po pushu, przy pull requestach i ręcznie. Zadania dla obu systemów i obu szkiców są niezależne. W logach każdego zadania `uno` sprawdzamy wynik kompilacji dla `arduino:avr:uno` i zużycie pamięci. Używamy Arduino CLI 1.2.0, Arduino AVR Boards 1.8.8 i biblioteki HX711 Arduino Library 0.7.5 dla szkicu stanowiska.
+
+Zadanie `audit` sprawdza zależności po zmianie manifestów Cargo, pliku blokady, konfiguracji cargo-deny lub samego workflow. Przy braku podstawy porównania oraz przy ręcznym uruchomieniu zawsze wykonuje audyt. W poniedziałki o 04:17 UTC harmonogram uruchamia sam audyt.
 
 GitHub Actions uruchamia wspólną kontrolę jakości na Linux i Windows. Linux służy do sprawdzania przenośnej części projektu używanej także przez agentów, w tym logiki, CLI, odtwarzania i testów firmware. Windows obejmuje też budowanie aplikacji docelowej i testy specyficzne dla platformy. W pilocie dostarczamy GUI dla Windows.
 

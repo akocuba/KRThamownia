@@ -19,8 +19,12 @@ use std::io::{self, BufRead, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
+use std::sync::mpsc::{SyncSender, sync_channel};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
+
+/// Several minutes of messages.
+const MESSAGE_CAPACITY: usize = 100;
 
 pub struct Request {
     pub port: String,
@@ -54,18 +58,25 @@ pub fn record(ports: &impl Ports, request: &Request, json: bool) -> Result<Strin
         tell("Nagrywam. Enter kończy nagranie.");
     }
     let stop = watch_stdin(interactive);
+    let (messages, display) = start_display();
     let report = live::record(
         &mut port,
         &mut recording,
         options,
         || connected.elapsed(),
         || stop.load(Ordering::Relaxed),
-        |notice| tell(&describe_notice(&notice)),
+        |notice| {
+            // A full queue means that nothing has been shown for a long time.
+            let _ = messages.try_send(describe_notice(&notice));
+        },
     );
     // Release the port before waiting for the disk.
     drop(port);
     let counts = *recording.session().counts();
     let outcome = recording.into_store().finish();
+    // The file is complete, so now the display may take as long as it needs.
+    drop(messages);
+    let _ = display.join();
     let result = Outcome {
         file: &request.file,
         info: &info,
@@ -139,6 +150,18 @@ fn watch_stdin(interactive: bool) -> Arc<AtomicBool> {
         }
     });
     stop
+}
+
+/// Shows messages on a separate thread. Selecting text in a Windows console
+/// stops every program that writes to it, and the reception must go on.
+fn start_display() -> (SyncSender<String>, JoinHandle<()>) {
+    let (sender, receiver) = sync_channel::<String>(MESSAGE_CAPACITY);
+    let display = thread::spawn(move || {
+        for message in receiver {
+            tell(&message);
+        }
+    });
+    (sender, display)
 }
 
 fn describe_notice(notice: &Notice) -> String {
@@ -357,6 +380,74 @@ impl Outcome<'_> {
             Some(LineFormat::Extended)
         } else {
             (self.counts.legacy_readings > 0).then_some(LineFormat::RpmG)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hamownia_infrastructure::live::{Progress, TareRequest};
+
+    #[test]
+    fn incomplete_file_is_reported_with_the_last_saved_event() {
+        let info = SessionInfo::new(build::application(), SystemTime::UNIX_EPOCH, None);
+        // Missing data matters more than the reason of the end.
+        let ends = [RecordingEnd::StorageStopped, RecordingEnd::ConnectionLost];
+        let write = StorageFailure::Write(SessionFileError::Database("disk is full".to_owned()));
+        let lost = "do zdarzenia 57, 12,0 s. Późniejszych danych nie ma";
+        for (storage, exit_code, code, parts) in [
+            (write, 3, "write_failed", ["disk is full", lost]),
+            (
+                StorageFailure::Overloaded { unfinished: false },
+                3,
+                "storage_overloaded",
+                ["nie nadążał", lost],
+            ),
+            (
+                StorageFailure::Overloaded { unfinished: true },
+                3,
+                "storage_overloaded",
+                [
+                    "nie skończył się w 10 s",
+                    "co najmniej do zdarzenia 57, 12,0 s",
+                ],
+            ),
+            (
+                StorageFailure::Internal,
+                5,
+                "internal_error",
+                ["wątku zapisu", lost],
+            ),
+        ] {
+            for end in ends {
+                let outcome = Outcome {
+                    file: Path::new("a.krt"),
+                    info: &info,
+                    report: RecordingReport {
+                        end,
+                        ended_at: Duration::from_secs(13),
+                        progress: Progress::default(),
+                        silences: 0,
+                        tare: TareRequest::NotRequested,
+                        load_allowed: false,
+                    },
+                    counts: StreamCounts::default(),
+                    saved: Saved {
+                        number: 57,
+                        at: Duration::from_secs(12),
+                    },
+                    closed: false,
+                };
+                let failure = outcome.failure(Some(&storage)).unwrap();
+                assert_eq!(failure.exit_code, exit_code);
+                assert_eq!(failure.to_json()["error"]["code"], code);
+                for part in parts {
+                    assert!(failure.message.contains(part), "{}", failure.message);
+                }
+                assert_eq!(outcome.to_json()["closed"], false);
+                assert!(outcome.to_text().unwrap().contains("Zapis: niezamknięty"));
+            }
         }
     }
 }

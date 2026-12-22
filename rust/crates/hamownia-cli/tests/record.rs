@@ -13,7 +13,7 @@ use hamownia_infrastructure::session_file::{
 use serde_json::Value;
 use std::fmt::Write as _;
 use std::fs;
-use std::io::Write as _;
+use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
@@ -59,13 +59,25 @@ fn run(arguments: &[&str]) -> Outcome {
 }
 
 fn start(arguments: &[&str]) -> Child {
+    start_with_messages(arguments, Stdio::piped())
+}
+
+fn start_with_messages(arguments: &[&str], messages: impl Into<Stdio>) -> Child {
     Command::new(program())
         .args(arguments)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(messages)
         .spawn()
         .unwrap()
+}
+
+fn wait_until(what: &str, condition: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !condition() {
+        assert!(Instant::now() < deadline, "{what}");
+        thread::sleep(Duration::from_millis(5));
+    }
 }
 
 struct Bench {
@@ -174,6 +186,52 @@ fn line_on_the_input_ends_the_recording_early() {
     assert!(text.contains("Koniec: na żądanie"), "{text}");
     assert!(text.contains("nie potwierdzono końca tary"), "{text}");
     assert!(bench.session().is_closed());
+}
+
+/// Selecting text in a Windows console stops every program that writes to it.
+#[test]
+fn blocked_messages_do_not_stop_the_recording() {
+    let frames = (0..60).fold(String::new(), |mut script, sequence| {
+        let at = 1000 + 50 * sequence;
+        writeln!(
+            script,
+            r"{at} data RPM:0.0;G:0.3;MS:{at};SEQ:{sequence};STATE:OK\r\n"
+        )
+        .unwrap();
+        script
+    });
+    let bench = Bench::new(&frames);
+    let (mut shown, messages) = io::pipe().unwrap();
+    let mut other_messages = messages.try_clone().unwrap();
+    let arguments = ["record", &bench.port, &bench.file, "--duration", "3"];
+    let mut child = start_with_messages(&arguments, messages);
+    drop(child.stdin.take());
+    wait_until("no file", || Path::new(&bench.file).exists());
+    // Nobody reads the pipe, so it is full before the first notice after 1 s.
+    let filling = thread::spawn(move || other_messages.write_all(&[b' '; 1 << 20]).unwrap());
+    wait_until("the recording did not end in time", || {
+        read_session(Path::new(&bench.file)).is_ok_and(|session| session.is_closed())
+    });
+    assert!(!filling.is_finished());
+    let session = bench.session();
+    assert!(session.entries.last().unwrap().at < Duration::from_millis(3500));
+    let times: Vec<_> = session
+        .entries
+        .iter()
+        .skip(1)
+        .map(|entry| entry.at)
+        .collect();
+    assert!(
+        times
+            .windows(2)
+            .all(|pair| pair[1] - pair[0] < Duration::from_millis(500))
+    );
+
+    let mut text = String::new();
+    shown.read_to_string(&mut text).unwrap();
+    filling.join().unwrap();
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+    assert!(text.contains("Można obciążyć"));
 }
 
 #[test]
@@ -315,9 +373,7 @@ fn killed_program_loses_at_most_the_last_batch() {
             thread::spawn(move || {
                 let arguments = [port.to_str().unwrap(), file.to_str().unwrap()];
                 let mut child = start(&["record", arguments[0], arguments[1], "--duration", "20"]);
-                while !file.exists() {
-                    thread::sleep(Duration::from_millis(5));
-                }
+                wait_until("no file", || file.exists());
                 let recorded = Duration::from_millis(2500 + 53 * index);
                 thread::sleep(recorded);
                 child.kill().unwrap();

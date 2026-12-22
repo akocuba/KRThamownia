@@ -275,7 +275,7 @@ hamownia-cli record PORT PLIK [--duration SEKUNDY] [--tare] [--json]
 
 `probe` łączy się i tylko słucha: do 10 s na pierwszą rozpoznaną linię, potem 5 s. Po co najmniej sekundzie ciszy w pierwszych 10 s liczy rozpoznane linie od nowa, bo wcześniejsze pochodzą zwykle sprzed restartu. Niczego nie wysyła i nie tworzy pliku.
 
-`record` tworzy nowy plik sesji. Postęp co 5 s i ostrzeżenia trafiają na `stderr`, podsumowanie na `stdout`. Reguły:
+`record` tworzy nowy plik sesji. Postęp co 5 s i ostrzeżenia trafiają na `stderr`, podsumowanie na `stdout`. Komunikaty wypisuje osobny wątek, bo zaznaczenie tekstu w konsoli Windows wstrzymuje każdy program, który do niej pisze, a odbiór ma trwać. Reguły:
 
 | Sytuacja | Zachowanie |
 |---|---|
@@ -298,6 +298,8 @@ Połączenie włącza DTR, co zwykle restartuje Uno i zaczyna tarę. Ciężar po
 
 Po komunikacie sekunda ciszy, cofnięcie SEQ lub ramka TARING może oznaczać restart. Program prosi wtedy o odciążenie i liczy warunek od nowa, dla RPM/G razem z 10 s od powrotu danych. `--tare` wysyła `t` raz po spełnieniu warunku ze startu. Komunikat pojawia się wtedy po `TARE_OK` i dwóch kolejnych ramkach OK, a w RPM/G po co najmniej 5 s i dwóch kolejnych liniach. Komunikaty nie zmieniają pliku ani kodu zakończenia. Limity są wartościami początkowymi do sprawdzenia na stanowisku.
 
+Plik zawiera wszystko, co system przekazał programowi. Biblioteka portu nie zgłasza przepełnienia bufora sterownika ani błędów transmisji, więc takiej straty program nie wykryje. W formacie rozszerzonym widać ją jako brakujące SEQ, a w RPM/G najwyżej jako błędną linię.
+
 W JSON odpowiedź `devices` ma pole `ports`, `probe` pole `probe`, a `record` pole `recording`. Przy błędzie po utworzeniu pliku te same dane nagrania są w `error.context`.
 
 | Pole | Wartości |
@@ -317,7 +319,7 @@ Testy procesu używają programu `examples/test_port.rs`. To te same polecenia, 
 hamownia-cli recover PLIK KOPIA [--json]
 ```
 
-Proces przerwany podczas zatwierdzania porcji zostawia dziennik `-journal` z niedokończoną transakcją. `replay` zgłasza wtedy `recovery_required`. `recover` kopiuje oba pliki, wycofuje transakcję w kopii i sprawdza ją tak jak `replay`. Dopiero wtedy kopia dostaje podaną nazwę, wcześniej ma końcówkę `.partial`. Oryginał i dziennik pozostają bez zmian. Czytelny plik, także właśnie nagrywany, daje zwykłą spójną kopię.
+Proces przerwany podczas zatwierdzania porcji zostawia dziennik `-journal` z niedokończoną transakcją. `replay` zgłasza wtedy `recovery_required`. `recover` kopiuje oba pliki, wycofuje transakcję w kopii i sprawdza ją tak jak `replay`. Dopiero wtedy kopia dostaje podaną nazwę, wcześniej ma końcówkę `.partial`. Oryginał i dziennik pozostają bez zmian. Czytelny plik daje zwykłą kopię. `recover` uruchamiamy po zakończeniu nagrania, bo długie kopiowanie mogłoby zablokować jego zapis.
 
 Istniejąca kopia, jej dziennik lub plik `.partial` to `file_exists` i kod 3, bez zmiany tych plików. W JSON pole `recovery` zawiera `source`, `file`, `rolled_back` (czy wycofano transakcję), `events`, `last_event_us` i `closed`.
 

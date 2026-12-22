@@ -12,13 +12,15 @@ pub use reader::{RecordedSession, read_session};
 pub use record::{Entry, EntryProblem, Record, Request, SessionId, SessionInfo, StartSettings};
 pub use writer::SessionWriter;
 
+/// "HKRT" in ASCII. Tells a session file from other SQLite databases.
+const APPLICATION_ID: i64 = 0x484B_5254;
 const SCHEMA_VERSION: i64 = 1;
 
 #[derive(Debug)]
 pub enum SessionFileError {
     /// The file could not be created or opened.
     File(std::io::Error),
-    /// Not a SQLite database, or a database without a session.
+    /// Not a SQLite database, or a database of another application.
     NotASession,
     /// Written by a version of the application that uses another schema.
     UnsupportedSchema { found: i64 },

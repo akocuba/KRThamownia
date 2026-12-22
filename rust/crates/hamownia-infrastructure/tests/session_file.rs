@@ -194,7 +194,7 @@ fn commit_in_the_metadata_is_optional_and_preserved() {
 }
 
 #[test]
-fn interrupted_transaction_needs_recovery_and_nothing_changes() {
+fn interrupted_write_changes_neither_the_file_nor_its_journal() {
     let directory = TestDirectory::new();
     let source = directory.file("source.krt");
     let chunk = bytes(1, &[b'x'; 4000]);
@@ -205,19 +205,33 @@ fn interrupted_transaction_needs_recovery_and_nothing_changes() {
     connection
         .execute_batch("PRAGMA cache_size = 2; BEGIN; UPDATE events SET at_us = 7;")
         .unwrap();
-    let copy = directory.file("copy.krt");
-    let copy_journal = directory.file("copy.krt-journal");
-    fs::copy(&source, &copy).unwrap();
-    fs::copy(directory.file("source.krt-journal"), &copy_journal).unwrap();
-    let before = (fs::read(&copy).unwrap(), fs::read(&copy_journal).unwrap());
+    let journal = directory.file("source.krt-journal");
 
-    let result = read_session(&copy);
+    let read_copy = |name: &str, content: Vec<u8>| {
+        let copy = directory.file(name);
+        let copy_journal = directory.file(&format!("{name}-journal"));
+        fs::write(&copy, &content).unwrap();
+        fs::copy(&journal, &copy_journal).unwrap();
+        let journal_before = fs::read(&copy_journal).unwrap();
+        let result = read_session(&copy);
+        assert!(fs::read(&copy).unwrap() == content, "{name} changed");
+        assert!(
+            fs::read(&copy_journal).unwrap() == journal_before,
+            "journal of {name} changed"
+        );
+        result
+    };
+    let result = read_copy("copy.krt", fs::read(&source).unwrap());
     assert!(
         matches!(result, Err(SessionFileError::NeedsRecovery)),
         "{result:?}"
     );
-    let after = (fs::read(&copy).unwrap(), fs::read(&copy_journal).unwrap());
-    assert!(before == after, "reading modified the file or its journal");
+    // Interrupted before the first page reached the file.
+    let result = read_copy("empty.krt", Vec::new());
+    assert!(
+        matches!(result, Err(SessionFileError::NotASession)),
+        "{result:?}"
+    );
 }
 
 #[test]
@@ -237,6 +251,19 @@ fn unreadable_files_are_told_apart() {
         assert!(
             matches!(result, Err(SessionFileError::NotASession)),
             "{name}: {result:?}"
+        );
+    }
+
+    for version in [0, 1, 7] {
+        let path = directory.file(&format!("foreign{version}.krt"));
+        change(
+            &path,
+            &format!("CREATE TABLE notes (text); PRAGMA user_version = {version}"),
+        );
+        let result = read_session(&path);
+        assert!(
+            matches!(result, Err(SessionFileError::NotASession)),
+            "user_version {version}: {result:?}"
         );
     }
 

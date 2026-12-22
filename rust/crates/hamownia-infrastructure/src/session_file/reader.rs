@@ -1,6 +1,6 @@
 use super::columns::{Columns, SELECT_EVENTS};
 use super::record::{Entry, EntrySequence, Record, SessionId, SessionInfo};
-use super::{SCHEMA_VERSION, SessionFileError};
+use super::{APPLICATION_ID, SCHEMA_VERSION, SessionFileError};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::fs::File;
 use std::path::Path;
@@ -34,10 +34,14 @@ pub fn read_session(path: &Path) -> Result<RecordedSession, SessionFileError> {
     // return changes that were never committed.
     let mut connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let transaction = connection.transaction()?;
-    match transaction.pragma_query_value(None, "user_version", |row| row.get(0))? {
-        SCHEMA_VERSION => {}
-        0 => return Err(SessionFileError::NotASession),
-        found => return Err(SessionFileError::UnsupportedSchema { found }),
+    let read_number = |pragma| transaction.pragma_query_value(None, pragma, |row| row.get(0));
+    // Another application may use the same user_version, so it comes second.
+    if read_number("application_id")? != APPLICATION_ID {
+        return Err(SessionFileError::NotASession);
+    }
+    let found = read_number("user_version")?;
+    if found != SCHEMA_VERSION {
+        return Err(SessionFileError::UnsupportedSchema { found });
     }
     let info = read_info(&transaction)?;
     let entries = read_entries(&transaction)?;

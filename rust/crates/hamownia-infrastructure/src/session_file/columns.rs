@@ -67,41 +67,41 @@ impl Columns {
             ..Self::default()
         };
         let kind = match &entry.record {
-            Record::Connected => "connected",
+            Record::Connected => Kind::Connected,
             Record::BytesReceived(bytes) => {
                 let position = stream_position.try_into();
                 columns.stream_position = Some(position.map_err(|_| EntryProblem::InvalidValues)?);
                 columns.bytes = Some(bytes.clone());
-                "bytes_received"
+                Kind::BytesReceived
             }
             Record::Requested { request, rejection } => {
                 columns.rejection = rejection.map(|r| rejection_name(r).to_owned());
                 match request {
                     Request::SetArm(arm) => {
                         columns.arm_m = Some(arm.value());
-                        "set_arm"
+                        Kind::SetArm
                     }
                     Request::Start(settings) => {
                         columns.arm_m = settings.arm.map(Meters::value);
                         columns.min_sample_rpm = Some(settings.min_sample_rpm.value());
-                        "start"
+                        Kind::Start
                     }
-                    Request::Stop => "stop",
-                    Request::Tare => "tare",
-                    Request::ResetRpm => "reset_rpm",
+                    Request::Stop => Kind::Stop,
+                    Request::Tare => Kind::Tare,
+                    Request::ResetRpm => Kind::ResetRpm,
                 }
             }
             Record::CommandSent { command, succeeded } => {
                 columns.device_command = Some(device_command_name(*command).to_owned());
                 columns.succeeded = Some(i64::from(*succeeded));
-                "command_sent"
+                Kind::CommandSent
             }
             Record::Disconnected(reason) => {
                 columns.disconnect_reason = Some(disconnect_reason_name(*reason).to_owned());
-                "disconnected"
+                Kind::Disconnected
             }
         };
-        columns.kind = kind.to_owned();
+        columns.kind = kind_name(kind).to_owned();
         Ok(columns)
     }
 
@@ -123,34 +123,24 @@ impl Columns {
     }
 
     fn decode_record(&self) -> Option<Record> {
-        Some(match self.kind.as_str() {
-            "connected" => Record::Connected,
-            "bytes_received" => Record::BytesReceived(self.bytes.clone()?),
-            "set_arm" => self.requested(Request::SetArm(self.arm()??))?,
-            "start" => self.requested(Request::Start(StartSettings {
+        Some(match find_kind(&self.kind)? {
+            Kind::Connected => Record::Connected,
+            Kind::BytesReceived => Record::BytesReceived(self.bytes.clone()?),
+            Kind::SetArm => self.requested(Request::SetArm(self.arm()??))?,
+            Kind::Start => self.requested(Request::Start(StartSettings {
                 arm: self.arm()?,
                 min_sample_rpm: Rpm::new(self.min_sample_rpm?).ok()?,
             }))?,
-            "stop" => self.requested(Request::Stop)?,
-            "tare" => self.requested(Request::Tare)?,
-            "reset_rpm" => self.requested(Request::ResetRpm)?,
-            "command_sent" => Record::CommandSent {
-                command: find_named(
-                    [DeviceCommand::Tare, DeviceCommand::ResetRpm],
-                    device_command_name,
-                    self.device_command.as_deref()?,
-                )?,
+            Kind::Stop => self.requested(Request::Stop)?,
+            Kind::Tare => self.requested(Request::Tare)?,
+            Kind::ResetRpm => self.requested(Request::ResetRpm)?,
+            Kind::CommandSent => Record::CommandSent {
+                command: find_device_command(self.device_command.as_deref()?)?,
                 succeeded: self.succeeded? != 0,
             },
-            "disconnected" => Record::Disconnected(find_named(
-                [
-                    DisconnectReason::Requested,
-                    DisconnectReason::ConnectionLost,
-                ],
-                disconnect_reason_name,
-                self.disconnect_reason.as_deref()?,
-            )?),
-            _ => return None,
+            Kind::Disconnected => {
+                Record::Disconnected(find_disconnect_reason(self.disconnect_reason.as_deref()?)?)
+            }
         })
     }
 
@@ -162,7 +152,7 @@ impl Columns {
     fn requested(&self, request: Request) -> Option<Record> {
         let rejection = match self.rejection.as_deref() {
             None => None,
-            Some(name) => Some(find_named(REJECTIONS, rejection_name, name)?),
+            Some(name) => Some(find_rejection(name)?),
         };
         Some(Record::Requested { request, rejection })
     }
@@ -200,46 +190,66 @@ impl Columns {
     }
 }
 
-fn find_named<T: Copy, const N: usize>(
-    values: [T; N],
-    name_of: fn(T) -> &'static str,
-    name: &str,
-) -> Option<T> {
-    values.into_iter().find(|&value| name_of(value) == name)
+#[derive(Clone, Copy)]
+enum Kind {
+    Connected,
+    BytesReceived,
+    SetArm,
+    Start,
+    Stop,
+    Tare,
+    ResetRpm,
+    CommandSent,
+    Disconnected,
 }
 
-const REJECTIONS: [Rejection; 7] = [
-    Rejection::NotConnected,
-    Rejection::MeasurementActive,
-    Rejection::NoActiveMeasurement,
-    Rejection::ArmNotSet,
-    Rejection::AwaitingConfirmation,
-    Rejection::NoFreshReading,
-    Rejection::ReadingTooOld,
-];
+/// Defines both directions from one list. A variant missing from the list does
+/// not compile, so every value that can be written can also be read.
+macro_rules! stored_names {
+    ($type:ident, $name_of:ident, $find:ident, { $($variant:ident => $name:literal,)+ }) => {
+        fn $name_of(value: $type) -> &'static str {
+            match value {
+                $($type::$variant => $name,)+
+            }
+        }
 
-fn rejection_name(rejection: Rejection) -> &'static str {
-    match rejection {
-        Rejection::NotConnected => "not_connected",
-        Rejection::MeasurementActive => "measurement_active",
-        Rejection::NoActiveMeasurement => "no_active_measurement",
-        Rejection::ArmNotSet => "arm_not_set",
-        Rejection::AwaitingConfirmation => "awaiting_confirmation",
-        Rejection::NoFreshReading => "no_fresh_reading",
-        Rejection::ReadingTooOld => "reading_too_old",
-    }
+        fn $find(name: &str) -> Option<$type> {
+            match name {
+                $($name => Some($type::$variant),)+
+                _ => None,
+            }
+        }
+    };
 }
 
-fn device_command_name(command: DeviceCommand) -> &'static str {
-    match command {
-        DeviceCommand::Tare => "tare",
-        DeviceCommand::ResetRpm => "reset_rpm",
-    }
-}
+stored_names!(Kind, kind_name, find_kind, {
+    Connected => "connected",
+    BytesReceived => "bytes_received",
+    SetArm => "set_arm",
+    Start => "start",
+    Stop => "stop",
+    Tare => "tare",
+    ResetRpm => "reset_rpm",
+    CommandSent => "command_sent",
+    Disconnected => "disconnected",
+});
 
-fn disconnect_reason_name(reason: DisconnectReason) -> &'static str {
-    match reason {
-        DisconnectReason::Requested => "requested",
-        DisconnectReason::ConnectionLost => "connection_lost",
-    }
-}
+stored_names!(Rejection, rejection_name, find_rejection, {
+    NotConnected => "not_connected",
+    MeasurementActive => "measurement_active",
+    NoActiveMeasurement => "no_active_measurement",
+    ArmNotSet => "arm_not_set",
+    AwaitingConfirmation => "awaiting_confirmation",
+    NoFreshReading => "no_fresh_reading",
+    ReadingTooOld => "reading_too_old",
+});
+
+stored_names!(DeviceCommand, device_command_name, find_device_command, {
+    Tare => "tare",
+    ResetRpm => "reset_rpm",
+});
+
+stored_names!(DisconnectReason, disconnect_reason_name, find_disconnect_reason, {
+    Requested => "requested",
+    ConnectionLost => "connection_lost",
+});

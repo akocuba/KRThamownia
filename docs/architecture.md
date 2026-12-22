@@ -320,6 +320,8 @@ Moduł `session_file` w `hamownia-infrastructure` korzysta z synchronicznej bibl
 
 W pilocie używamy `PRAGMA journal_mode = DELETE`. Podczas zapisu SQLite może utworzyć obok pliku sesji dziennik `-journal`. Po awarii otwieramy bazę w miejscu wraz z zachowanym dziennikiem, aby SQLite mogło wycofać niedokończoną transakcję. Na każdym połączeniu zapisującym ustawiamy `PRAGMA synchronous = FULL`. SQLite odpowiada za synchronizację danych i dziennika. Na Windows sprawdzimy koszt zatwierdzenia transakcji i wpływ na kolejkę zapisu. Porównanie z `NORMAL` ma sens, jeśli pomiary wykażą problem z wydajnością.
 
+Pole `PRAGMA application_id` zawiera stały znacznik pliku sesji `0x484B5254` (HKRT w ASCII). Sprawdzamy go przed wersją schematu. Baza SQLite bez tego znacznika nie jest plikiem sesji, także gdy ma taki sam numer wersji. Znacznik nie zmienia się razem ze schematem.
+
 Pole `PRAGMA user_version` zawiera rosnący numer całkowity wersji schematu pliku sesji. Obsługiwaną starszą wersję czytamy bez zmiany zawartości. Jeśli potrzeba migracji, wykonujemy ją na kopii. Dla nieobsługiwanej wersji zgłaszamy jej numer i kończymy odczyt bez zgadywania struktury. Testy obejmują zachowanie oryginału po odczycie, udanej i nieudanej migracji oraz odmowie otwarcia nowszego schematu.
 
 #### Schemat v1

@@ -1,6 +1,6 @@
 use super::columns::{CREATE_TABLES, Columns, INSERT_EVENT};
 use super::record::{Entry, EntrySequence, Record, SessionInfo};
-use super::{SCHEMA_VERSION, SessionFileError};
+use super::{APPLICATION_ID, SCHEMA_VERSION, SessionFileError};
 use rusqlite::{Connection, OpenFlags, Transaction};
 use std::fs::OpenOptions;
 use std::path::Path;
@@ -42,6 +42,7 @@ impl SessionWriter {
             record: Record::Connected,
         };
         insert_entries(&transaction, &mut sequence, &[connected])?;
+        transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
         transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         transaction.commit()?;
         Ok(Self {

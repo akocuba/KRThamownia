@@ -23,6 +23,9 @@ use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, SystemTime};
 
+/// Only ends a test that hangs. No rule depends on it.
+const HANG_GUARD: Duration = Duration::from_secs(120);
+
 const RPM_G: &[u8] = b"RPM:0.0;G:0.3\r\n";
 
 fn ms(value: u64) -> Duration {
@@ -502,8 +505,8 @@ fn full_queue_ends_the_recording_without_a_gap() {
     }
     assert!(storage.store(bytes_at(6, "f")).is_err());
     drop(allow);
-    // There is room again, but a later entry would hide the missing one.
-    std::thread::sleep(ms(50));
+    // The queue is empty again, but a later entry would hide the missing one.
+    assert_eq!(taken.recv(), Ok(4));
     assert!(storage.store(bytes_at(7, "g")).is_err());
     let outcome = storage.finish();
     assert!(matches!(
@@ -517,7 +520,7 @@ fn full_queue_ends_the_recording_without_a_gap() {
 }
 
 #[test]
-fn waiting_entries_are_committed_after_a_second() {
+fn waiting_entries_are_committed_before_the_end() {
     use hamownia_infrastructure::recording::EntryStore;
     let directory = TestDirectory::new();
     let (batches, taken) = channel();
@@ -527,17 +530,14 @@ fn waiting_entries_are_committed_after_a_second() {
         permissions: channel().1,
     };
     let mut storage = Storage::start(writer, 100);
-    let started = std::time::Instant::now();
     storage.store(bytes_at(1, "a")).unwrap();
-    storage.store(bytes_at(2, "b")).unwrap();
-    assert_eq!(taken.recv(), Ok(2));
-    // The upper limit leaves time for a busy computer.
-    assert!((ms(1000)..ms(2900)).contains(&started.elapsed()));
+    // The storage stays open. The exact time has a test with a simulated clock.
+    assert_eq!(taken.recv_timeout(HANG_GUARD), Ok(1));
     assert!(storage.finish().failure.is_none());
 }
 
 #[test]
-fn overloaded_storage_is_awaited_for_ten_seconds() {
+fn blocked_storage_does_not_hold_up_the_end_forever() {
     use hamownia_infrastructure::recording::EntryStore;
     let directory = TestDirectory::new();
     let (allow, permissions) = channel::<bool>();
@@ -552,9 +552,8 @@ fn overloaded_storage_is_awaited_for_ten_seconds() {
     assert_eq!(taken.recv(), Ok(1));
     storage.store(bytes_at(2, "b")).unwrap();
     assert!(storage.store(bytes_at(3, "c")).is_err());
-    let started = std::time::Instant::now();
+    // The permission never comes. The exact time has a test with a simulated clock.
     let outcome = storage.finish();
-    assert!(started.elapsed() >= ms(10_000) && started.elapsed() < ms(15_000));
     assert!(matches!(
         outcome.failure,
         Some(StorageFailure::Overloaded { unfinished: true })
@@ -562,7 +561,7 @@ fn overloaded_storage_is_awaited_for_ten_seconds() {
     assert_eq!((outcome.saved.number, outcome.saved.at), (1, ms(0)));
     // The abandoned thread closes the file before the directory disappears.
     drop(allow);
-    while taken.recv_timeout(ms(10_000)).is_ok() {}
+    while taken.recv_timeout(HANG_GUARD).is_ok() {}
 }
 
 #[test]
@@ -597,7 +596,6 @@ fn first_failed_batch_is_the_last_one() {
         |_| {},
     );
     assert_eq!(report.end, RecordingEnd::StorageStopped);
-    assert!(report.ended_at < ms(3000), "{:?}", report.ended_at);
     let outcome = recording.into_store().finish();
     assert!(matches!(outcome.failure, Some(StorageFailure::Write(_))));
     let recorded = read_session(&path).unwrap();
@@ -644,8 +642,12 @@ fn failed_batch_with_a_result_keeps_the_earlier_bytes() {
     recording.start(ms(200)).unwrap().unwrap();
     let sampled = b"RPM:3000.0;G:-1000.0;MS:400;SEQ:2;STATE:OK\r\n";
     recording.receive(ms(300), sampled).unwrap();
-    allow.send(true).unwrap();
-    assert_eq!(taken.recv(), Ok(4));
+    // A busy computer may divide the entries into more batches.
+    let mut committed = 0;
+    while committed < 4 {
+        allow.send(true).unwrap();
+        committed += taken.recv().unwrap();
+    }
 
     // The Stop and the result go to the batch that fails.
     allow.send(false).unwrap();

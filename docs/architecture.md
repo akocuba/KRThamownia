@@ -310,7 +310,7 @@ W JSON odpowiedź `devices` ma pole `ports`, `probe` pole `probe`, a `record` po
 | `recording.tare` | `not_requested`, `not_reached` (nie wysłano), `sending_failed`, `sent` (bez potwierdzenia), `confirmed` |
 | `recording.load_allowed` | Czy na końcu obowiązywał komunikat „można obciążyć” |
 
-Testy procesu używają programu `examples/test_port.rs`. To te same polecenia, ale z portami opisanymi w plikach tekstowych. Wydawany program nie zawiera portu testowego.
+Testy procesu używają programu `examples/test_port.rs`. To te same polecenia, ale z portami opisanymi w plikach tekstowych. Wydawany program nie zawiera portu testowego. O wyniku testu z prawdziwym programem lub wątkiem decyduje stan albo kolejność, np. dane zatwierdzone w pliku, a nie szybkość komputera. Reguły czasu, np. zatwierdzanie co sekundę, sprawdzamy na symulowanym zegarze. Limit czasu służy w takim teście tylko do przerwania zawieszonego programu.
 
 ### Odzyskiwanie przerwanego nagrania
 

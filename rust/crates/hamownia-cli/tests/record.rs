@@ -13,12 +13,15 @@ use hamownia_infrastructure::session_file::{
 use serde_json::Value;
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{self, Read as _, Write as _};
+use std::io::{self, Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+
+/// For recordings ended by an event, not by the time.
+const LONGEST: [&str; 2] = ["--duration", "86400"];
 
 const RPM_G: &str = r"RPM:0.0;G:0.3\r\n";
 
@@ -48,32 +51,73 @@ fn program() -> &'static Path {
 
 /// Runs the program with an input that ends at once.
 fn run(arguments: &[&str]) -> Outcome {
-    let mut child = start(arguments);
-    drop(child.stdin.take());
-    let output = child.wait_with_output().unwrap();
-    Outcome {
-        code: output.status.code(),
-        stdout: String::from_utf8(output.stdout).unwrap(),
-        stderr: String::from_utf8(output.stderr).unwrap(),
-    }
+    let mut program = start(arguments);
+    drop(program.0.stdin.take());
+    program.finish()
 }
 
-fn start(arguments: &[&str]) -> Child {
+fn start(arguments: &[&str]) -> Running {
     start_with_messages(arguments, Stdio::piped())
 }
 
-fn start_with_messages(arguments: &[&str], messages: impl Into<Stdio>) -> Child {
-    Command::new(program())
+fn start_with_messages(arguments: &[&str], messages: impl Into<Stdio>) -> Running {
+    let child = Command::new(program())
         .args(arguments)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(messages)
-        .spawn()
-        .unwrap()
+        .spawn();
+    Running(child.unwrap())
 }
 
+/// A program that does not outlive its test.
+struct Running(Child);
+
+impl Running {
+    fn press_enter(&mut self) {
+        let input = self.0.stdin.as_mut().unwrap();
+        input.write_all(b"\n").unwrap();
+    }
+
+    /// Waits until the program ends by itself.
+    fn finish(mut self) -> Outcome {
+        let stdout = read_all(self.0.stdout.take());
+        let stderr = read_all(self.0.stderr.take());
+        let mut status = None;
+        wait_until("the program did not end", || {
+            status = self.0.try_wait().unwrap();
+            status.is_some()
+        });
+        Outcome {
+            code: status.and_then(|status| status.code()),
+            stdout: stdout.join().unwrap(),
+            stderr: stderr.join().unwrap(),
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        // It fails when the program has already ended.
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn read_all(source: Option<impl Read + Send + 'static>) -> JoinHandle<String> {
+    thread::spawn(move || {
+        let mut text = String::new();
+        if let Some(mut source) = source {
+            source.read_to_string(&mut text).unwrap();
+        }
+        text
+    })
+}
+
+/// The time only ends a test that hangs. The speed of the computer must not
+/// decide about a result, so rules about time have tests with a simulated clock.
 fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(120);
     while !condition() {
         assert!(Instant::now() < deadline, "{what}");
         thread::sleep(Duration::from_millis(5));
@@ -102,6 +146,24 @@ impl Bench {
 
     fn record(&self, options: &[&str]) -> Outcome {
         run(&[&["record", &self.port, &self.file], options].concat())
+    }
+
+    /// Presses Enter when the file contains all the bytes.
+    fn record_until_saved(&self, expected: &[u8], options: &[&str]) -> Outcome {
+        let arguments = [&["record", &self.port, &self.file], &LONGEST[..], options];
+        let mut program = start(&arguments.concat());
+        self.wait_until_saved(expected);
+        program.press_enter();
+        program.finish()
+    }
+
+    fn wait_until_saved(&self, expected: &[u8]) {
+        wait_until("the data were not saved", || {
+            // Reading too often would hold up the commits.
+            thread::sleep(Duration::from_millis(50));
+            read_session(Path::new(&self.file))
+                .is_ok_and(|session| received(&session).ends_with(expected))
+        });
     }
 
     fn session(&self) -> RecordedSession {
@@ -139,15 +201,15 @@ fn json(outcome: &Outcome) -> Value {
 }
 
 #[test]
-fn recording_with_a_closed_input_lasts_the_whole_time() {
-    let bench = Bench::new(&lines(100, 5000, RPM_G));
-    let outcome = bench.record(&["--duration", "2", "--json"]);
+fn summary_describes_the_saved_file() {
+    let bench = Bench::new(&lines(0, 500, RPM_G));
+    let expected = RPM_G.replace(r"\r\n", "\r\n").repeat(10);
+    let outcome = bench.record_until_saved(expected.as_bytes(), &["--json"]);
     assert_eq!(outcome.code, Some(0), "{}", outcome.stderr);
     let recording = &json(&outcome)["recording"];
-    assert_eq!(recording["end"], "duration_reached");
+    assert_eq!(recording["end"], "requested");
     assert_eq!(recording["closed"], true);
     assert_eq!(recording["format"], "rpm_g");
-    assert_eq!(recording["load_allowed"], false);
     assert_eq!(recording["port"]["usb_id"], "1A86:7523");
 
     let session = bench.session();
@@ -156,15 +218,9 @@ fn recording_with_a_closed_input_lasts_the_whole_time() {
     assert_eq!(recording["saved_event"], session.entries.len());
     let bytes = received(&session);
     assert_eq!(recording["bytes"], bytes.len());
-    let expected = RPM_G.replace(r"\r\n", "\r\n");
+    assert_eq!(bytes, expected.as_bytes());
     assert_eq!(
-        bytes,
-        expected.repeat(bytes.len() / expected.len()).as_bytes()
-    );
-    let last = session.entries.last().unwrap();
-    assert!(last.at >= Duration::from_secs(2));
-    assert_eq!(
-        last.record,
+        session.entries.last().unwrap().record,
         Record::Disconnected(DisconnectReason::Requested)
     );
     // The messages go to stderr, so that stdout holds only the JSON.
@@ -173,16 +229,13 @@ fn recording_with_a_closed_input_lasts_the_whole_time() {
 
 #[test]
 fn line_on_the_input_ends_the_recording_early() {
-    let bench = Bench::new(&lines(0, 20_000, RPM_G));
-    let mut child = start(&["record", &bench.port, &bench.file, "--duration", "15"]);
-    // After the start, which may first build the program.
-    let started = Instant::now();
-    thread::sleep(Duration::from_millis(700));
-    child.stdin.as_mut().unwrap().write_all(b"\n").unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert_eq!(output.status.code(), Some(0));
-    assert!(started.elapsed() < Duration::from_secs(8));
-    let text = String::from_utf8(output.stdout).unwrap();
+    // TARING never ends, so the summary does not depend on the time either.
+    let taring = "RPM:0.0;G:0.0;MS:200;SEQ:1;STATE:TARING";
+    let bench = Bench::new(&format!(r"0 data {taring}\r\n"));
+    // Without Enter it would last a day.
+    let outcome = bench.record_until_saved(format!("{taring}\r\n").as_bytes(), &[]);
+    assert_eq!(outcome.code, Some(0));
+    let text = outcome.stdout;
     assert!(text.contains("Koniec: na żądanie"), "{text}");
     assert!(text.contains("nie potwierdzono końca tary"), "{text}");
     assert!(bench.session().is_closed());
@@ -203,20 +256,21 @@ fn blocked_messages_do_not_stop_the_recording() {
     let bench = Bench::new(&frames);
     let (mut shown, messages) = io::pipe().unwrap();
     let mut other_messages = messages.try_clone().unwrap();
-    let arguments = ["record", &bench.port, &bench.file, "--duration", "3"];
-    let mut child = start_with_messages(&arguments, messages);
-    drop(child.stdin.take());
+    let arguments = [&["record", &bench.port, &bench.file], &LONGEST[..]].concat();
+    let mut program = start_with_messages(&arguments, messages);
     wait_until("no file", || Path::new(&bench.file).exists());
     // Nobody reads the pipe, so it is full before the first notice after 1 s.
     let filling = thread::spawn(move || other_messages.write_all(&[b' '; 1 << 20]).unwrap());
-    wait_until("the recording did not end in time", || {
+    bench.wait_until_saved(b"SEQ:59;STATE:OK\r\n");
+    program.press_enter();
+    wait_until("the recording did not end", || {
         read_session(Path::new(&bench.file)).is_ok_and(|session| session.is_closed())
     });
     assert!(!filling.is_finished());
     let mut text = String::new();
     shown.read_to_string(&mut text).unwrap();
     filling.join().unwrap();
-    assert_eq!(child.wait().unwrap().code(), Some(0));
+    assert_eq!(program.finish().code, Some(0));
     assert!(text.contains("Można obciążyć"));
 }
 
@@ -236,14 +290,9 @@ fn wrong_options_are_reported_before_connecting() {
         assert!(!bench.was_connected() && !Path::new(&bench.file).exists());
     }
     // The longest duration is valid, so the recording begins.
-    let mut child = start(&["record", &bench.port, &bench.file, "--duration", "86400"]);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !Path::new(&bench.file).exists() && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(5));
-    }
-    child.kill().unwrap();
-    child.wait().unwrap();
-    assert!(Path::new(&bench.file).exists());
+    let arguments = [&["record", &bench.port, &bench.file], &LONGEST[..]].concat();
+    let _program = start(&arguments);
+    wait_until("no file", || Path::new(&bench.file).exists());
 }
 
 #[test]
@@ -277,7 +326,7 @@ fn unavailable_port_leaves_no_file() {
 #[test]
 fn lost_connection_keeps_the_data_and_its_reason() {
     let bench = Bench::new(&[&lines(0, 500, RPM_G), "520 unplug"].concat());
-    let outcome = bench.record(&["--duration", "15", "--json"]);
+    let outcome = bench.record(&[&LONGEST[..], &["--json"]].concat());
     assert_eq!(outcome.code, Some(4));
     let error = &json(&outcome)["error"];
     assert_eq!(error["code"], "connection_lost");
@@ -289,7 +338,7 @@ fn lost_connection_keeps_the_data_and_its_reason() {
     );
     fs::remove_file(&bench.file).unwrap();
 
-    let outcome = bench.record(&["--duration", "15"]);
+    let outcome = bench.record(&LONGEST);
     assert!(
         outcome.stdout.contains("rozpoznane linie: 10"),
         "{}",
@@ -299,21 +348,27 @@ fn lost_connection_keeps_the_data_and_its_reason() {
 }
 
 #[test]
-fn silent_device_ends_with_code_4_and_a_closed_file() {
+fn silent_device_is_recorded_the_whole_time_despite_a_closed_input() {
     let bench = Bench::new("");
-    let outcome = bench.record(&["--duration", "1", "--json"]);
+    let outcome = bench.record(&["--duration", "2", "--json"]);
     assert_eq!(outcome.code, Some(4));
-    assert_eq!(json(&outcome)["error"]["code"], "no_data");
-    assert!(bench.session().is_closed());
+    let error = &json(&outcome)["error"];
+    assert_eq!(error["code"], "no_data");
+    assert_eq!(error["context"]["end"], "duration_reached");
+    assert_eq!(error["context"]["load_allowed"], false);
+    let session = bench.session();
+    assert!(session.is_closed());
+    assert!(session.entries.last().unwrap().at >= Duration::from_secs(2));
 }
 
 #[test]
 fn unknown_data_is_recorded_successfully_with_a_warning() {
     let bench = Bench::new(&lines(0, 900, r"boot v1\r\n"));
-    let outcome = bench.record(&["--duration", "5"]);
+    let expected = b"boot v1\r\n".repeat(18);
+    let outcome = bench.record_until_saved(&expected, &[]);
     assert_eq!(outcome.code, Some(0));
     assert!(outcome.stdout.contains("0 rozpoznanych linii"));
-    assert_eq!(received(&bench.session()), b"boot v1\r\n".repeat(18));
+    assert_eq!(received(&bench.session()), expected);
 }
 
 #[test]
@@ -333,7 +388,7 @@ fn requested_tare_is_sent_and_kept_in_the_file() {
         format!("t+600 {}", frame(6, "OK")),
     ];
     let bench = Bench::new(&script.join("\n"));
-    let outcome = bench.record(&["--duration", "5", "--tare", "--json"]);
+    let outcome = bench.record_until_saved(b"SEQ:6;STATE:OK\r\n", &["--tare", "--json"]);
     assert_eq!(outcome.code, Some(0), "{}", outcome.stderr);
     let sent = fs::read(bench.directory.file("port.sent")).unwrap();
     assert_eq!(sent, b"t");
@@ -358,7 +413,7 @@ fn killed_program_keeps_every_committed_batch() {
             let file = directory.file(&format!("{index}.krt"));
             thread::spawn(move || {
                 let arguments = [port.to_str().unwrap(), file.to_str().unwrap()];
-                let mut child = start(&["record", arguments[0], arguments[1], "--duration", "20"]);
+                let program = start(&[&["record"], &arguments[..], &LONGEST].concat());
                 let mut committed = 1;
                 wait_until("no committed data", || {
                     // Reading too often would hold up the commits.
@@ -370,8 +425,7 @@ fn killed_program_keeps_every_committed_batch() {
                 });
                 // Different moments of the next batch and its commit.
                 thread::sleep(Duration::from_millis(53 * index));
-                child.kill().unwrap();
-                child.wait().unwrap();
+                drop(program);
                 (file, committed)
             })
         })

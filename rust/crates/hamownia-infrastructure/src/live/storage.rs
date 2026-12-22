@@ -1,6 +1,6 @@
 use crate::recording::EntryStore;
 use crate::session_file::{Entry, MeasurementResult, SessionFileError, SessionWriter};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
+use std::sync::mpsc::{RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -89,7 +89,11 @@ impl Storage {
         Self {
             sender: Some(sender),
             thread: Some(thread::spawn(move || {
-                write_batches(writer, &receiver, &progress)
+                let next = |wait: Option<Duration>| match wait {
+                    Some(wait) => receiver.recv_timeout(wait),
+                    None => receiver.recv().map_err(RecvTimeoutError::from),
+                };
+                write_batches(writer, next, Instant::now, &progress)
             })),
             saved,
         }
@@ -99,11 +103,8 @@ impl Storage {
     pub fn finish(mut self) -> StorageOutcome {
         // A missing sender means that an entry did not fit in the queue.
         let overloaded = self.sender.take().is_none();
-        let deadline = Instant::now() + OVERLOAD_WAIT;
-        while overloaded && !self.is_thread_finished() && Instant::now() < deadline {
-            thread::sleep(FINISH_POLL);
-        }
-        let unfinished = overloaded && !self.is_thread_finished();
+        let unfinished =
+            overloaded && !wait_until(|| self.is_thread_finished(), Instant::now, thread::sleep);
         let result = match self.thread.take() {
             Some(thread) if !unfinished => Some(thread.join()),
             _ => None,
@@ -152,13 +153,31 @@ impl EntryStore for Storage {
     }
 }
 
+/// Returns whether the condition was met within [`OVERLOAD_WAIT`].
+fn wait_until(
+    condition: impl Fn() -> bool,
+    now: impl Fn() -> Instant,
+    sleep: impl Fn(Duration),
+) -> bool {
+    let deadline = now() + OVERLOAD_WAIT;
+    while !condition() {
+        if now() >= deadline {
+            return false;
+        }
+        sleep(FINISH_POLL);
+    }
+    true
+}
+
+/// `next` waits for an item at most the given time, or without a limit.
 fn write_batches(
     mut writer: impl BatchWriter,
-    receiver: &Receiver<Item>,
+    next: impl Fn(Option<Duration>) -> Result<Item, RecvTimeoutError>,
+    now: impl Fn() -> Instant,
     saved: &Mutex<Saved>,
 ) -> Result<(), SessionFileError> {
-    while let Ok(first) = receiver.recv() {
-        let deadline = Instant::now() + COMMIT_INTERVAL;
+    while let Ok(first) = next(None) {
+        let deadline = now() + COMMIT_INTERVAL;
         let (mut entries, mut results) = (Vec::new(), Vec::new());
         let mut add = |item| match item {
             Item::Entry(entry) => entries.push(entry),
@@ -166,8 +185,8 @@ fn write_batches(
         };
         add(first);
         let ended = loop {
-            match receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok(item) if Instant::now() < deadline => add(item),
+            match next(Some(deadline.saturating_duration_since(now()))) {
+                Ok(item) if now() < deadline => add(item),
                 Ok(item) => {
                     add(item);
                     break false;
@@ -185,4 +204,102 @@ fn write_batches(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session_file::Record;
+    use std::cell::{Cell, RefCell};
+    use std::collections::VecDeque;
+    use std::sync::mpsc::{Sender, channel};
+
+    /// Tells about the size of every batch.
+    struct Batches(Sender<usize>);
+
+    impl BatchWriter for Batches {
+        fn append(
+            &mut self,
+            entries: &[Entry],
+            _: &[MeasurementResult],
+        ) -> Result<(), SessionFileError> {
+            self.0.send(entries.len()).unwrap();
+            Ok(())
+        }
+    }
+
+    /// The clock moves only while the storage waits for the next entry. Returns
+    /// the size of every batch and the time when the writer waited again.
+    fn batches_of_entries_at(times_ms: &[u64]) -> Vec<(usize, u64)> {
+        let start = Instant::now();
+        let clock = Cell::new(Duration::ZERO);
+        let entries = times_ms.iter().map(|at| Duration::from_millis(*at));
+        let queue = RefCell::new(entries.collect::<VecDeque<_>>());
+        let (sender, written) = channel();
+        let batches = RefCell::new(Vec::new());
+        let note_written = || {
+            let at = u64::try_from(clock.get().as_millis()).unwrap();
+            batches
+                .borrow_mut()
+                .extend(written.try_iter().map(|size| (size, at)));
+        };
+        let next = |wait: Option<Duration>| {
+            note_written();
+            let limit = wait.map(|wait| clock.get() + wait);
+            let Some(at) = queue.borrow().front().copied() else {
+                return Err(RecvTimeoutError::Disconnected);
+            };
+            if limit.is_some_and(|limit| at > limit) {
+                clock.set(limit.unwrap());
+                return Err(RecvTimeoutError::Timeout);
+            }
+            queue.borrow_mut().pop_front();
+            clock.set(clock.get().max(at));
+            Ok(Item::Entry(Entry {
+                at,
+                record: Record::BytesReceived(b"a".to_vec()),
+            }))
+        };
+        let saved = Mutex::new(Saved {
+            number: 1,
+            at: Duration::ZERO,
+        });
+        write_batches(Batches(sender), next, || start + clock.get(), &saved).unwrap();
+        note_written();
+        assert_eq!(
+            saved.into_inner().unwrap().number,
+            1 + times_ms.len() as u64
+        );
+        batches.into_inner()
+    }
+
+    #[test]
+    fn batch_is_committed_a_second_after_its_first_entry() {
+        // The second counts from the first waiting entry, not from the last one.
+        assert_eq!(
+            batches_of_entries_at(&[500, 900, 1499, 1501, 9000]),
+            [(3, 1500), (1, 2501), (1, 9000)]
+        );
+        assert_eq!(
+            batches_of_entries_at(&[0, 1000, 1001]),
+            [(2, 1000), (1, 1001)]
+        );
+    }
+
+    #[test]
+    fn overloaded_storage_is_awaited_for_ten_seconds() {
+        for (finished_at, expected) in [(0, true), (9990, true), (10_010, false)] {
+            let start = Instant::now();
+            let clock = Cell::new(Duration::ZERO);
+            let finished = || clock.get() >= Duration::from_millis(finished_at);
+            let sleep = |time| clock.set(clock.get() + time);
+            assert_eq!(
+                wait_until(finished, || start + clock.get(), sleep),
+                expected,
+                "{finished_at}"
+            );
+            let ended = Duration::from_millis(finished_at.min(10_000));
+            assert_eq!(clock.get(), ended);
+        }
+    }
 }

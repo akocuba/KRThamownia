@@ -153,7 +153,8 @@ GDY TARA SIĘ NIE UDA
      * .krt: replay bez błędu, "zamknięty", odczyty większe od 0,
          .\hamownia-cli replay nagrania\stary-750g.krt
      * .txt: "Zapisano N bajtów", N większe od 0, "koniec: czas", a liczba
-       linii najwyżej o 10% inna niż we wzorcu z tego samego czasu:
+       linii najwyżej o 10% inna niż we wzorcu. Przy 120 s licz dwa razy
+       więcej niż we wzorcu z 60 s, czyli około 560:
          %SystemRoot%\System32\find /c "RPM" nagrania\stary-silnik.txt
        Tego pliku replay nie otwiera i to nie jest błąd.
    Potem skopiuj katalog nagrania na drugi nośnik i porównaj, np. z dyskiem E:
@@ -196,13 +197,14 @@ GDY TARA SIĘ NIE UDA
      .\przygotuj-przywracanie.cmd -Odczyt nagrania\stary-1.hex -Wynik nagrania\stary-program.hex
      .\avrdude -C avrdude.conf -p atmega328p -c arduino -P COM3 -b 115200 -U flash:v:nagrania\stary-program.hex:i
      * "Gotowy plik" i weryfikacja bez "Error": dobrze.
-     * "Odmowa" albo "Error": pliku do przywracania nie ma. Zachowaj odczyty
-       i zakończ na tym kroku.
+     * "Odmowa" albo "mismatch": pliku do przywracania nie ma. Zachowaj
+       odczyty i zakończ na tym kroku.
      * "Błąd pliku": zła nazwa, istniejący plik albo kłopot z dyskiem. Popraw
-       polecenie, a istniejący plik najpierw przenieś do nagrania\zly-odczyt-1.
+       polecenie, a istniejący plik najpierw usuń:
+         del nagrania\stary-program.hex
 
-   Inny "Error" niż "mismatch": problem z połączeniem, a nie z programem.
-   Przełóż kabel i powtórz polecenie.
+   Inny "Error" niż "mismatch", w obu porównaniach: problem z połączeniem,
+   a nie z programem. Przełóż kabel i powtórz polecenie, najwyżej 3 razy.
    Skopiuj katalog nagrania na drugi nośnik i porównaj pliki .hex przez fc.
 
 6. WARUNKI ZMIANY PROGRAMU
@@ -231,7 +233,8 @@ GDY TARA SIĘ NIE UDA
      .\avrdude -C avrdude.conf -p atmega328p -c arduino -P COM3 -b 115200 -D -U flash:w:nowy-szkic.hex:i
      .\hamownia-cli probe COM3
    Ma być zapis bez "Error" i format rozszerzony. Inaczej powtórz raz oba
-   polecenia, a potem przywróć stary program, krok 8.
+   polecenia. Gdy zapis nadal zawodzi, a w kroku 5 nie było "mismatch", użyj
+   "DROGI ZAPASOWEJ". Bez poprawy przywróć stary program, krok 8.
 
    Powtórz nagrania z kroku 4 z tymi samymi ciężarami i w tej samej kolejności,
    z nazwami od "nowy-", np. nagrania\nowy-750g.krt. Dodaj:
@@ -247,7 +250,8 @@ GDY TARA SIĘ NIE UDA
      Nieudany zapis programu nie rusza bootloadera, więc można go powtórzyć.
      Zamknij programy używające portu, przełóż kabel, uruchom devices
      i powtórz zapis stary-program.hex oraz probe, najwyżej 3 razy.
-     Gdy avrdude nadal nie działa, użyj "DROGI ZAPASOWEJ".
+     Gdy avrdude nadal nie działa, a w kroku 5 nie było "mismatch", wgraj
+     stary program "DROGĄ ZAPASOWĄ".
      Bez poprawy zostaw płytkę podłączoną do przewodów, zapisz pełny komunikat,
      nie uruchamiaj stanowiska, nie próbuj innych plików i skontaktuj się
      z właścicielem.
@@ -264,13 +268,13 @@ GDY TARA SIĘ NIE UDA
 
 DROGA ZAPASOWA: ARDUINO IDE
    Tylko do zapisu, gdy avrdude z folderu zawodzi, i tylko po spełnieniu
-   wszystkich warunków z kroku 6. IDE nie pokaże kodu z płytki, a Upload od
+   wszystkich warunków z kroku 6. Gdy w kroku 5 był "mismatch", nie używaj jej
+   wcale, bo nie mamy źródła programu z tej płytki. IDE nie pokaże kodu z płytki, a Upload od
    razu nadpisuje jej program. Do kopii służy wyłącznie krok 5.
      1. Użyj IDE, które jest na laptopie, albo pobierz je z arduino.cc.
      2. Otwórz plik (File > Open):
           nowy program: szkice-arduino\nowy-szkic\nowy-szkic.ino
           stary program: szkice-arduino\stary-szkic\stary-szkic.ino
-        Stary tylko wtedy, gdy krok 5 potwierdził go bez "mismatch".
         Biblioteka HX711 leży obok szkicu, niczego nie dodawaj.
      3. Tools > Board > Arduino AVR Boards > Arduino Uno. Gdy tej grupy nie ma,
         zainstaluj "Arduino AVR Boards" w Tools > Board > Boards Manager.

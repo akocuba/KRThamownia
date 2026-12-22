@@ -14,7 +14,8 @@ use hamownia_infrastructure::session_file::{
 use scenarios::Scenario;
 use serde_json::{Value, json};
 use std::ffi::OsStr;
-use std::fs;
+use std::fs::{self, File};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -372,6 +373,12 @@ fn unreadable_files_end_with_code_3_and_a_stable_error_code() {
     content[60..64].copy_from_slice(&2_u32.to_be_bytes());
     fs::write(&newer, content).unwrap();
 
+    // Without application_id, stored at byte 68, it belongs to another application.
+    let foreign = directory.file("foreign.krt");
+    let mut content = fs::read(&valid).unwrap();
+    content[68..72].fill(0);
+    fs::write(&foreign, content).unwrap();
+
     let other = directory.file("other.krt");
     fs::write(&other, "RPM:3000.0;G:-1000.0\n".repeat(100)).unwrap();
 
@@ -385,6 +392,7 @@ fn unreadable_files_end_with_code_3_and_a_stable_error_code() {
 
     for (file, code) in [
         (&newer, "unsupported_schema"),
+        (&foreign, "not_a_session"),
         (&other, "not_a_session"),
         (&interrupted, "recovery_required"),
     ] {
@@ -428,6 +436,64 @@ fn invalid_arguments_end_with_code_2_without_waiting() {
     let error = &outcome.json()["error"];
     assert_eq!(error["code"], "invalid_arguments");
     assert_eq!(error["context"]["argument"], "<PLIK>");
+}
+
+#[test]
+fn file_named_like_an_option_keeps_the_text_format() {
+    let outcome = run(["replay", "--", "--json"]);
+    assert_eq!((outcome.code, outcome.stdout.as_str()), (Some(3), ""));
+    assert!(
+        outcome.stderr.contains("plik nie istnieje"),
+        "{}",
+        outcome.stderr
+    );
+    let outcome = run(["replay", "--unknown", "--", "--json"]);
+    assert_eq!((outcome.code, outcome.stdout.as_str()), (Some(2), ""));
+}
+
+#[test]
+fn unwritten_result_is_explained_unless_the_reader_closed_the_pipe() {
+    let directory = TestDirectory::new();
+    let file = save(&directory, &scenarios::typical().unwrap());
+    let replay_into = |stdout: Stdio, options: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hamownia-cli"));
+        command.arg("replay").arg(&file).args(options);
+        let output = command.stdout(stdout).output().unwrap();
+        (
+            output.status.code(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    for options in [&[][..], &["--json"]] {
+        let (code, stderr) = replay_into(refusing_output(&directory), options);
+        assert_eq!(code, Some(1));
+        assert!(
+            stderr.starts_with("Błąd: nie udało się zapisać wyniku ("),
+            "{stderr}"
+        );
+
+        let (reader, writer) = io::pipe().unwrap();
+        drop(reader);
+        assert_eq!(
+            replay_into(writer.into(), options),
+            (Some(1), String::new())
+        );
+    }
+}
+
+/// An output that rejects every write, like a full disk.
+fn refusing_output(directory: &TestDirectory) -> Stdio {
+    if cfg!(windows) {
+        let path = directory.file("read-only.txt");
+        fs::write(&path, "").unwrap();
+        File::open(path).unwrap().into()
+    } else {
+        File::options()
+            .write(true)
+            .open("/dev/full")
+            .unwrap()
+            .into()
+    }
 }
 
 #[test]

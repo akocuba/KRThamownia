@@ -271,13 +271,26 @@ Wszystkie odpowiedzi JSON mają wspólne pole `schema_version` o wartości pocz�
 | `session` | Pochodzenie i kompletność zapisu. `closed: false` oznacza brak zapisanego końca. `rejected_requests` podaje zapisane odmowy z powodem, `stream` liczniki linii, a `unfinished_line` zakres bajtów po ostatnim LF |
 | `replay` | Bieżąca wersja algorytmu, próg i lista `mismatches`. Każda niezgodność ma `kind`, numer zdarzenia `event`, wartość `recorded` i `replayed` |
 | `measurements` | Status, ramię, granice, powody pominięcia ramek, `stream` pomiaru oraz pełne próbki `max_torque` i `max_power`. Bez próbek oba maksima mają `null` |
-| `measurements[].samples`, `lines` | Tylko z `--details`. Linia ma `kind` równe `frame`, `legacy_reading`, `confirmation` albo `invalid`. Ramka ma `decision`, a błędna linia `error` |
+| `measurements[].samples`, `lines` | Tylko z `--details`. Linia ma `kind` równe `frame`, `legacy_reading`, `confirmation` albo `invalid`. Ramka ma `decision`, a błędna linia `error`. Pole `error` ma też ramka z decyzją `calculation_failed`, dlatego błędne linie rozpoznajemy po `kind` |
+
+Wartości, na których mogą polegać skrypty:
+
+| Pole | Wartości |
+|---|---|
+| `measurements[].status` | `stopped`, `connection_lost`, `device_restarted`, `interrupted` |
+| `session.disconnect_reason` | `requested`, `connection_lost` albo `null` bez zapisanego końca |
+| `session.rejected_requests[].request` | `set_arm`, `start`, `stop`, `tare`, `reset_rpm` |
+| `session.rejected_requests[].reason` | `not_connected`, `measurement_active`, `no_active_measurement`, `arm_not_set`, `awaiting_confirmation`, `no_fresh_reading`, `reading_too_old` |
+| `replay.mismatches[].kind` | `algorithm_version`, `decision`, `start_arm_m`, `start_threshold_rpm`, `unexpected_send`, `missing_send_result`. Dla `decision` pola `recorded` i `replayed` mają `accepted` albo powód odmowy z listy wyżej |
+| `lines[].decision` | `sampled`, `outside_measurement`, `below_threshold`, `load_unavailable`, `calculation_failed`, `repeated`, `conflicting`, `device_restarted` |
+| `lines[].error` błędnej linii | `line_too_long`, `invalid_encoding`, `missing_carriage_return`, `missing_field`, `unexpected_field`, `invalid_number`, `extra_field`, `unsupported_state`, `invalid_rpm`, `invalid_load` |
+| `lines[].error` ramki | `overflow`, tylko przy `calculation_failed` |
 
 Liczniki w `stream` nie sumują się do liczby strat. Uszkodzona ramka jest liczona w `invalid_lines`, a jej numer także w `missing_sequence_numbers`. Przykładowo uszkodzona SEQ 4 i nieodebrana SEQ 5 dają jedną błędną linię i dwa brakujące numery, choć ubyły dwie ramki. Linie RPM/G są zwykłymi odczytami (`legacy_readings`) tylko w sesji bez ramek rozszerzonych. W pozostałych sesjach liczymy je jako `format_mismatches`, bo stanowisko nie zmienia formatu w czasie połączenia.
 
 Status `interrupted` ma pomiar bez zapisanego końca, bez podawania przyczyny. Zakres bajtów `end` nie obejmuje ostatniej pozycji. Wykonanie polecenia (kod zakończenia), kompletność zapisu (`session`) i zgodność z zapisem (`replay.mismatches`) oceniamy osobno. Niezgodności nie zmieniają kodu 0.
 
-W trybie JSON także błąd trafia na `stdout`, z `error.code`, `error.message` i `error.context`. W trybie tekstowym błąd trafia na `stderr`.
+W trybie JSON także błąd trafia na `stdout`, z `error.code`, `error.message` i `error.context`. W trybie tekstowym błąd trafia na `stderr`. Jeśli nie uda się zapisać wyniku na `stdout`, np. na pełnym dysku, program w obu trybach podaje przyczynę na `stderr` i kończy pracę kodem 1. Gdy odbiorca zamknął potok, kod też wynosi 1, ale bez komunikatu.
 
 | `error.code` | Kod zakończenia |
 |---|---|

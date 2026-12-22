@@ -63,27 +63,6 @@ enum Operation {
 }
 
 fn main() -> ExitCode {
-    // Known before parsing, so that invalid arguments are also reported as JSON.
-    let json = std::env::args_os().any(|argument| argument == "--json");
-    match run() {
-        Ok(output) => match writeln!(io::stdout(), "{}", output.trim_end()) {
-            Ok(()) => ExitCode::SUCCESS,
-            // The reader of the output may have closed it.
-            Err(_) => ExitCode::from(1),
-        },
-        Err(failure) => {
-            // The exit code reports the failure even if the message cannot be written.
-            let _ = if json {
-                writeln!(io::stdout(), "{}", failure.to_json())
-            } else {
-                writeln!(io::stderr(), "Błąd: {}", failure.message)
-            };
-            ExitCode::from(failure.exit_code)
-        }
-    }
-}
-
-fn run() -> Result<String, Failure> {
     let arguments = match Arguments::try_parse() {
         Ok(arguments) => arguments,
         Err(error)
@@ -92,17 +71,27 @@ fn run() -> Result<String, Failure> {
                 ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
             ) =>
         {
-            return Ok(error.to_string());
+            return finish(&error.to_string());
         }
-        Err(error) => return Err(Failure::from_arguments(&error)),
+        Err(error) => return fail(&Failure::from_arguments(&error), json_was_requested()),
     };
-    match arguments.operation {
-        Operation::Replay {
-            file,
-            json,
-            details,
-        } => replay(&file, json, details),
+    let Operation::Replay {
+        file,
+        json,
+        details,
+    } = arguments.operation;
+    match replay(&file, json, details) {
+        Ok(output) => finish(&output),
+        Err(failure) => fail(&failure, json),
     }
+}
+
+/// Only for invalid arguments, which leave no parsed value of the option.
+/// Everything after `--` is a file name.
+fn json_was_requested() -> bool {
+    std::env::args_os()
+        .take_while(|argument| argument != "--")
+        .any(|argument| argument == "--json")
 }
 
 fn replay(file: &Path, json: bool, details: bool) -> Result<String, Failure> {
@@ -113,4 +102,40 @@ fn replay(file: &Path, json: bool, details: bool) -> Result<String, Failure> {
     } else {
         text::render(&recorded, &replay, details).map_err(|error| Failure::from_output(&error))
     }
+}
+
+fn finish(output: &str) -> ExitCode {
+    if write_to_stdout(output) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    }
+}
+
+/// The exit code reports the failure even if the message cannot be written.
+fn fail(failure: &Failure, json: bool) -> ExitCode {
+    if json {
+        write_to_stdout(&failure.to_json().to_string());
+    } else {
+        write_to_stderr(&failure.message);
+    }
+    ExitCode::from(failure.exit_code)
+}
+
+/// Returns whether everything was written. Explains a failure on `stderr`,
+/// unless the reader closed the pipe, e.g. after the lines it needed.
+fn write_to_stdout(text: &str) -> bool {
+    let mut stdout = io::stdout().lock();
+    let written = writeln!(stdout, "{}", text.trim_end()).and_then(|()| stdout.flush());
+    if let Err(error) = &written
+        && error.kind() != io::ErrorKind::BrokenPipe
+    {
+        write_to_stderr(&format!("nie udało się zapisać wyniku ({error})"));
+    }
+    written.is_ok()
+}
+
+fn write_to_stderr(message: &str) {
+    // Nothing else is left to report a failure of stderr itself.
+    let _ = writeln!(io::stderr(), "Błąd: {message}");
 }

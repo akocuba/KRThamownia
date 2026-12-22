@@ -146,12 +146,23 @@ mod tests {
             name: name.to_owned(),
             usb_id,
         };
-        let uno = UsbId {
+        let original_uno = UsbId {
             vendor: 0x2341,
             product: 0x43,
         };
-        let ports = [port("COM1", None), port("COM3", Some(uno))];
-        assert_eq!(describe_ports(&ports), "COM1\nCOM3, USB 2341:0043");
+        let ch340_clone = UsbId {
+            vendor: 0x1A86,
+            product: 0x7523,
+        };
+        let ports = [
+            port("COM1", None),
+            port("COM3", Some(original_uno)),
+            port("COM4", Some(ch340_clone)),
+        ];
+        assert_eq!(
+            describe_ports(&ports),
+            "COM1\nCOM3, USB 2341:0043\nCOM4, USB 1A86:7523"
+        );
         assert_eq!(describe_ports(&[]), "Nie znaleziono portów");
     }
 }

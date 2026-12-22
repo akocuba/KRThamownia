@@ -136,7 +136,7 @@ fn recording_with_a_closed_input_lasts_the_whole_time() {
     assert_eq!(recording["closed"], true);
     assert_eq!(recording["format"], "rpm_g");
     assert_eq!(recording["load_allowed"], false);
-    assert_eq!(recording["port"]["usb_id"], "2341:0043");
+    assert_eq!(recording["port"]["usb_id"], "1A86:7523");
 
     let session = bench.session();
     assert_eq!(session.info.id.to_string(), recording["session_id"]);

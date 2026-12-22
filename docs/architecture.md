@@ -394,7 +394,7 @@ Do pierwszego prawdziwego zapisu ze stanowiska schemat może się zmieniać bez 
 
 | Tabela | Zawartość |
 |---|---|
-| `session` | Jeden wiersz: `session_id` (UUID jako tekst), `started_at_unix_ms` (zegar komputera na początku sesji, UTC, bez wpływu na wyniki), `application_version`, `application_commit` i `application_dirty` (NULL, gdy nieznane), `application_profile` (`debug` lub `release`), `algorithm_version`, `port_name`, `baud_rate`, `dtr` (ustawienie żądane przy otwarciu), `usb_id` (np. `2341:0043`, NULL poza USB). Sesja spoza portu ma NULL we wszystkich czterech polach portu |
+| `session` | Jeden wiersz: `session_id` (UUID jako tekst), `started_at_unix_ms` (zegar komputera na początku sesji, UTC, bez wpływu na wyniki), `application_version`, `application_commit` i `application_dirty` (NULL, gdy nieznane), `application_profile` (`debug` lub `release`), `algorithm_version`, `port_name`, `baud_rate`, `dtr` (ustawienie żądane przy otwarciu), `usb_id` (np. `1A86:7523` dla układu CH340 lub `2341:0043` dla oryginalnego Uno, NULL poza USB). Sesja spoza portu ma NULL we wszystkich czterech polach portu |
 | `events` | Wejścia sesji w kolejności `number` od 1 bez luk, z czasem `at_us` w mikrosekundach od początku sesji i rodzajem `kind` |
 
 | `kind` | Dodatkowe kolumny |

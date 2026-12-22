@@ -72,8 +72,8 @@ impl Ports for ScriptedPorts {
             baud_rate: BAUD_RATE,
             dtr: true,
             usb_id: Some(UsbId {
-                vendor: 0x2341,
-                product: 0x0043,
+                vendor: 0x1A86,
+                product: 0x7523,
             }),
         };
         Ok((port, info))

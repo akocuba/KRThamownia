@@ -5,7 +5,8 @@ application. Only typical valid data is in scope, see docs/adr/0011.
 
     python tools/compare_with_python.py SESSION.krt [SESSION.krt ...]
 
-Exit codes: 0 no differences, 1 a difference, 2 the comparison was not possible.
+Exit codes: 0 no differences, 1 a difference, 2 the comparison of at least one
+file was not possible. The other files are compared anyway.
 """
 
 from contextlib import ExitStack
@@ -45,30 +46,38 @@ def main(paths):
     if not paths:
         print(__doc__, file=sys.stderr)
         return 2
+    if attempt("wersja kodu Pythona", print_python_version) == 2:
+        return 2
+    return max([attempt(path, lambda: compare(Path(path))) for path in paths])
+
+
+def attempt(name, operation):
     try:
-        return compare(paths)
+        return operation()
     except NotComparable as error:
-        print(f"Nie można porównać: {error}", file=sys.stderr)
+        problem = str(error)
     except Exception:
         # Without this Python would exit with 1, which means a difference.
         traceback.print_exc()
-        print("Nie można porównać: nieoczekiwany błąd opisany wyżej", file=sys.stderr)
+        problem = "nieoczekiwany błąd opisany wyżej"
+    print(f"Nie można porównać: {name}: {problem}", file=sys.stderr)
     return 2
 
 
-def compare(paths):
+def print_python_version():
     print(f"Kod Pythona: {python_version()}")
-    different = False
-    for path in map(Path, paths):
-        rust = replay_in_rust(path)
-        python = replay_in_python(path)
-        difference = find_first_difference(python, rust)
-        different |= difference is not None
-        lines = len(rust["lines"])
-        samples = sum(len(m["samples"]) for m in rust["measurements"])
-        print(f"{path} (algorytm Rusta {rust['replay']['algorithm_version']})")
-        print(f"  {difference or f'zgodne, linie: {lines}, próbki: {samples}'}")
-    return int(different)
+    return 0
+
+
+def compare(path):
+    rust = replay_in_rust(path)
+    python = replay_in_python(path)
+    difference = find_first_difference(python, rust)
+    lines = len(rust["lines"])
+    samples = sum(len(m["samples"]) for m in rust["measurements"])
+    print(f"{path} (algorytm Rusta {rust['replay']['algorithm_version']})")
+    print(f"  {difference or f'zgodne, linie: {lines}, próbki: {samples}'}")
+    return int(difference is not None)
 
 
 def python_version():

@@ -66,6 +66,33 @@ class Comparison(unittest.TestCase):
             self.assertIn(type(error).__name__, stderr.getvalue())
             self.assertIn("Nie można porównać", stderr.getvalue())
 
+    def test_every_file_is_checked_and_named(self):
+        def replay(path):
+            if path.name == "unreadable.krt":
+                raise script.NotComparable("powód")
+            return {"lines": [], "measurements": [], "replay": {"algorithm_version": 1}}
+
+        differences = {"different.krt": "różnica"}
+        with (
+            patch.object(script, "python_version", return_value="abc"),
+            patch.object(script, "replay_in_rust", replay),
+            patch.object(script, "replay_in_python", lambda path: path.name),
+            patch.object(
+                script, "find_first_difference", lambda name, rust: differences.get(name)
+            ),
+        ):
+            for names, code in [
+                (["unreadable.krt", "different.krt", "same.krt"], 2),
+                (["same.krt", "different.krt"], 1),
+                (["same.krt"], 0),
+            ]:
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                    self.assertEqual(script.main(names), code)
+                for name in names:
+                    output = stderr if name == "unreadable.krt" else stdout
+                    self.assertIn(name, output.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

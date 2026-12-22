@@ -250,6 +250,65 @@ fn interrupted_write_changes_neither_the_file_nor_its_journal() {
     );
 }
 
+/// The file was recorded once by the released form of schema 1. Never create it
+/// again: recordings from the stand cannot be repeated either.
+#[test]
+fn recording_from_schema_1_stays_readable() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files/schema-1.krt");
+    let before = fs::read(&path).unwrap();
+    let session = read_session(&path).unwrap();
+
+    let info = &session.info;
+    assert_eq!(info.id.to_string(), "83e701db-3807-46ee-95ed-0992c1cb7c47");
+    assert_eq!(info.started_at_unix_ms, 1_797_966_930_071);
+    assert_eq!(info.algorithm_version, 1);
+    let application = ApplicationInfo {
+        version: "0.1.0".to_owned(),
+        commit: Some("f9f9fb038f2250f0a52d166fe4ea81931ab4c947".to_owned()),
+        dirty: Some(false),
+        profile: "release".to_owned(),
+    };
+    assert_eq!(info.application, application);
+    let port = PortInfo {
+        name: "COM-TEST".to_owned(),
+        baud_rate: 115_200,
+        dtr: true,
+        usb_id: Some(UsbId {
+            vendor: 0x1A86,
+            product: 0x7523,
+        }),
+    };
+    assert_eq!(info.port, Some(port));
+
+    let at = |number: usize| {
+        let entry = &session.entries[number - 1];
+        (entry.at.as_micros(), entry.record.clone())
+    };
+    let received = |bytes: &[u8]| Record::BytesReceived(bytes.to_vec());
+    assert_eq!(session.entries.len(), 35);
+    assert_eq!(at(1), (0, Record::Connected));
+    assert_eq!(at(2), (15_183, received(b"0.3;SEQ:300;STATE:OK\r\n")));
+    let tare = requested(0, Request::Tare, None).record;
+    assert_eq!(at(16), (3_900_184, tare));
+    let sent = Record::CommandSent {
+        command: DeviceCommand::Tare,
+        succeeded: true,
+    };
+    assert_eq!(at(17), (3_900_285, sent));
+    let broken = received(b"RPM:15\xFF0;G:750.0;MS:1\r\n");
+    assert_eq!(at(32), (6_500_408, broken));
+    assert_eq!(at(34), (6_700_414, received(b"RPM:1500.0;G:75")));
+    let end = Record::Disconnected(DisconnectReason::Requested);
+    assert_eq!(at(35), (8_008_064, end));
+
+    let replay = replay_session(&session);
+    assert_eq!(replay.mismatches(), []);
+    let counts = replay.session().counts();
+    assert_eq!((counts.frames, counts.invalid_lines), (26, 2));
+    assert_eq!(replay.unfinished_line().map(|line| line.end), Some(1168));
+    assert!(fs::read(&path).unwrap() == before, "the file changed");
+}
+
 #[test]
 fn recovery_rolls_back_only_the_copy() {
     let directory = TestDirectory::new();

@@ -18,7 +18,7 @@ pub struct EvaluatedReading {
     accepted: bool,
 }
 
-/// Evaluates a fresh reading during an active measurement.
+/// Evaluates a fresh reading, also outside a measurement for the preview.
 /// A speed below 300 RPM still produces a preview. Calculation errors
 /// propagate at any speed, including below the sampling threshold.
 ///

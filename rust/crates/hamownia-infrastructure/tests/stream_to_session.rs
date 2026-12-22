@@ -144,6 +144,15 @@ fn legacy_readings_never_allow_a_start_nor_renew_readiness() {
 }
 
 #[test]
+fn invalid_lines_do_not_renew_readiness() {
+    let mut stream = Stream::with_arm();
+    stream.receive(0, READY);
+    stream.receive(900, b"RPM:0.0;G:x;MS:1900;SEQ:5;STATE:OK\r\n");
+    assert_eq!(stream.start(1000), Err(Rejection::ReadingTooOld));
+    assert_eq!(stream.session.counts().invalid_lines, 1);
+}
+
+#[test]
 fn invalid_lines_count_for_the_measurement_that_receives_them() {
     let mut stream = Stream::with_arm();
     stream.receive(0, b"garbage\r\n");

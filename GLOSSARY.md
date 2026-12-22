@@ -16,7 +16,7 @@ Podczas próby na hamowni mierzymy prędkość obrotową i obciążenie, aby wyz
 
 **Numer pomiaru** — kolejny numer **pomiaru** w obrębie jednej **sesji**. W różnych sesjach ten sam numer może oznaczać różne pomiary.
 
-**Gotowość do Startu** — stan, w którym można rozpocząć **pomiar**. Wymaga połączenia, znanej długości ramienia i niedawnego świeżego odczytu ze stanowiska.
+**Gotowość do Startu** — stan, w którym można rozpocząć **pomiar**. Wymaga połączenia, braku trwającego pomiaru, znanej długości ramienia, niedawnego świeżego odczytu ze stanowiska i braku oczekiwania na potwierdzenie tary lub resetu RPM.
 
 **Pomiar** — część **sesji** od rozpoczęcia zbierania próbek przez operatora do zatrzymania lub przerwania. Każdy pomiar ma stałe ustawienia wpływające na wynik.
 

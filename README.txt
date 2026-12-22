@@ -37,4 +37,4 @@ Testy w katalogu projektu
     python -m unittest discover -s tests -v
   Testy aplikacji używają kontrolowanego portu i zastępników widżetów.
   Testy obu szkiców wymagają g++ z obsługą C++17 w PATH. Przy jego braku
-  unittest wyświetla dwa pominięcia. Sprzęt USB nie jest potrzebny.
+  unittest je pomija. Sprzęt USB nie jest potrzebny.

@@ -257,10 +257,18 @@ fn restart_does_not_cancel_an_awaited_confirmation() {
 }
 
 #[test]
-fn unsolicited_tare_confirmation_requires_a_new_reading() {
-    let mut session = ready_session();
-    confirm(&mut session, 10, DeviceCommand::Tare);
-    assert_eq!(start(&mut session, 11), Err(Rejection::NoFreshReading));
+fn unsolicited_confirmation_requires_a_new_reading() {
+    for command in [DeviceCommand::Tare, DeviceCommand::ResetRpm] {
+        let mut session = ready_session();
+        confirm(&mut session, 10, command);
+        assert_eq!(
+            start(&mut session, 11),
+            Err(Rejection::NoFreshReading),
+            "{command:?}"
+        );
+        receive_ok(&mut session, 200, 0.0, 1200, 5);
+        assert_eq!(start(&mut session, 201), Ok(None));
+    }
 }
 
 #[test]

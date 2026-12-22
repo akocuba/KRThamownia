@@ -122,9 +122,24 @@ impl Replay {
         &self.session
     }
 
+    /// A device keeps one format during a connection. RPM/G lines received along
+    /// with numbered frames are therefore a format mismatch, not usual readings.
+    pub fn mixes_formats(&self) -> bool {
+        let counts = self.session.counts();
+        counts.frames > 0 && counts.legacy_readings > 0
+    }
+
     /// Every line in stream order, including invalid ones.
     pub fn lines(&self) -> &[ReplayedLine] {
         &self.lines
+    }
+
+    /// Number of the entry that delivered the end of the line with these bytes.
+    pub fn entry_of(&self, source: ByteRange) -> Option<u64> {
+        let found = self
+            .lines
+            .binary_search_by_key(&source.start, |line| line.line.source.start);
+        found.ok().map(|index| self.lines[index].entry)
     }
 
     pub fn mismatches(&self) -> &[Mismatch] {

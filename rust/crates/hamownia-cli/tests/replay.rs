@@ -1,0 +1,449 @@
+//! The `replay` command run as a separate process.
+#![cfg(test)]
+
+#[path = "../../hamownia-infrastructure/tests/common/mod.rs"]
+mod common;
+#[path = "../../hamownia-infrastructure/tests/scenarios/mod.rs"]
+mod scenarios;
+
+use common::TestDirectory;
+use hamownia_core::{ALGORITHM_VERSION, DeviceCommand, Meters, Rejection, Rpm};
+use hamownia_infrastructure::session_file::{
+    Entry, Record, Request, SessionId, SessionInfo, SessionWriter, StartSettings,
+};
+use scenarios::Scenario;
+use serde_json::{Value, json};
+use std::ffi::OsStr;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+struct Outcome {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+impl Outcome {
+    fn json(&self) -> Value {
+        assert_eq!(self.stderr, "");
+        serde_json::from_str(&self.stdout).unwrap()
+    }
+}
+
+fn run<A: AsRef<OsStr>>(arguments: impl IntoIterator<Item = A>) -> Outcome {
+    let output = Command::new(env!("CARGO_BIN_EXE_hamownia-cli"))
+        .args(arguments)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    Outcome {
+        code: output.status.code(),
+        stdout: String::from_utf8(output.stdout).unwrap(),
+        stderr: String::from_utf8(output.stderr).unwrap(),
+    }
+}
+
+/// Replays the file and checks that it is the only one and stays the same.
+fn replay(file: &Path, options: &[&str]) -> Outcome {
+    let before = fs::read(file).unwrap();
+    let files = || fs::read_dir(file.parent().unwrap()).unwrap().count();
+    let count = files();
+    let mut arguments = vec![OsStr::new("replay"), file.as_os_str()];
+    arguments.extend(options.iter().map(OsStr::new));
+    let outcome = run(arguments);
+    assert_eq!(fs::read(file).unwrap(), before);
+    assert_eq!(files(), count);
+    outcome
+}
+
+fn save(directory: &TestDirectory, scenario: &Scenario) -> PathBuf {
+    let path = directory.file(&format!("{} ąę.krt", scenario.name));
+    scenario.write(&path).unwrap();
+    path
+}
+
+#[test]
+fn disturbed_session_succeeds_and_reports_its_quality() {
+    let directory = TestDirectory::new();
+    let file = save(&directory, &scenarios::disturbed().unwrap());
+    let text = replay(&file, &[]);
+    assert_eq!((text.code, text.stderr.as_str()), (Some(0), ""));
+    for expected in [
+        "Zapis: zamknięty, utrata połączenia po 2,600 s",
+        "Pomiar 1: przerwany, restart urządzenia",
+        "Ramki rozszerzone: 6 (w tym powtórzone 1, sprzeczne 1)",
+        "Błędne linie: 1",
+        "Niezgodność formatu, linie RPM/G wśród ramek rozszerzonych: 1",
+        "Brakujące numery SEQ: 2 (mogą to być te same ramki co linie wyżej, nie sumować)",
+        "Odrzucone polecenie: Start po 0,420 s, brak świeżego odczytu (zdarzenie 11)",
+        "Maks. moment: 4,90 N·m przy 3000 RPM",
+        "Pomiar 2: przerwany, utrata połączenia",
+        "Ustawienia i decyzje: zgodne z zapisem",
+    ] {
+        assert!(
+            text.stdout.contains(expected),
+            "{expected}\n{}",
+            text.stdout
+        );
+    }
+    assert!(!text.stdout.contains("Odebrane linie"));
+
+    let outcome = replay(&file, &["--json"]);
+    assert_eq!(outcome.code, Some(0));
+    let response = outcome.json();
+    assert_eq!(response["schema_version"], 1);
+    assert_eq!(response["session"]["closed"], true);
+    assert_eq!(response["session"]["disconnect_reason"], "connection_lost");
+    assert_eq!(
+        response["session"]["unfinished_line"],
+        json!({ "start": 548, "end": 564 })
+    );
+    let first = &response["measurements"][0];
+    assert_eq!(first["status"], "device_restarted");
+    assert_eq!(
+        first["stream"],
+        json!({
+            "frames": 6,
+            "repeated_frames": 1,
+            "conflicting_frames": 1,
+            "invalid_lines": 1,
+            "legacy_readings": 0,
+            "format_mismatches": 1,
+            "missing_sequence_numbers": 2,
+        })
+    );
+    assert_eq!(
+        response["session"]["rejected_requests"],
+        json!([
+            { "event": 6, "at_us": 210_000, "request": "start", "reason": "awaiting_confirmation" },
+            { "event": 11, "at_us": 420_000, "request": "start", "reason": "no_fresh_reading" },
+            { "event": 22, "at_us": 1_660_000, "request": "tare", "reason": "measurement_active" },
+        ])
+    );
+    assert_eq!(first["max_power"]["rpm"], 3000.0);
+    assert_eq!(first["max_power"]["event"], 14);
+    assert_eq!(first.get("samples"), None);
+    assert_eq!(response.get("lines"), None);
+}
+
+#[test]
+fn details_add_samples_and_the_assessment_of_every_line() {
+    let directory = TestDirectory::new();
+    let file = save(&directory, &scenarios::disturbed().unwrap());
+    let response = replay(&file, &["--json", "--details"]).json();
+    let sample = &response["measurements"][0]["samples"][1];
+    assert_eq!(
+        (&sample["event"], &sample["elapsed_us"], &sample["load_g"]),
+        (&json!(17), &json!(700_000), &json!(-900.0))
+    );
+    let torque = sample["torque_nm"].as_f64().unwrap();
+    assert!((torque - 4.4129925).abs() <= 1e-9);
+
+    let lines = response["lines"].as_array().unwrap();
+    let decisions: Vec<_> = lines
+        .iter()
+        .filter_map(|line| line.get("decision")?.as_str())
+        .collect();
+    assert_eq!(
+        decisions,
+        [
+            "outside_measurement",
+            "outside_measurement",
+            "outside_measurement",
+            "sampled",
+            "sampled",
+            "repeated",
+            "conflicting",
+            "load_unavailable",
+            "device_restarted",
+            "outside_measurement",
+            "sampled",
+        ]
+    );
+    assert_eq!(
+        lines[5],
+        json!({
+            "event": 15,
+            "at_us": 1_000_000,
+            "bytes": { "start": 168, "end": 213 },
+            "kind": "invalid",
+            "error": "invalid_encoding",
+            "field": null,
+        })
+    );
+    assert_eq!(lines[9]["state"], "stale");
+    assert_eq!(lines[9]["load_g"], Value::Null);
+    assert_eq!(lines[10]["format_mismatch"], true);
+
+    let text = replay(&file, &["--details"]).stdout;
+    for expected in [
+        "0,700 s: 3200 RPM, -900 g, 8,83 N, 4,41 N·m, 2,01 KM, SEQ 6, zdarzenie 17",
+        "Zdarzenie 15, 1,000 s, bajty 168-212: błędna linia, nieprawidłowe znaki od bajtu 6 linii",
+        "RPM/G, 3100 RPM, -950 g, niezgodność formatu",
+        "Zdarzenie 14, 0,800 s, bajty 124-167: SEQ 3, 3000 RPM, -1000 g, próbka",
+    ] {
+        assert!(text.contains(expected), "{expected}\n{text}");
+    }
+}
+
+#[test]
+fn unclosed_session_is_reported_without_guessing() {
+    let directory = TestDirectory::new();
+    let file = save(&directory, &scenarios::unclosed().unwrap());
+    let text = replay(&file, &[]);
+    assert_eq!(text.code, Some(0));
+    for expected in [
+        "Zapis: niezamknięty, ostatnie zdarzenie po 0,700 s",
+        "Nie wiadomo, czy dalszych danych brakuje",
+        "Pomiar 1: zakończony",
+        "Pomiar 2: przerwany, przyczyna nieznana",
+        "koniec niezapisany",
+    ] {
+        assert!(
+            text.stdout.contains(expected),
+            "{expected}\n{}",
+            text.stdout
+        );
+    }
+    let response = replay(&file, &["--json"]).json();
+    assert_eq!(response["session"]["closed"], false);
+    assert_eq!(response["session"]["disconnect_reason"], Value::Null);
+    assert_eq!(response["measurements"][0]["status"], "stopped");
+    assert_eq!(response["measurements"][1]["status"], "interrupted");
+    assert_eq!(response["measurements"][1]["ended_at_us"], Value::Null);
+    assert_eq!(response["measurements"][1]["sample_count"], 2);
+}
+
+#[test]
+fn every_scenario_succeeds_even_without_measurements() {
+    let directory = TestDirectory::new();
+    for scenario in scenarios::all().unwrap() {
+        let outcome = replay(&save(&directory, &scenario), &["--json"]);
+        assert_eq!(outcome.code, Some(0), "{}", scenario.name);
+        let response = outcome.json();
+        let measurements = response["measurements"].as_array().unwrap();
+        assert_eq!(measurements.len(), scenario.live.measurements().len());
+    }
+}
+
+#[test]
+fn legacy_session_shows_usual_readings_and_the_rejected_start() {
+    let directory = TestDirectory::new();
+    let mut scenario = scenarios::legacy().unwrap();
+    let ended = scenario.entries.pop().unwrap();
+    let rejected = |request, rejection| Entry {
+        at: Duration::from_millis(350),
+        record: Record::Requested {
+            request,
+            rejection: Some(rejection),
+        },
+    };
+    // The recorded decision is shown even if the current rules differ.
+    let arm = Request::SetArm(Meters::new(0.6).unwrap());
+    scenario
+        .entries
+        .push(rejected(arm, Rejection::MeasurementActive));
+    scenario.entries.push(ended);
+    let file = save(&directory, &scenario);
+
+    let response = replay(&file, &["--json", "--details"]).json();
+    let session = &response["session"];
+    assert_eq!(session["stream"]["legacy_readings"], 3);
+    assert_eq!(session["stream"]["format_mismatches"], 0);
+    assert_eq!(response["lines"][0]["format_mismatch"], false);
+    assert_eq!(
+        session["rejected_requests"],
+        json!([
+            { "event": 4, "at_us": 200_000, "request": "start", "reason": "no_fresh_reading" },
+            { "event": 6, "at_us": 350_000, "request": "set_arm", "arm_m": 0.6, "reason": "measurement_active" },
+        ])
+    );
+    let text = replay(&file, &["--details"]).stdout;
+    for expected in [
+        "  Odczyty RPM/G: 3\n",
+        "  Brakujące numery SEQ: 0\n",
+        "Odrzucone polecenie: Start po 0,200 s, brak świeżego odczytu (zdarzenie 4)",
+        "Odrzucone polecenie: ramię 0,6 m po 0,350 s, trwa pomiar (zdarzenie 6)",
+    ] {
+        assert!(text.contains(expected), "{expected}\n{text}");
+    }
+    assert!(!text.contains("iezgodność formatu"), "{text}");
+}
+
+#[test]
+fn every_difference_from_the_record_is_shown() {
+    let mut scenario = scenarios::typical().unwrap();
+    let ended = scenario.entries.pop().unwrap();
+    let tare = Record::Requested {
+        request: Request::Tare,
+        rejection: None,
+    };
+    let reset_sent = Record::CommandSent {
+        command: DeviceCommand::ResetRpm,
+        succeeded: true,
+    };
+    scenario
+        .entries
+        .extend([tare, reset_sent].map(|record| Entry {
+            at: Duration::from_millis(960),
+            record,
+        }));
+    scenario.entries.push(ended);
+    let Record::Requested { request, rejection } = &mut scenario.entries[2].record else {
+        panic!("expected the Start request");
+    };
+    *request = Request::Start(StartSettings {
+        arm: Some(Meters::new(0.7).unwrap()),
+        min_sample_rpm: Rpm::new(250.0).unwrap(),
+    });
+    *rejection = Some(Rejection::ReadingTooOld);
+
+    let directory = TestDirectory::new();
+    let file = directory.file("session.krt");
+    let info = SessionInfo {
+        id: SessionId::new_random(),
+        application_version: "0.1.0".to_owned(),
+        application_commit: Some("abc1234".to_owned()),
+        algorithm_version: 9,
+    };
+    let mut writer = SessionWriter::create(&file, &info).unwrap();
+    writer.append(&scenario.entries).unwrap();
+    drop(writer);
+
+    let outcome = replay(&file, &["--json"]);
+    assert_eq!(outcome.code, Some(0));
+    let response = outcome.json();
+    assert_eq!(response["session"]["id"], info.id.to_string());
+    assert_eq!(response["session"]["application_commit"], "abc1234");
+    let difference = |kind: &str, event: Value, recorded: Value, replayed: Value| json!({ "kind": kind, "event": event, "recorded": recorded, "replayed": replayed });
+    assert_eq!(
+        response["replay"]["mismatches"],
+        json!([
+            difference(
+                "algorithm_version",
+                json!(null),
+                json!(9),
+                json!(ALGORITHM_VERSION)
+            ),
+            difference("start_arm_m", json!(4), json!(0.7), json!(0.5)),
+            difference("start_threshold_rpm", json!(4), json!(250.0), json!(300.0)),
+            difference(
+                "decision",
+                json!(4),
+                json!("reading_too_old"),
+                json!("accepted")
+            ),
+            difference(
+                "unexpected_send",
+                json!(12),
+                json!("reset_rpm"),
+                json!(null)
+            ),
+            difference("missing_send_result", json!(11), json!(null), json!("tare")),
+        ])
+    );
+    // The arm set earlier applies, not the one recorded with Start.
+    assert_eq!(response["measurements"][0]["arm_m"], 0.5);
+
+    let text = replay(&file, &[]).stdout;
+    for expected in [
+        "NIEZGODNE z zapisem",
+        "Wersja algorytmu: zapisano 9, odtworzono 1",
+        "Zdarzenie 4, ramię przy Starcie: zapisano 0,7 m, odtworzono 0,5 m",
+        "Zdarzenie 4, próg przy Starcie: zapisano 250 RPM, odtworzono 300 RPM",
+        "Zdarzenie 4, polecenie: zapisano odrzucone (odczyt zbyt stary), odtworzono przyjęte",
+        "Zdarzenie 12, wysłanie bez żądania: reset RPM",
+        "Zdarzenie 11, żądanie bez wyniku wysłania: tara",
+    ] {
+        assert!(text.contains(expected), "{expected}\n{text}");
+    }
+}
+
+#[test]
+fn unreadable_files_end_with_code_3_and_a_stable_error_code() {
+    let directory = TestDirectory::new();
+    let valid = save(&directory, &scenarios::typical().unwrap());
+
+    let newer = directory.file("newer.krt");
+    let mut content = fs::read(&valid).unwrap();
+    // The SQLite header stores user_version as a big-endian number at byte 60.
+    content[60..64].copy_from_slice(&2_u32.to_be_bytes());
+    fs::write(&newer, content).unwrap();
+
+    let other = directory.file("other.krt");
+    fs::write(&other, "RPM:3000.0;G:-1000.0\n".repeat(100)).unwrap();
+
+    // A journal with a valid header left by an interrupted transaction.
+    let interrupted = directory.file("interrupted.krt");
+    fs::copy(&valid, &interrupted).unwrap();
+    let journal = directory.file("interrupted.krt-journal");
+    let mut header = vec![0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
+    header.resize(512, 0);
+    fs::write(&journal, &header).unwrap();
+
+    for (file, code) in [
+        (&newer, "unsupported_schema"),
+        (&other, "not_a_session"),
+        (&interrupted, "recovery_required"),
+    ] {
+        let outcome = replay(file, &["--json"]);
+        assert_eq!(outcome.code, Some(3), "{code}");
+        let response = outcome.json();
+        assert_eq!(response["schema_version"], 1);
+        assert_eq!(response["error"]["code"], code);
+        assert_eq!(response["error"]["context"]["path"], file.to_str().unwrap());
+        let text = replay(file, &[]);
+        assert_eq!((text.code, text.stdout.as_str()), (Some(3), ""));
+        assert!(text.stderr.starts_with("Błąd: "), "{}", text.stderr);
+    }
+    assert_eq!(fs::read(&journal).unwrap(), header);
+
+    let missing = directory.file("missing.krt");
+    let missing = missing.to_str().unwrap();
+    let outcome = run(["replay", missing, "--json"]);
+    assert_eq!(outcome.code, Some(3));
+    assert_eq!(outcome.json()["error"]["code"], "file_not_found");
+    assert!(!Path::new(missing).exists());
+}
+
+#[test]
+fn invalid_arguments_end_with_code_2_without_waiting() {
+    for (arguments, expected) in [
+        (&["replay"][..], "brakuje argumentu <PLIK>"),
+        (
+            &["replay", "a.krt", "--unknown"],
+            "nieznany argument --unknown",
+        ),
+        (&["unknown"], "nieznane polecenie unknown"),
+        (&[], "brakuje polecenia"),
+    ] {
+        let outcome = run(arguments);
+        assert_eq!((outcome.code, outcome.stdout.as_str()), (Some(2), ""));
+        assert!(outcome.stderr.contains(expected), "{}", outcome.stderr);
+    }
+    let outcome = run(["replay", "--json"]);
+    assert_eq!(outcome.code, Some(2));
+    let error = &outcome.json()["error"];
+    assert_eq!(error["code"], "invalid_arguments");
+    assert_eq!(error["context"]["argument"], "<PLIK>");
+}
+
+#[test]
+fn help_and_version_are_successful_calls() {
+    let version = run(["--version"]);
+    assert_eq!(version.code, Some(0));
+    assert_eq!(
+        version.stdout.trim_end(),
+        concat!("hamownia-cli ", env!("CARGO_PKG_VERSION"))
+    );
+    for (arguments, expected) in [
+        (&["--help"][..], "replay"),
+        (&["replay", "--help"], "--details"),
+    ] {
+        let help = run(arguments);
+        assert_eq!((help.code, help.stderr.as_str()), (Some(0), ""));
+        assert!(help.stdout.contains(expected), "{}", help.stdout);
+    }
+}

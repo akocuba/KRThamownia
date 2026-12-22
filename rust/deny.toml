@@ -1,6 +1,9 @@
 [licenses]
 # Only licenses required by the current dependency tree. Review every addition.
 allow = ["MIT"]
+# Unicode character tables used only while compiling the derive macros of clap
+# and serde. The built programs do not contain them.
+exceptions = [{ allow = ["Unicode-3.0"], crate = "unicode-ident" }]
 
 [licenses.private]
 # The unpublished workspace crates are internal to KRT.

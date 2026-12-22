@@ -1,0 +1,477 @@
+use hamownia_core::{
+    ALGORITHM_VERSION, ByteRange, DeviceCommand, DisconnectReason, FrameDecision, LoadStatus,
+    MIN_SAMPLE_RPM, Measurement, MeasurementError, MeasurementStatus, Rejection, Sample,
+    StreamCounts,
+};
+use hamownia_infrastructure::arduino_protocol::{Field, FrameError, Message};
+use hamownia_infrastructure::replay::{Mismatch, Replay, ReplayedLine};
+use hamownia_infrastructure::session_file::{Record, RecordedSession, Request};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::time::Duration;
+
+/// Increase it only for changes incompatible with existing readers.
+pub const SCHEMA_VERSION: u32 = 1;
+
+/// Units are part of field names. Times are whole microseconds.
+#[derive(Serialize)]
+struct Response {
+    schema_version: u32,
+    session: Session,
+    replay: Comparison,
+    measurements: Vec<MeasurementReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lines: Option<Vec<Line>>,
+}
+
+#[derive(Serialize)]
+struct Session {
+    id: String,
+    application_version: String,
+    application_commit: Option<String>,
+    algorithm_version: u32,
+    /// Without a recorded end, data after the last event may be missing.
+    closed: bool,
+    disconnect_reason: Option<&'static str>,
+    last_event_at_us: u128,
+    rejected_requests: Vec<RejectedRequest>,
+    stream: Stream,
+    unfinished_line: Option<Bytes>,
+}
+
+/// The decision made during the recording.
+#[derive(Serialize)]
+struct RejectedRequest {
+    event: usize,
+    at_us: u128,
+    request: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    arm_m: Option<f64>,
+    reason: &'static str,
+}
+
+#[derive(Serialize)]
+struct Comparison {
+    algorithm_version: u32,
+    min_sample_rpm: f64,
+    mismatches: Vec<Difference>,
+}
+
+#[derive(Serialize)]
+struct Difference {
+    kind: &'static str,
+    event: Option<u64>,
+    recorded: Value,
+    replayed: Value,
+}
+
+#[derive(Serialize)]
+struct Stream {
+    frames: u64,
+    repeated_frames: u64,
+    conflicting_frames: u64,
+    invalid_lines: u64,
+    /// RPM/G lines in a session without numbered frames.
+    legacy_readings: u64,
+    /// RPM/G lines in a session with numbered frames.
+    format_mismatches: u64,
+    /// Overlaps with the lines above. A damaged frame is an invalid line and
+    /// also leaves its number missing.
+    missing_sequence_numbers: u64,
+}
+
+#[derive(Serialize)]
+struct MeasurementReport {
+    number: usize,
+    status: &'static str,
+    arm_m: f64,
+    started_at_us: u128,
+    ended_at_us: Option<u128>,
+    sample_count: usize,
+    skipped: Skipped,
+    stream: Stream,
+    max_torque: Option<SampleReport>,
+    max_power: Option<SampleReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    samples: Option<Vec<SampleReport>>,
+}
+
+#[derive(Serialize)]
+struct Skipped {
+    below_threshold: u64,
+    load_unavailable: u64,
+    calculation_failed: u64,
+}
+
+#[derive(Serialize)]
+struct SampleReport {
+    event: Option<u64>,
+    elapsed_us: u128,
+    rpm: f64,
+    load_g: f64,
+    force_n: f64,
+    torque_nm: f64,
+    power_km: f64,
+    device_ms: u32,
+    sequence: u32,
+    bytes: Bytes,
+}
+
+/// `end` is exclusive.
+#[derive(Serialize)]
+struct Bytes {
+    start: u64,
+    end: u64,
+}
+
+#[derive(Serialize)]
+struct Line {
+    event: u64,
+    at_us: u128,
+    bytes: Bytes,
+    #[serde(flatten)]
+    content: LineContent,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum LineContent {
+    Frame {
+        rpm: f64,
+        load_g: Option<f64>,
+        state: &'static str,
+        device_ms: u32,
+        sequence: u32,
+        decision: Option<&'static str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<&'static str>,
+    },
+    LegacyReading {
+        rpm: f64,
+        load_g: f64,
+        format_mismatch: bool,
+    },
+    Confirmation {
+        command: &'static str,
+    },
+    Invalid {
+        error: &'static str,
+        field: Option<&'static str>,
+    },
+}
+
+pub fn render(
+    recorded: &RecordedSession,
+    replay: &Replay,
+    details: bool,
+) -> Result<String, serde_json::Error> {
+    let session = replay.session();
+    let last_at = recorded.entries.last().map(|entry| entry.at);
+    serde_json::to_string_pretty(&Response {
+        schema_version: SCHEMA_VERSION,
+        session: Session {
+            id: recorded.info.id.to_string(),
+            application_version: recorded.info.application_version.clone(),
+            application_commit: recorded.info.application_commit.clone(),
+            algorithm_version: recorded.info.algorithm_version,
+            closed: recorded.is_closed(),
+            disconnect_reason: session.disconnect_reason().map(disconnect_code),
+            last_event_at_us: last_at.unwrap_or_default().as_micros(),
+            rejected_requests: rejected_requests(recorded),
+            stream: stream(session.counts(), replay),
+            unfinished_line: replay.unfinished_line().map(bytes),
+        },
+        replay: Comparison {
+            algorithm_version: ALGORITHM_VERSION,
+            min_sample_rpm: MIN_SAMPLE_RPM.value(),
+            mismatches: replay.mismatches().iter().map(difference).collect(),
+        },
+        measurements: session
+            .measurements()
+            .iter()
+            .map(|measurement| measurement_report(measurement, replay, details))
+            .collect(),
+        lines: details.then(|| {
+            let lines = replay.lines().iter();
+            lines.map(|replayed| line(replayed, replay)).collect()
+        }),
+    })
+}
+
+fn measurement_report(
+    measurement: &Measurement,
+    replay: &Replay,
+    details: bool,
+) -> MeasurementReport {
+    let sample = |sample: &Sample| sample_report(sample, replay);
+    let skipped = measurement.skipped();
+    MeasurementReport {
+        number: measurement.number(),
+        status: status_code(measurement.status()),
+        arm_m: measurement.arm().value(),
+        started_at_us: measurement.started_at().as_micros(),
+        ended_at_us: measurement.ended_at().as_ref().map(Duration::as_micros),
+        sample_count: measurement.samples().len(),
+        skipped: Skipped {
+            below_threshold: skipped.below_threshold,
+            load_unavailable: skipped.load_unavailable,
+            calculation_failed: skipped.calculation_failed,
+        },
+        stream: stream(measurement.counts(), replay),
+        max_torque: measurement.max_torque().map(sample),
+        max_power: measurement.max_power().map(sample),
+        samples: details.then(|| measurement.samples().iter().map(sample).collect()),
+    }
+}
+
+fn sample_report(sample: &Sample, replay: &Replay) -> SampleReport {
+    let calculation = &sample.reading.calculation;
+    SampleReport {
+        event: replay.entry_of(sample.source),
+        elapsed_us: sample.elapsed.as_micros(),
+        rpm: sample.reading.rpm.value(),
+        load_g: calculation.load.value(),
+        force_n: calculation.force.newtons(),
+        torque_nm: calculation.torque.newton_meters(),
+        power_km: calculation.power.metric_horsepower(),
+        device_ms: sample.device_ms,
+        sequence: sample.sequence,
+        bytes: bytes(sample.source),
+    }
+}
+
+fn line(replayed: &ReplayedLine, replay: &Replay) -> Line {
+    let content = match replayed.line.content {
+        Ok(Message::Frame(frame)) => {
+            let decision = replayed.report.map(|report| report.decision);
+            let (load_g, state) = match frame.load {
+                LoadStatus::Fresh(load) => (Some(load.value()), "ok"),
+                LoadStatus::Stale => (None, "stale"),
+                LoadStatus::Taring => (None, "taring"),
+            };
+            LineContent::Frame {
+                rpm: frame.rpm.value(),
+                load_g,
+                state,
+                device_ms: frame.device_ms,
+                sequence: frame.sequence,
+                decision: decision.map(decision_code),
+                error: match decision {
+                    Some(FrameDecision::CalculationFailed(error)) => Some(value_code(error)),
+                    _ => None,
+                },
+            }
+        }
+        Ok(Message::LegacyReading { rpm, load }) => LineContent::LegacyReading {
+            rpm: rpm.value(),
+            load_g: load.value(),
+            format_mismatch: replay.mixes_formats(),
+        },
+        Ok(Message::Confirmation(command)) => LineContent::Confirmation {
+            command: command_code(command),
+        },
+        Err(error) => {
+            let (error, field) = line_error_code(error);
+            LineContent::Invalid {
+                error,
+                field: field.map(field_code),
+            }
+        }
+    };
+    Line {
+        event: replayed.entry,
+        at_us: replayed.at.as_micros(),
+        bytes: bytes(replayed.line.source),
+        content,
+    }
+}
+
+fn difference(mismatch: &Mismatch) -> Difference {
+    let (kind, event, recorded, replayed) = match *mismatch {
+        Mismatch::AlgorithmVersion { recorded, current } => {
+            ("algorithm_version", None, json!(recorded), json!(current))
+        }
+        Mismatch::Decision {
+            entry,
+            recorded,
+            replayed,
+        } => {
+            let code =
+                |rejection: Option<Rejection>| json!(rejection.map_or("accepted", rejection_code));
+            ("decision", Some(entry), code(recorded), code(replayed))
+        }
+        Mismatch::StartArm {
+            entry,
+            recorded,
+            replayed,
+        } => (
+            "start_arm_m",
+            Some(entry),
+            json!(recorded.map(|arm| arm.value())),
+            json!(replayed.map(|arm| arm.value())),
+        ),
+        Mismatch::StartThreshold {
+            entry,
+            recorded,
+            current,
+        } => (
+            "start_threshold_rpm",
+            Some(entry),
+            json!(recorded.value()),
+            json!(current.value()),
+        ),
+        Mismatch::UnexpectedSend { entry, command } => (
+            "unexpected_send",
+            Some(entry),
+            json!(command_code(command)),
+            Value::Null,
+        ),
+        Mismatch::MissingSendResult { entry, command } => (
+            "missing_send_result",
+            Some(entry),
+            Value::Null,
+            json!(command_code(command)),
+        ),
+    };
+    Difference {
+        kind,
+        event,
+        recorded,
+        replayed,
+    }
+}
+
+fn rejected_requests(recorded: &RecordedSession) -> Vec<RejectedRequest> {
+    let numbered = recorded.entries.iter().zip(1..);
+    numbered
+        .filter_map(|(entry, event)| {
+            let Record::Requested {
+                request,
+                rejection: Some(rejection),
+            } = &entry.record
+            else {
+                return None;
+            };
+            let (request, arm_m) = match request {
+                Request::SetArm(arm) => ("set_arm", Some(arm.value())),
+                Request::Start(_) => ("start", None),
+                Request::Stop => ("stop", None),
+                Request::Tare => ("tare", None),
+                Request::ResetRpm => ("reset_rpm", None),
+            };
+            Some(RejectedRequest {
+                event,
+                at_us: entry.at.as_micros(),
+                request,
+                arm_m,
+                reason: rejection_code(*rejection),
+            })
+        })
+        .collect()
+}
+
+fn stream(counts: &StreamCounts, replay: &Replay) -> Stream {
+    let (legacy_readings, format_mismatches) = if replay.mixes_formats() {
+        (0, counts.legacy_readings)
+    } else {
+        (counts.legacy_readings, 0)
+    };
+    Stream {
+        frames: counts.frames,
+        repeated_frames: counts.repeated,
+        conflicting_frames: counts.conflicting,
+        invalid_lines: counts.invalid_lines,
+        legacy_readings,
+        format_mismatches,
+        missing_sequence_numbers: counts.missing,
+    }
+}
+
+fn bytes(range: ByteRange) -> Bytes {
+    Bytes {
+        start: range.start,
+        end: range.end,
+    }
+}
+
+fn status_code(status: MeasurementStatus) -> &'static str {
+    match status {
+        // Only an unclosed session leaves a measurement without an end.
+        MeasurementStatus::Active => "interrupted",
+        MeasurementStatus::Stopped => "stopped",
+        MeasurementStatus::ConnectionLost => "connection_lost",
+        MeasurementStatus::DeviceRestarted => "device_restarted",
+    }
+}
+
+fn disconnect_code(reason: DisconnectReason) -> &'static str {
+    match reason {
+        DisconnectReason::Requested => "requested",
+        DisconnectReason::ConnectionLost => "connection_lost",
+    }
+}
+
+fn command_code(command: DeviceCommand) -> &'static str {
+    match command {
+        DeviceCommand::Tare => "tare",
+        DeviceCommand::ResetRpm => "reset_rpm",
+    }
+}
+
+fn rejection_code(rejection: Rejection) -> &'static str {
+    match rejection {
+        Rejection::NotConnected => "not_connected",
+        Rejection::MeasurementActive => "measurement_active",
+        Rejection::NoActiveMeasurement => "no_active_measurement",
+        Rejection::ArmNotSet => "arm_not_set",
+        Rejection::AwaitingConfirmation => "awaiting_confirmation",
+        Rejection::NoFreshReading => "no_fresh_reading",
+        Rejection::ReadingTooOld => "reading_too_old",
+    }
+}
+
+fn decision_code(decision: FrameDecision) -> &'static str {
+    match decision {
+        FrameDecision::Sampled => "sampled",
+        FrameDecision::OutsideMeasurement => "outside_measurement",
+        FrameDecision::BelowThreshold => "below_threshold",
+        FrameDecision::LoadUnavailable => "load_unavailable",
+        FrameDecision::CalculationFailed(_) => "calculation_failed",
+        FrameDecision::Repeated => "repeated",
+        FrameDecision::Conflicting => "conflicting",
+        FrameDecision::DeviceRestarted => "device_restarted",
+    }
+}
+
+fn line_error_code(error: FrameError) -> (&'static str, Option<Field>) {
+    match error {
+        FrameError::LineTooLong => ("line_too_long", None),
+        FrameError::InvalidEncoding { .. } => ("invalid_encoding", None),
+        FrameError::MissingCarriageReturn => ("missing_carriage_return", None),
+        FrameError::MissingField(field) => ("missing_field", Some(field)),
+        FrameError::UnexpectedField { expected } => ("unexpected_field", Some(expected)),
+        FrameError::InvalidNumber(field) => ("invalid_number", Some(field)),
+        FrameError::ExtraField => ("extra_field", None),
+        FrameError::UnsupportedState => ("unsupported_state", None),
+        FrameError::Measurement(error) => (value_code(error), None),
+    }
+}
+
+fn value_code(error: MeasurementError) -> &'static str {
+    match error {
+        MeasurementError::InvalidRpm => "invalid_rpm",
+        MeasurementError::InvalidArmLength => "invalid_arm_length",
+        MeasurementError::InvalidLoad => "invalid_load",
+        MeasurementError::Overflow => "overflow",
+    }
+}
+
+fn field_code(field: Field) -> &'static str {
+    match field {
+        Field::Rpm => "rpm",
+        Field::Grams => "g",
+        Field::DeviceMs => "ms",
+        Field::Sequence => "seq",
+        Field::State => "state",
+    }
+}

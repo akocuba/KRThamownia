@@ -1,0 +1,405 @@
+use hamownia_core::{
+    ALGORITHM_VERSION, DeviceCommand, DisconnectReason, FrameDecision, LoadStatus, Measurement,
+    MeasurementError, MeasurementStatus, Rejection, Sample, StreamCounts,
+};
+use hamownia_infrastructure::arduino_protocol::{Field, FrameError, Message};
+use hamownia_infrastructure::replay::{Mismatch, Replay, ReplayedLine};
+use hamownia_infrastructure::session_file::{Record, RecordedSession, Request};
+use std::fmt::{self, Write};
+use std::time::Duration;
+
+pub fn render(
+    recorded: &RecordedSession,
+    replay: &Replay,
+    details: bool,
+) -> Result<String, fmt::Error> {
+    let mut out = String::new();
+    write_session(&mut out, recorded, replay)?;
+    for measurement in replay.session().measurements() {
+        write_measurement(&mut out, measurement, replay, details)?;
+    }
+    if details {
+        writeln!(out, "\nOdebrane linie")?;
+        for line in replay.lines() {
+            write_line(&mut out, line, replay)?;
+        }
+    }
+    Ok(out)
+}
+
+fn write_session(out: &mut String, recorded: &RecordedSession, replay: &Replay) -> fmt::Result {
+    let info = &recorded.info;
+    let session = replay.session();
+    let last_at = recorded.entries.last().map(|entry| entry.at);
+    let last_at = seconds(last_at.unwrap_or_default());
+    let commit = info.application_commit.as_deref().unwrap_or("nieznany");
+    writeln!(out, "Sesja {}", info.id)?;
+    writeln!(
+        out,
+        "  Zapisana przez: wersja {}, commit {commit}, algorytm {}",
+        info.application_version, info.algorithm_version
+    )?;
+    match session.disconnect_reason() {
+        Some(DisconnectReason::Requested) => {
+            writeln!(out, "  Zapis: zamknięty, rozłączenie po {last_at} s")?;
+        }
+        Some(DisconnectReason::ConnectionLost) => {
+            writeln!(out, "  Zapis: zamknięty, utrata połączenia po {last_at} s")?;
+        }
+        None => {
+            writeln!(
+                out,
+                "  Zapis: niezamknięty, ostatnie zdarzenie po {last_at} s"
+            )?;
+            writeln!(
+                out,
+                "  Uwaga: brak zapisanego końca sesji. Nie wiadomo, czy dalszych danych brakuje."
+            )?;
+        }
+    }
+    write_counts(out, session.counts(), replay)?;
+    if let Some(range) = replay.unfinished_line() {
+        writeln!(out, "  Niedokończona linia: {} B", range.end - range.start)?;
+    }
+    writeln!(out, "  Liczba pomiarów: {}", session.measurements().len())?;
+
+    write_rejected_requests(out, recorded)?;
+
+    if replay.mismatches().is_empty() {
+        writeln!(out, "  Ustawienia i decyzje: zgodne z zapisem")?;
+    } else {
+        writeln!(
+            out,
+            "  Ustawienia i decyzje: NIEZGODNE z zapisem. Wyniki według algorytmu {ALGORITHM_VERSION} i odtworzonych ustawień"
+        )?;
+        for mismatch in replay.mismatches() {
+            write_mismatch(out, mismatch)?;
+        }
+    }
+    Ok(())
+}
+
+/// Shows the decisions made during the recording. Different current decisions
+/// are listed as mismatches.
+fn write_rejected_requests(out: &mut String, recorded: &RecordedSession) -> fmt::Result {
+    for (entry, number) in recorded.entries.iter().zip(1..) {
+        let Record::Requested {
+            request,
+            rejection: Some(rejection),
+        } = &entry.record
+        else {
+            continue;
+        };
+        let request = match request {
+            Request::SetArm(arm) => format!("ramię {} m", decimal(arm.value())),
+            Request::Start(_) => "Start".to_owned(),
+            Request::Stop => "Stop".to_owned(),
+            Request::Tare => "tara".to_owned(),
+            Request::ResetRpm => "reset RPM".to_owned(),
+        };
+        writeln!(
+            out,
+            "  Odrzucone polecenie: {request} po {} s, {} (zdarzenie {number})",
+            seconds(entry.at),
+            describe_rejection(*rejection)
+        )?;
+    }
+    Ok(())
+}
+
+fn write_mismatch(out: &mut String, mismatch: &Mismatch) -> fmt::Result {
+    match *mismatch {
+        Mismatch::AlgorithmVersion { recorded, current } => writeln!(
+            out,
+            "    Wersja algorytmu: zapisano {recorded}, odtworzono {current}"
+        ),
+        Mismatch::Decision {
+            entry,
+            recorded,
+            replayed,
+        } => {
+            let label = |decision: Option<Rejection>| match decision {
+                None => "przyjęte".to_owned(),
+                Some(rejection) => format!("odrzucone ({})", describe_rejection(rejection)),
+            };
+            writeln!(
+                out,
+                "    Zdarzenie {entry}, polecenie: zapisano {}, odtworzono {}",
+                label(recorded),
+                label(replayed)
+            )
+        }
+        Mismatch::StartArm {
+            entry,
+            recorded,
+            replayed,
+        } => {
+            let label = |arm: Option<hamownia_core::Meters>| {
+                arm.map_or("brak".to_owned(), |arm| {
+                    format!("{} m", decimal(arm.value()))
+                })
+            };
+            writeln!(
+                out,
+                "    Zdarzenie {entry}, ramię przy Starcie: zapisano {}, odtworzono {}",
+                label(recorded),
+                label(replayed)
+            )
+        }
+        Mismatch::StartThreshold {
+            entry,
+            recorded,
+            current,
+        } => writeln!(
+            out,
+            "    Zdarzenie {entry}, próg przy Starcie: zapisano {} RPM, odtworzono {} RPM",
+            decimal(recorded.value()),
+            decimal(current.value())
+        ),
+        Mismatch::UnexpectedSend { entry, command } => writeln!(
+            out,
+            "    Zdarzenie {entry}, wysłanie bez żądania: {}",
+            describe_command(command)
+        ),
+        Mismatch::MissingSendResult { entry, command } => writeln!(
+            out,
+            "    Zdarzenie {entry}, żądanie bez wyniku wysłania: {}",
+            describe_command(command)
+        ),
+    }
+}
+
+fn write_measurement(
+    out: &mut String,
+    measurement: &Measurement,
+    replay: &Replay,
+    details: bool,
+) -> fmt::Result {
+    let status = match measurement.status() {
+        MeasurementStatus::Active => "przerwany, przyczyna nieznana",
+        MeasurementStatus::Stopped => "zakończony",
+        MeasurementStatus::ConnectionLost => "przerwany, utrata połączenia",
+        MeasurementStatus::DeviceRestarted => "przerwany, restart urządzenia",
+    };
+    writeln!(out, "\nPomiar {}: {status}", measurement.number())?;
+    let end = match measurement.ended_at() {
+        Some(at) => format!("koniec {} s", seconds(at)),
+        None => "koniec niezapisany".to_owned(),
+    };
+    writeln!(
+        out,
+        "  Start {} s, {end}, ramię {} m",
+        seconds(measurement.started_at()),
+        decimal(measurement.arm().value())
+    )?;
+    write_counts(out, measurement.counts(), replay)?;
+    let skipped = measurement.skipped();
+    writeln!(
+        out,
+        "  Próbki: {} (pominięte: poniżej progu {}, bez świeżego obciążenia {}, błąd obliczeń {})",
+        measurement.samples().len(),
+        skipped.below_threshold,
+        skipped.load_unavailable,
+        skipped.calculation_failed
+    )?;
+    if let (Some(torque), Some(power)) = (measurement.max_torque(), measurement.max_power()) {
+        writeln!(
+            out,
+            "  Maks. moment: {} N·m przy {} RPM",
+            rounded(torque.reading.calculation.torque.newton_meters(), 2),
+            decimal(torque.reading.rpm.value())
+        )?;
+        writeln!(
+            out,
+            "  Maks. moc: {} KM przy {} RPM",
+            rounded(power.reading.calculation.power.metric_horsepower(), 2),
+            decimal(power.reading.rpm.value())
+        )?;
+    } else {
+        writeln!(out, "  Brak próbek, więc nie ma wartości maksymalnych")?;
+    }
+    if details {
+        for sample in measurement.samples() {
+            write_sample(out, sample, replay)?;
+        }
+    }
+    Ok(())
+}
+
+fn write_counts(out: &mut String, counts: &StreamCounts, replay: &Replay) -> fmt::Result {
+    writeln!(
+        out,
+        "  Ramki rozszerzone: {} (w tym powtórzone {}, sprzeczne {})",
+        counts.frames, counts.repeated, counts.conflicting
+    )?;
+    writeln!(out, "  Błędne linie: {}", counts.invalid_lines)?;
+    if counts.legacy_readings > 0 {
+        let label = if replay.mixes_formats() {
+            "Niezgodność formatu, linie RPM/G wśród ramek rozszerzonych"
+        } else {
+            "Odczyty RPM/G"
+        };
+        writeln!(out, "  {label}: {}", counts.legacy_readings)?;
+    }
+    write!(out, "  Brakujące numery SEQ: {}", counts.missing)?;
+    if counts.missing > 0 && counts.invalid_lines + counts.legacy_readings > 0 {
+        // A damaged frame is an invalid line and also leaves its number missing.
+        write!(
+            out,
+            " (mogą to być te same ramki co linie wyżej, nie sumować)"
+        )?;
+    }
+    writeln!(out)
+}
+
+fn write_sample(out: &mut String, sample: &Sample, replay: &Replay) -> fmt::Result {
+    let calculation = &sample.reading.calculation;
+    write!(
+        out,
+        "    {} s: {} RPM, {} g, {} N, {} N·m, {} KM, SEQ {}",
+        seconds(sample.elapsed),
+        decimal(sample.reading.rpm.value()),
+        decimal(calculation.load.value()),
+        rounded(calculation.force.newtons(), 2),
+        rounded(calculation.torque.newton_meters(), 2),
+        rounded(calculation.power.metric_horsepower(), 2),
+        sample.sequence
+    )?;
+    match replay.entry_of(sample.source) {
+        Some(entry) => writeln!(out, ", zdarzenie {entry}"),
+        None => writeln!(out),
+    }
+}
+
+fn write_line(out: &mut String, replayed: &ReplayedLine, replay: &Replay) -> fmt::Result {
+    let source = replayed.line.source;
+    write!(
+        out,
+        "  Zdarzenie {}, {} s, bajty {}-{}: ",
+        replayed.entry,
+        seconds(replayed.at),
+        source.start,
+        source.end.saturating_sub(1)
+    )?;
+    match replayed.line.content {
+        Ok(Message::Frame(frame)) => {
+            let load = match frame.load {
+                LoadStatus::Fresh(load) => format!("{} g", decimal(load.value())),
+                LoadStatus::Stale => "STALE".to_owned(),
+                LoadStatus::Taring => "TARING".to_owned(),
+            };
+            write!(
+                out,
+                "SEQ {}, {} RPM, {load}",
+                frame.sequence,
+                decimal(frame.rpm.value())
+            )?;
+            match replayed.report {
+                Some(report) => writeln!(out, ", {}", describe_decision(report.decision)),
+                // Only a frame after the recorded end of the session has no report.
+                None => writeln!(out),
+            }
+        }
+        Ok(Message::LegacyReading { rpm, load }) => writeln!(
+            out,
+            "RPM/G, {} RPM, {} g{}",
+            decimal(rpm.value()),
+            decimal(load.value()),
+            if replay.mixes_formats() {
+                ", niezgodność formatu"
+            } else {
+                ""
+            }
+        ),
+        Ok(Message::Confirmation(command)) => {
+            writeln!(out, "potwierdzenie: {}", describe_command(command))
+        }
+        Err(error) => writeln!(out, "błędna linia, {}", describe_line_error(error)),
+    }
+}
+
+fn describe_rejection(rejection: Rejection) -> &'static str {
+    match rejection {
+        Rejection::NotConnected => "brak połączenia",
+        Rejection::MeasurementActive => "trwa pomiar",
+        Rejection::NoActiveMeasurement => "brak trwającego pomiaru",
+        Rejection::ArmNotSet => "nieustawione ramię",
+        Rejection::AwaitingConfirmation => "oczekiwanie na potwierdzenie tary lub resetu",
+        Rejection::NoFreshReading => "brak świeżego odczytu",
+        Rejection::ReadingTooOld => "odczyt zbyt stary",
+    }
+}
+
+fn describe_command(command: DeviceCommand) -> &'static str {
+    match command {
+        DeviceCommand::Tare => "tara",
+        DeviceCommand::ResetRpm => "reset RPM",
+    }
+}
+
+fn describe_decision(decision: FrameDecision) -> String {
+    match decision {
+        FrameDecision::Sampled => "próbka".to_owned(),
+        FrameDecision::OutsideMeasurement => "poza pomiarem".to_owned(),
+        FrameDecision::BelowThreshold => "poniżej progu".to_owned(),
+        FrameDecision::LoadUnavailable => "brak świeżego obciążenia".to_owned(),
+        FrameDecision::CalculationFailed(error) => {
+            format!("błąd obliczeń ({})", describe_value_error(error))
+        }
+        FrameDecision::Repeated => "powtórzona".to_owned(),
+        FrameDecision::Conflicting => "sprzeczna z poprzednią o tym samym SEQ".to_owned(),
+        FrameDecision::DeviceRestarted => "restart urządzenia".to_owned(),
+    }
+}
+
+fn describe_line_error(error: FrameError) -> String {
+    match error {
+        FrameError::LineTooLong => "za długa".to_owned(),
+        FrameError::InvalidEncoding { position } => {
+            format!("nieprawidłowe znaki od bajtu {position} linii")
+        }
+        FrameError::MissingCarriageReturn => "brak CR na końcu".to_owned(),
+        FrameError::MissingField(field) => format!("brak pola {}", field_name(field)),
+        FrameError::UnexpectedField { expected } => {
+            format!("inne pole zamiast {}", field_name(expected))
+        }
+        FrameError::InvalidNumber(field) => {
+            format!("nieprawidłowa liczba w polu {}", field_name(field))
+        }
+        FrameError::ExtraField => "nadmiarowe pole".to_owned(),
+        FrameError::UnsupportedState => "nieznany STATE".to_owned(),
+        FrameError::Measurement(error) => describe_value_error(error).to_owned(),
+    }
+}
+
+fn describe_value_error(error: MeasurementError) -> &'static str {
+    match error {
+        MeasurementError::InvalidRpm => "niedozwolone RPM",
+        MeasurementError::InvalidArmLength => "niedozwolona długość ramienia",
+        MeasurementError::InvalidLoad => "niedozwolone obciążenie",
+        MeasurementError::Overflow => "wynik poza zakresem liczb",
+    }
+}
+
+fn field_name(field: Field) -> &'static str {
+    match field {
+        Field::Rpm => "RPM",
+        Field::Grams => "G",
+        Field::DeviceMs => "MS",
+        Field::Sequence => "SEQ",
+        Field::State => "STATE",
+    }
+}
+
+fn seconds(time: Duration) -> String {
+    rounded(time.as_secs_f64(), 3)
+}
+
+fn rounded(value: f64, places: usize) -> String {
+    format!("{value:.places$}").replace('.', ",")
+}
+
+/// Shows every significant digit, so a value near a limit is not misleading.
+fn decimal(value: f64) -> String {
+    value.to_string().replace('.', ",")
+}

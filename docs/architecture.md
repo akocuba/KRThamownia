@@ -75,7 +75,7 @@ Aplikacja (wspólne wydanie GUI i CLI) oraz firmware mają niezależne wersje we
 
 Protokół stanowiska, schemat pliku sesji, algorytm obliczeniowy i schemat JSON CLI mają osobne rosnące numery całkowite. Numer algorytmu zmieniamy przy zmianie reguł wpływających na wyniki. Dla JSON CLI zwiększamy `schema_version` wyłącznie przy zmianach niezgodnych ze starszymi odbiorcami. Zachowujemy rozpoznawanie wcześniejszych ramek bez jawnej wersji.
 
-Każda kompilacja aplikacji zawiera identyfikator commita Git i profil kompilacji. Przy lokalnych zmianach źródeł dodajemy oznaczenie `dirty`, ponieważ sam commit nie wystarcza do odtworzenia takiej kompilacji. Dane te wraz z wersją aplikacji udostępniamy w GUI, CLI, metadanych sesji i paczce diagnostycznej.
+Każda kompilacja aplikacji zawiera identyfikator commita Git i profil kompilacji. Przy lokalnych zmianach źródeł dodajemy oznaczenie `dirty`, ponieważ sam commit nie wystarcza do odtworzenia takiej kompilacji. Dane te wraz z wersją aplikacji udostępniamy w GUI, CLI, metadanych sesji i paczce diagnostycznej. To wymaganie nie jest jeszcze spełnione. `hamownia-cli --version` podaje samą wersję aplikacji. Commit, profil i `dirty` dodamy w etapie 3.
 
 ### Composition Root
 
@@ -261,6 +261,29 @@ Operacje na plikach domyślnie pozostawiają źródło i konfigurację bez zmian
 CLI działa bez pytań interaktywnych. Przy błędnym wywołaniu wskazuje problem, którego argumentu lub wartości dotyczy i jak poprawić wywołanie. Wynik jest dostępny jako tekst lub JSON. W trybie JSON `stdout` zawiera wyłącznie odpowiedź w JSON. Logi, postęp i dodatkowe komunikaty diagnostyczne trafiają do `stderr`. Odpowiedź o błędzie zawiera stabilny kod tekstowy w `error.code`, zrozumiały opis w `error.message` i kontekst zależny od operacji. Skrypty podejmują decyzje na podstawie kodów. Zmiana treści komunikatu nie zmienia znaczenia kodu.
 
 Wszystkie odpowiedzi JSON mają wspólne pole `schema_version` o wartości początkowej 1. Numer zwiększamy przy zmianie niezgodnej ze starszymi odbiorcami, np. usunięciu pola lub zmianie jednostki. Dodanie opcjonalnego pola zachowuje numer. Odbiorcy pomijają nieznane pola. Wersja dotyczy struktury i znaczenia odpowiedzi CLI niezależnie od wersji aplikacji, algorytmu i pliku sesji. W pilocie CLI emituje jeden aktualny format.
+
+### Odpowiedź `replay`
+
+`hamownia-cli replay <PLIK>` działa. Pozostałe polecenia z tabeli są planowane. Domyślnie podaje podsumowanie. `--details` dodaje próbki i ocenę każdej odebranej linii, a `--json` zmienia tekst na JSON. Nazwy pól zawierają jednostki, a czasy są w pełnych mikrosekundach.
+
+| Pole | Treść |
+|---|---|
+| `session` | Pochodzenie i kompletność zapisu. `closed: false` oznacza brak zapisanego końca. `rejected_requests` podaje zapisane odmowy z powodem, `stream` liczniki linii, a `unfinished_line` zakres bajtów po ostatnim LF |
+| `replay` | Bieżąca wersja algorytmu, próg i lista `mismatches`. Każda niezgodność ma `kind`, numer zdarzenia `event`, wartość `recorded` i `replayed` |
+| `measurements` | Status, ramię, granice, powody pominięcia ramek, `stream` pomiaru oraz pełne próbki `max_torque` i `max_power`. Bez próbek oba maksima mają `null` |
+| `measurements[].samples`, `lines` | Tylko z `--details`. Linia ma `kind` równe `frame`, `legacy_reading`, `confirmation` albo `invalid`. Ramka ma `decision`, a błędna linia `error` |
+
+Liczniki w `stream` nie sumują się do liczby strat. Uszkodzona ramka jest liczona w `invalid_lines`, a jej numer także w `missing_sequence_numbers`. Przykładowo uszkodzona SEQ 4 i nieodebrana SEQ 5 dają jedną błędną linię i dwa brakujące numery, choć ubyły dwie ramki. Linie RPM/G są zwykłymi odczytami (`legacy_readings`) tylko w sesji bez ramek rozszerzonych. W pozostałych sesjach liczymy je jako `format_mismatches`, bo stanowisko nie zmienia formatu w czasie połączenia.
+
+Status `interrupted` ma pomiar bez zapisanego końca, bez podawania przyczyny. Zakres bajtów `end` nie obejmuje ostatniej pozycji. Wykonanie polecenia (kod zakończenia), kompletność zapisu (`session`) i zgodność z zapisem (`replay.mismatches`) oceniamy osobno. Niezgodności nie zmieniają kodu 0.
+
+W trybie JSON także błąd trafia na `stdout`, z `error.code`, `error.message` i `error.context`. W trybie tekstowym błąd trafia na `stderr`.
+
+| `error.code` | Kod zakończenia |
+|---|---|
+| `invalid_arguments` | 2 |
+| `file_not_found`, `file_unreadable`, `not_a_session`, `unsupported_schema`, `recovery_required`, `invalid_event`, `invalid_metadata`, `database_error` | 3 |
+| `output_failed` | 1 |
 
 ### Kody zakończenia CLI
 

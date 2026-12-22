@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/hamownia-core", "crates/hamownia-infrastructure"]
+members = ["crates/hamownia-cli", "crates/hamownia-core", "crates/hamownia-infrastructure"]
 resolver = "3"
 
 [workspace.lints.rust]

@@ -45,7 +45,7 @@ Po porównaniu na dotychczasowym strumieniu rozwijamy protokół według [ADR-00
 
 ## 5. Pełny przebieg pracy operatora
 
-GUI może powstawać po etapie 3 równolegle z diagnostyką. Dodajemy polski interfejs, ustawienia, wykresy, historię, porównanie, pakiet diagnostyczny i pozostałe polecenia CLI.
+GUI może powstawać po etapie 3 równolegle z diagnostyką. Dodajemy polski interfejs, ustawienia, wykresy, historię, porównanie, pakiet diagnostyczny i pozostałe polecenia CLI. Wzorcem wyglądu jest [prototyp GUI](prototyp-gui/WNIOSKI.md) na sztucznych danych.
 
 **Ukończenie.** Operator wykonuje i opisuje pomiar, widzi jakość danych i stan zapisu, odnajduje wynik po ponownym otwarciu oraz porównuje dwa pomiary także z różnych sesji. Sprawdzamy trzeci pomiar i przypięcie odniesienia. Agent potrafi odtworzyć wynik z pakietu przez CLI. Autor wyjaśnia, które reguły są wspólne dla obu interfejsów.
 

@@ -1,0 +1,12 @@
+[package]
+name = "podglad-a2"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+eframe = "0.38.1"
+egui_extras = { version = "0.38.1", features = ["svg"] }
+egui_plot = "0.39.0"
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+
+[workspace]

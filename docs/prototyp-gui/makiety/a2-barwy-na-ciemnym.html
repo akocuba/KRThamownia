@@ -1,0 +1,162 @@
+<!DOCTYPE html><html lang="pl"><head><meta charset="utf-8"><title>Kierunek A2: Barwy na ciemnym</title>
+<link rel="stylesheet" href="zasoby/wspolne.css"><style>
+html{background:#202423}
+body{background:#202423;color:#f3f4f2;font-family:"Bahnschrift",sans-serif;padding:1.4rem 1.8rem 1.1rem;display:grid;grid-template:"gora gora" 6rem "liczby wykres" minmax(0,1fr) "dol dol" 3.6rem / 25rem minmax(0,1fr);gap:1.2rem 1.4rem}
+button{cursor:pointer}button:disabled{cursor:default}
+.gora{grid-area:gora;display:grid;grid-template-columns:11.5rem auto minmax(0,1fr) 9.4rem 9.4rem;gap:1.2rem;align-items:center}
+.gora img{width:11.5rem;display:block}
+nav{display:flex;height:100%}
+nav button{font-size:1.4rem;padding:0 .8rem;border-bottom:.35rem solid transparent;color:#c9cdcb}
+nav [aria-current]{border-color:#f26522;color:#fff;font-weight:700}
+.flaga{height:100%;padding:0 2.6rem 0 3.6rem;clip-path:polygon(2.2rem 0,100% 0,calc(100% - 2.2rem) 100%,0 100%);display:flex;flex-direction:column;justify-content:center;background:#f3f4f2;color:#151716;white-space:nowrap}
+.flaga h1{font-size:2.7rem;line-height:1.05;font-stretch:75%}
+.flaga p{font-size:1.35rem;font-stretch:75%}
+[data-stan=trwa] .flaga{background:#0b7a3b;color:#fff}
+[data-stan=brak] .flaga{background:#ffd400}
+[data-stan=utrata] .flaga{background:#b3001b;color:#fff}
+#start,#stop{height:100%;font-size:2.5rem;font-weight:700;color:#151716;background:#f26522}
+#stop{background:#fff}
+#start:disabled,#stop:disabled{background:none;color:#9aa09d;box-shadow:inset 0 0 0 .14rem #5a605d;font-weight:400}
+.liczby{grid-area:liczby;display:grid;grid-template-rows:repeat(3,minmax(0,1fr));gap:1rem}
+.plyta{background:#f26522;color:#151716;clip-path:polygon(0 0,100% 0,100% calc(100% - 2.6rem),calc(100% - 1.1rem) 100%,0 100%);padding:.8rem 1.4rem;display:flex;flex-direction:column;justify-content:space-between}
+.plyta span{font-size:1.6rem}
+.plyta b{font-size:8.2rem;line-height:.95;font-stretch:75%;letter-spacing:-.02em;text-align:right;font-variant-numeric:tabular-nums}
+.plyta i{font-style:normal;font-size:1.45rem}
+.plyta.brak{background:#343937;color:#f3f4f2}.plyta.brak b{color:#9aa09d}.plyta.brak i{color:#ffd400}
+[data-stan=utrata] .plyta.brak i{color:#f3f4f2}
+.panel{grid-area:wykres;background:#151716;display:grid;grid-template-rows:auto minmax(0,1fr);padding:1rem 1.2rem .6rem;gap:.6rem}
+.glowa{display:flex;gap:1.6rem;align-items:flex-start;justify-content:space-between}
+table{border-collapse:collapse;font-size:1.35rem;font-variant-numeric:tabular-nums}
+td,th{padding:.12rem 1.6rem .12rem 0;text-align:left;font-weight:400;white-space:nowrap}
+th{color:#c9cdcb;font-size:1.2rem}td b{font-size:1.6rem}
+td svg{width:3.2rem;height:.8rem;margin-right:.7rem;vertical-align:middle}td select{box-shadow:inset 0 0 0 .12rem #6b716e;height:2.4rem;padding:0 .5rem;width:19rem}td option{background:#151716}td:first-child{width:24.6rem}td:not(:first-child){width:12.6rem}
+.opcje{flex:none;display:grid;grid-template-columns:auto auto;gap:.5rem;font-size:1.2rem}
+.opcje button{height:2.6rem;padding:0 .8rem;white-space:nowrap;box-shadow:inset 0 0 0 .12rem #6b716e;background:#151716}
+.opcje [aria-pressed=true]{background:#f3f4f2;color:#151716}
+#pow{background:#f26522;color:#151716;font-weight:700;box-shadow:none}
+#w{width:100%;height:100%;display:block;cursor:crosshair;touch-action:none}
+.dol{grid-area:dol;display:flex;align-items:center;gap:1rem;font-size:1.35rem;white-space:nowrap}
+.dol>*{flex:none}
+.dol select,.dol input{background:#343937;height:3.2rem;padding:0 .8rem;width:7.6rem}
+.dol option{background:#343937}
+.dol :disabled{background:none;opacity:1;-webkit-text-fill-color:#f3f4f2;box-shadow:inset 0 0 0 .12rem #4a4f4d}
+.dol button{height:3.2rem;padding:0 1.3rem;box-shadow:inset 0 0 0 .12rem #f3f4f2}
+.dol small{font-size:1.15rem;color:#c9cdcb}
+.dol .zapis{margin-left:auto}.dol .przyklad{font-size:1.15rem;color:#c9cdcb;margin-left:1.4rem}
+/* Powiekszony wykres: znika dolny pasek, liczby przechodza do waskiego rzedu. Stan i Stop zostaja. */
+body.duzy{grid-template:"gora" 5rem "liczby" 5.4rem "wykres" minmax(0,1fr) / minmax(0,1fr);gap:.9rem}
+.duzy .dol{display:none}.duzy .liczby{grid-template:1fr / repeat(3,1fr)}
+.duzy .plyta{flex-direction:row;align-items:center;justify-content:flex-start;gap:1.4rem;clip-path:none;padding:0 1.4rem}
+.duzy .plyta b{font-size:4.6rem;line-height:1}.duzy .plyta i{margin-left:auto;font-size:1.25rem}
+</style></head><body>
+<header class="gora"><img src="zasoby/krt.svg" alt="KRT">
+<nav><button aria-current="page">Pomiar</button><button>Historia</button><button>Diagnostyka</button></nav>
+<div class="flaga"><h1 id="stan"></h1><p id="opis"></p></div><button id="start">Start</button><button id="stop">Stop</button></header>
+<section class="liczby">
+<div class="plyta" data-p="rpm"><span>RPM teraz</span><b></b><i></i></div>
+<div class="plyta" data-p="moment_nm"><span>Moment teraz, N·m</span><b></b><i></i></div>
+<div class="plyta" data-p="moc_km"><span>Moc teraz, KM</span><b></b><i></i></div></section>
+<section class="panel"><div class="glowa"><table id="tab"><tr><th id="tryb"></th><th>Moment</th><th>Moc</th></tr><tr><td><svg viewBox="0 0 32 8"><path d="M0 4H32" stroke="#f3f4f2" stroke-width="4"/></svg>Pomiar 3, bieżący</td><td></td><td></td></tr><tr><td><svg viewBox="0 0 32 8"><path d="M0 4H32" stroke="#f3f4f2" stroke-width="2.4" stroke-dasharray="6 4"/></svg><select id="odn" aria-label="Porównaj z"><option value="historia">Pomiar 1, sesja z 14 grudnia</option><option value="poprzedni">Pomiar 2, ta sesja</option><option value="">bez porównania</option></select></td><td></td><td></td></tr></table><div class="opcje">
+
+<button data-s="moment_nm" aria-pressed="true">Moment</button><button data-s="moc_km" aria-pressed="true">Moc</button>
+<button id="calosc">Całość</button><button id="pow">Powiększ</button></div></div>
+<svg id="w"></svg></section>
+<footer class="dol"><label for="port">Port</label><select id="port"><option>COM4<option>COM3</select><button id="polacz"></button>
+<label for="ramie" style="margin-left:1.4rem">Ramię, m</label><input id="ramie" value="0,50"><small id="ramieOpis"></small>
+<div class="zapis"><b id="zapis"></b> <span id="zapisOpis"></span></div><span class="przyklad">Dane przykładowe, nie ze stanowiska</span></footer>
+<script src="zasoby/dane.js"></script><script>
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const lb=(x,m)=>x==null?"—":x.toFixed(m).replace(".",",").replace(/\B(?=(\d{3})+(?!\d))/g,"\u202f");
+const MIEJSCA={rpm:0,moment_nm:1,moc_km:1}, JEDN={rpm:"RPM",moment_nm:"N·m",moc_km:"KM"}, KOLOR={moment_nm:"#ffffff",moc_km:"#f26522"};
+const PELNY=[0,DANE.os_rpm_max], OSTATNIA=DANE.probki.at(-1).czas_s;
+const widok={x:[...PELNY],kursor:null,serie:{moment_nm:true,moc_km:true}};
+let stan, zegar=null;
+
+/* Stan ekranu w chwili t trwajacego pomiaru: liczby pochodza z ostatniej ramki, bez wygladzania. */
+function wChwili(t){
+  const p=DANE.probki.filter(s=>s.czas_s<=t+.01), o=p.at(-1), luka=DANE.rpm_w_luce.find(s=>Math.abs(s.czas_s-t)<.01);
+  return {...DANE.stany[luka?"brak":"trwa"],klucz:luka?"brak":"trwa",liczba_probek:p.length,
+    opis:luka?`Brak nowych danych obciążenia od ${lb(t-o.czas_s,1)} s. Pomiar trwa.`:`Pomiar 3, ${lb(t,1)} s, próbek: ${p.length}.`,
+    odczyty:luka?{rpm:luka.rpm,moment_nm:null,moc_km:null}:o,ostatnie:o,luki:luki(p,luka)};
+}
+function luki(p,koniec){const w=[];p.forEach((s,i)=>{if(i&&s.czas_s-p[i-1].czas_s>.3)w.push([p[i-1].rpm,s.rpm])});if(koniec)w.push([p.at(-1).rpm,koniec.rpm]);return w}
+function start(){clearInterval(zegar);let i=0;const krok=()=>{const t=i++/5;if(t>OSTATNIA+.01)return stop();stan=wChwili(t);rysuj()};krok();zegar=setInterval(krok,200)}
+function stop(){clearInterval(zegar);const p=DANE.probki.slice(0,stan.liczba_probek);
+  stan={...DANE.stany.gotowy,klucz:"gotowy",nazwa:"Pomiar zakończony",opis:`Pomiar 3, próbek: ${p.length}. Można rozpocząć następny.`,liczba_probek:p.length,luki:luki(p)};rysuj()}
+
+const maks=(p,s)=>p.length?p.reduce((a,b)=>b[s]>a[s]?b:a):null;
+const najblizsza=(p,r)=>p.length?p.reduce((a,b)=>Math.abs(b.rpm-r)<Math.abs(a.rpm-r)?b:a):null;
+const biezace=()=>DANE.probki.slice(0,stan.liczba_probek);
+const odniesienie=()=>DANE.odniesienia[$("#odn").value];
+
+function rysuj(){
+  document.body.dataset.stan=stan.klucz;
+  $("#stan").textContent=stan.nazwa;$("#opis").textContent=stan.opis;
+  $("#start").disabled=!stan.start;$("#stop").disabled=!stan.stop;
+  $("#port").disabled=stan.polaczony;$("#ramie").disabled=stan.ramie_blokada;
+  $("#polacz").textContent=stan.polaczony?"Rozłącz":"Połącz";
+  $("#ramieOpis").textContent=stan.ramie_blokada?"zablokowane":"";
+  $("#zapis").textContent=stan.zapis;$("#zapisOpis").textContent=stan.zapis_opis;
+  const p=biezace();
+  for(const e of $$(".plyta")){const s=e.dataset.p,v=stan.odczyty[s],m=maks(p,s),brak=v==null;
+    e.classList.toggle("brak",brak);e.children[1].textContent=lb(v,MIEJSCA[s]);
+    e.children[2].textContent=brak?`ostatnio ${lb(stan.ostatnie[s],MIEJSCA[s])}`:m&&s!=="rpm"?`maks. ${lb(m[s],1)} przy ${lb(m.rpm,0)} RPM`:"\u00a0"}
+  tabela(p);wykres(p);
+}
+/* Legenda i dokladne wartosci w jednym. Kursor pokazuje najblizsza rzeczywista probke, bez interpolacji. */
+function tabela(p){
+  const o=odniesienie(),k=widok.kursor;
+  $("#tryb").textContent=k==null?"Wartości maksymalne":`Przy kursorze, ${lb(k,0)} RPM`;
+  [p,o?o.probki:[]].forEach((q,i)=>["moment_nm","moc_km"].forEach((s,j)=>{
+    const n=k==null?maks(q,s):najblizsza(q,k);
+    $("#tab").rows[i+1].cells[j+1].innerHTML=n?`<b>${lb(n[s],1)}</b> ${JEDN[s]} przy ${lb(n.rpm,0)}`:"—"}));
+}
+const krokOsi=z=>[100,200,500,1000,2000].find(k=>z/k<=8)||2000;
+let uklad;
+function wykres(p){
+  const w=$("#w"),W=w.clientWidth,H=w.clientHeight,r=parseFloat(getComputedStyle(document.documentElement).fontSize);
+  const [a,b]=widok.x,o=odniesienie(),serie=Object.keys(widok.serie).filter(s=>widok.serie[s]);
+  const L=3.2*r,P=3.2*r,G=2.4*r,D=3.4*r;
+  const widac=[...p,...(o?o.probki:[])].filter(s=>s.rpm>=a&&s.rpm<=b).flatMap(s=>serie.map(q=>s[q]));
+  const caly=a===PELNY[0]&&b===PELNY[1];
+  let y0=0,y1=DANE.os_wartosc_max;
+  if(!caly&&widac.length){y0=Math.max(0,Math.floor(Math.min(...widac)/2-.5)*2);y1=Math.ceil(Math.max(...widac)/2+.5)*2}
+  const x=v=>L+(v-a)/(b-a)*(W-L-P),y=v=>H-D-(v-y0)/(y1-y0)*(H-G-D);uklad={L,szer:W-L-P,r};
+  const t=(tx,X,Y,k="middle",g=400,wy=1.25)=>`<text x="${X}" y="${Y}" text-anchor="${k}" fill="#f3f4f2" font-size="${wy*r}" font-weight="${g}">${tx}</text>`;
+  const linia=(x1,y1_,x2,y2)=>`<path d="M${x1} ${y1_}L${x2} ${y2}" stroke="#3a3f3d" stroke-width="${.07*r}"/>`;
+  let h=`<defs><clipPath id="c"><rect x="${L}" y="${G}" width="${W-L-P}" height="${H-G-D}"/></clipPath><pattern id="kr" width="${.8*r}" height="${.8*r}" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="${.15*r}" height="${.8*r}" fill="#ffd400"/></pattern></defs>`;
+  const ky=(y1-y0)>16?5:2;for(let v=Math.ceil(y0/ky)*ky;v<=y1;v+=ky)h+=linia(L,y(v),W-P,y(v))+t(v,L-.6*r,y(v)+.4*r,"end")+t(v,W-P+.6*r,y(v)+.4*r,"start");
+  const kx=krokOsi(b-a);for(let v=Math.ceil(a/kx)*kx;v<=b;v+=kx)h+=linia(x(v),G,x(v),H-D)+t(lb(v,0),x(v),H-D+1.6*r);
+  h+=t("Moment [N·m]",0,1.2*r,"start")+t("Moc [KM]",W,1.2*r,"end")+t("RPM",L+(W-L-P)/2,H-.3*r)+`<g clip-path="url(#c)">`;
+  for(const [c,d] of stan.luki)h+=`<rect x="${x(c)}" y="${G}" width="${x(d)-x(c)}" height="${H-G-D}" fill="url(#kr)" opacity=".75"/>`;
+  const rys=(q,s,kreska)=>{const kaw=[[]];q.forEach((e,i)=>{if(i&&e.czas_s-q[i-1].czas_s>.3)kaw.push([]);kaw.at(-1).push(e)});
+    for(const c of kaw)h+=`<polyline fill="none" stroke="${KOLOR[s]}" stroke-width="${(kreska?.2:.42)*r}" ${kreska?`stroke-dasharray="${.8*r} ${.5*r}"`:""} stroke-linejoin="round" points="${c.map(e=>x(e.rpm)+","+y(e[s])).join(" ")}"/>`;
+    if(b-a<4000)for(const e of q)h+=`<circle cx="${x(e.rpm)}" cy="${y(e[s])}" r="${(kreska?.28:.4)*r}" fill="${KOLOR[s]}"/>`};
+  if(o)for(const s of serie)rys(o.probki,s,true);
+  for(const s of serie){rys(p,s);if(p.length)h+=`<circle cx="${x(p.at(-1).rpm)}" cy="${y(p.at(-1)[s])}" r="${.5*r}" fill="${KOLOR[s]}" stroke="#151716" stroke-width="${.16*r}"/>`}
+  if(widok.kursor!=null){h+=`<path d="M${x(widok.kursor)} ${G}V${H-D}" stroke="#f3f4f2" stroke-width="${.1*r}"/>`;
+    for(const q of [p,o?o.probki:[]]){const n=najblizsza(q,widok.kursor);if(n)for(const s of serie)h+=`<circle cx="${x(n.rpm)}" cy="${y(n[s])}" r="${.55*r}" fill="#151716" stroke="${KOLOR[s]}" stroke-width="${.2*r}"/>`}}
+  h+="</g>";
+  const zr=p.length>12?p:o?o.probki:p;
+  if(zr.length&&caly)for(const s of serie){const n=najblizsza(zr,4600);h+=t(s==="moment_nm"?"Moment":"Moc",x(n.rpm),y(n[s])+(s==="moment_nm"?-1.5:2.6)*r,"middle",700,1.4)}
+  if(!p.length)h+=t(o?"Krzywa bieżąca pojawi się po naciśnięciu Start.":"Krzywe pojawią się po naciśnięciu Start.",L+(W-L-P)/2,G+2*r);
+  w.innerHTML=h;
+}
+const naRpm=e=>widok.x[0]+(e.clientX-$("#w").getBoundingClientRect().left-uklad.L)/uklad.szer*(widok.x[1]-widok.x[0]);
+function ustawZakres(a,z){z=Math.min(PELNY[1],Math.max(800,z));a=Math.min(PELNY[1]-z,Math.max(0,a));widok.x=[a,a+z];rysuj()}
+const w=$("#w");let chwyt=null;
+w.addEventListener("wheel",e=>{e.preventDefault();const r=naRpm(e),[a,b]=widok.x,k=e.deltaY<0?.8:1.25,z=Math.min(PELNY[1],Math.max(800,(b-a)*k));ustawZakres(r-(r-a)/(b-a)*z,z)},{passive:false});
+w.addEventListener("pointerdown",e=>{chwyt={x:e.clientX,a:widok.x[0]};w.setPointerCapture(e.pointerId)});
+w.addEventListener("pointerup",()=>chwyt=null);
+w.addEventListener("pointermove",e=>{const z=widok.x[1]-widok.x[0];if(chwyt&&z<PELNY[1])return ustawZakres(chwyt.a-(e.clientX-chwyt.x)/uklad.szer*z,z);const r=naRpm(e);widok.kursor=r>=widok.x[0]&&r<=widok.x[1]?r:null;rysuj()});
+w.addEventListener("pointerleave",()=>{widok.kursor=null;rysuj()});
+w.addEventListener("dblclick",()=>ustawZakres(...PELNY));
+$("#calosc").onclick=()=>ustawZakres(...PELNY);
+$("#odn").onchange=rysuj;$("#start").onclick=start;$("#stop").onclick=stop;
+for(const b of $$("[data-s]"))b.onclick=()=>{const s=b.dataset.s;widok.serie[s]=!widok.serie[s];b.setAttribute("aria-pressed",widok.serie[s]);rysuj()};
+function powieksz(v){document.body.classList.toggle("duzy",v);$("#pow").textContent=document.body.classList.contains("duzy")?"Zmniejsz":"Powiększ";rysuj()}
+$("#pow").onclick=()=>powieksz();addEventListener("keydown",e=>{if(e.key==="Escape")powieksz(false)});
+addEventListener("resize",rysuj);addEventListener("hashchange",()=>location.reload());
+const klucz=location.hash.slice(1)||"nazywo";
+if(klucz==="nazywo")start();else{stan={...DANE.stany[klucz],klucz};rysuj()}
+</script></body></html>

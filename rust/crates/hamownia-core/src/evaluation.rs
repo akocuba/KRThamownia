@@ -1,7 +1,8 @@
 use crate::{Calculation, Grams, MeasurementError, Meters, Rpm, calculate};
 
-// Python compatibility threshold for the pilot, in revolutions per minute.
-const MIN_SAMPLE_RPM: f64 = 300.0;
+/// Lowest speed accepted for a sample, in revolutions per minute. It matches the
+/// Python application during the pilot.
+pub const MIN_SAMPLE_RPM: f64 = 300.0;
 
 /// One speed reading and the quantities calculated for that same reading.
 #[derive(Debug, Clone, Copy, PartialEq)]

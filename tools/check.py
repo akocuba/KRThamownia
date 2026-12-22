@@ -14,7 +14,7 @@ CORE = "hamownia-core"
 INFRA = "hamownia-infrastructure"
 ALLOWED = {
     CORE: {"thiserror"},
-    INFRA: {CORE, "thiserror", "serialport", "rusqlite", "serde", "toml"},
+    INFRA: {CORE, "thiserror", "serialport", "rusqlite", "uuid", "serde", "toml"},
     "hamownia-desktop": {CORE, INFRA, "eframe", "egui", "egui_plot"},
     "hamownia-cli": {CORE, INFRA, "clap", "serde", "serde_json"},
 }

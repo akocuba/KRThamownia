@@ -6,6 +6,9 @@ publish = false
 
 [dependencies]
 hamownia-core = { path = "../hamownia-core" }
+# The default features only add a statement cache and WebAssembly support.
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
+uuid = { version = "1.29.3", features = ["v4"] }
 
 [lints]
 workspace = true

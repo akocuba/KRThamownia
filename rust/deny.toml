@@ -1,3 +1,7 @@
+[licenses]
+# Only licenses required by the current dependency tree. Review every addition.
+allow = ["MIT"]
+
 [licenses.private]
 # The unpublished workspace crates are internal to KRT.
 ignore = true

@@ -1,0 +1,482 @@
+//! Session files written, reopened and read from a temporary directory.
+#![cfg(test)]
+
+use hamownia_core::{
+    Command, DeviceCommand, DisconnectReason, Event, MeasurementStatus, Meters, Rejection, Session,
+};
+use hamownia_infrastructure::arduino_protocol::FrameDecoder;
+use hamownia_infrastructure::session_file::{
+    Entry, EntryProblem, Record, RecordedSession, Request, SessionFileError, SessionId,
+    SessionInfo, SessionWriter, StartSettings, read_session,
+};
+use rusqlite::Connection;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// A new directory removed at the end of the test.
+struct TestDirectory(PathBuf);
+
+impl TestDirectory {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!("hamownia-{}", SessionId::new_random()));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for TestDirectory {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn info() -> SessionInfo {
+    SessionInfo {
+        id: SessionId::new_random(),
+        application_version: "0.1.0".to_owned(),
+        application_commit: None,
+        algorithm_version: hamownia_core::ALGORITHM_VERSION,
+    }
+}
+
+fn entry(at_ms: u64, record: Record) -> Entry {
+    Entry {
+        at: Duration::from_millis(at_ms),
+        record,
+    }
+}
+
+fn bytes(at_ms: u64, bytes: &[u8]) -> Entry {
+    entry(at_ms, Record::BytesReceived(bytes.to_vec()))
+}
+
+fn requested(at_ms: u64, request: Request, rejection: Option<Rejection>) -> Entry {
+    entry(at_ms, Record::Requested { request, rejection })
+}
+
+fn arm(value: f64) -> Meters {
+    Meters::new(value).unwrap()
+}
+
+fn start(arm: Option<Meters>) -> Request {
+    Request::Start(StartSettings::current(arm).unwrap())
+}
+
+fn disconnected(at_ms: u64) -> Entry {
+    entry(at_ms, Record::Disconnected(DisconnectReason::Requested))
+}
+
+/// Writes the entries in one batch and closes the database connection.
+fn write(path: &Path, entries: &[Entry]) -> SessionInfo {
+    let info = info();
+    let mut writer = SessionWriter::create(path, &info).unwrap();
+    writer.append(entries).unwrap();
+    info
+}
+
+/// Applies recorded inputs and checks every recorded decision.
+fn replay(recorded: &RecordedSession) -> Session {
+    let mut session = Session::new();
+    let mut decoder = FrameDecoder::default();
+    for Entry { at, record } in &recorded.entries {
+        let event = match record {
+            Record::Connected => continue,
+            Record::BytesReceived(chunk) => {
+                for line in decoder.feed(chunk) {
+                    session.apply(*at, line.event());
+                }
+                continue;
+            }
+            Record::Requested { request, rejection } => {
+                let outcome = session.execute(*at, request.command());
+                assert_eq!(outcome.err(), *rejection, "{request:?} at {at:?}");
+                continue;
+            }
+            Record::CommandSent { command, succeeded } => Event::CommandSent {
+                command: *command,
+                succeeded: *succeeded,
+            },
+            Record::Disconnected(reason) => Event::Disconnected(*reason),
+        };
+        session.apply(*at, event);
+    }
+    session
+}
+
+#[test]
+fn closed_file_keeps_bytes_settings_and_results() {
+    const READY: &[u8] = b"RPM:0.0;G:0.0;MS:1000;SEQ:4;STATE:OK\r\n";
+    const FRAME: &[u8] = b"RPM:3000.0;G:-1000.0;MS:1200;SEQ:5;STATE:OK\r\n";
+    let entries = [
+        bytes(100, b"RPM:\xff\x00;G\r\n"),
+        requested(150, start(None), Some(Rejection::ArmNotSet)),
+        requested(200, Request::SetArm(arm(0.5)), None),
+        bytes(300, READY),
+        requested(400, start(Some(arm(0.5))), None),
+        requested(
+            450,
+            Request::SetArm(arm(0.6)),
+            Some(Rejection::MeasurementActive),
+        ),
+        bytes(500, &FRAME[..20]),
+        bytes(510, &FRAME[20..]),
+        requested(600, Request::Stop, None),
+        bytes(700, b"RPM:12"),
+        disconnected(800),
+    ];
+    let directory = TestDirectory::new();
+    let original = directory.file("session.krt");
+    let info = write(&original, &entries);
+
+    // A closed session is a single file that keeps its identity under any name.
+    assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 1);
+    let moved = directory.file("inna nazwa ąę %20#.krt");
+    fs::rename(&original, &moved).unwrap();
+    let before = fs::read(&moved).unwrap();
+
+    let recorded = read_session(&moved).unwrap();
+    assert_eq!(recorded.info, info);
+    assert_eq!(recorded.entries[0], entry(0, Record::Connected));
+    assert_eq!(recorded.entries[1..], entries);
+    assert!(recorded.is_closed());
+
+    let session = replay(&recorded);
+    let [measurement] = session.measurements() else {
+        panic!("the rejected Start must not create a measurement");
+    };
+    assert_eq!(measurement.status(), MeasurementStatus::Stopped);
+    assert_eq!(measurement.arm(), arm(0.5));
+    let [sample] = measurement.samples() else {
+        panic!("expected one sample");
+    };
+    assert_eq!(sample.elapsed, Duration::from_millis(110));
+    let torque = sample.reading.calculation.torque.newton_meters();
+    assert!((torque - 4.903325).abs() <= 1e-9);
+    assert_eq!(session.counts().invalid_lines, 1);
+
+    assert_eq!(read_session(&moved).unwrap(), recorded);
+    assert_eq!(fs::read(&moved).unwrap(), before);
+    assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 1);
+}
+
+#[test]
+fn every_kind_of_entry_survives_reopening() {
+    let mut entries = vec![
+        bytes(0, &(0..=255).collect::<Vec<u8>>()),
+        // A value without an exact decimal form and a time with single microseconds.
+        requested(1, Request::SetArm(arm(0.1 + 0.2)), None),
+        Entry {
+            at: Duration::from_micros(1_234_567),
+            record: Record::BytesReceived(b"\n".to_vec()),
+        },
+    ];
+    for rejection in [
+        None,
+        Some(Rejection::NotConnected),
+        Some(Rejection::MeasurementActive),
+        Some(Rejection::NoActiveMeasurement),
+        Some(Rejection::ArmNotSet),
+        Some(Rejection::AwaitingConfirmation),
+        Some(Rejection::NoFreshReading),
+        Some(Rejection::ReadingTooOld),
+    ] {
+        for request in [
+            start(None),
+            start(Some(arm(0.5))),
+            Request::Stop,
+            Request::Tare,
+            Request::ResetRpm,
+        ] {
+            entries.push(requested(2000, request, rejection));
+        }
+    }
+    for command in [DeviceCommand::Tare, DeviceCommand::ResetRpm] {
+        for succeeded in [true, false] {
+            entries.push(entry(3000, Record::CommandSent { command, succeeded }));
+        }
+    }
+    for reason in [
+        DisconnectReason::Requested,
+        DisconnectReason::ConnectionLost,
+    ] {
+        let directory = TestDirectory::new();
+        let path = directory.file("session.krt");
+        entries.push(entry(4000, Record::Disconnected(reason)));
+        write(&path, &entries);
+        assert_eq!(read_session(&path).unwrap().entries[1..], entries);
+        entries.pop();
+    }
+}
+
+#[test]
+fn file_without_disconnection_is_readable_but_not_closed() {
+    let directory = TestDirectory::new();
+    let path = directory.file("session.krt");
+    let entries = [requested(10, Request::SetArm(arm(0.5)), None)];
+    write(&path, &entries);
+    let before = fs::read(&path).unwrap();
+    let recorded = read_session(&path).unwrap();
+    assert!(!recorded.is_closed());
+    assert_eq!(recorded.entries[1..], entries);
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn commit_in_the_metadata_is_optional_and_preserved() {
+    let directory = TestDirectory::new();
+    let path = directory.file("session.krt");
+    let info = SessionInfo {
+        application_commit: Some("740a12b".to_owned()),
+        ..info()
+    };
+    SessionWriter::create(&path, &info).unwrap();
+    assert_eq!(read_session(&path).unwrap().info, info);
+}
+
+#[test]
+fn interrupted_transaction_needs_recovery_and_nothing_changes() {
+    let directory = TestDirectory::new();
+    let source = directory.file("source.krt");
+    let chunk = bytes(1, &[b'x'; 4000]);
+    write(&source, &vec![chunk; 50]);
+
+    // A small cache forces uncommitted pages into the file, as in a crash.
+    let connection = Connection::open(&source).unwrap();
+    connection
+        .execute_batch("PRAGMA cache_size = 2; BEGIN; UPDATE events SET at_us = 7;")
+        .unwrap();
+    let copy = directory.file("copy.krt");
+    let copy_journal = directory.file("copy.krt-journal");
+    fs::copy(&source, &copy).unwrap();
+    fs::copy(directory.file("source.krt-journal"), &copy_journal).unwrap();
+    let before = (fs::read(&copy).unwrap(), fs::read(&copy_journal).unwrap());
+
+    let result = read_session(&copy);
+    assert!(
+        matches!(result, Err(SessionFileError::NeedsRecovery)),
+        "{result:?}"
+    );
+    let after = (fs::read(&copy).unwrap(), fs::read(&copy_journal).unwrap());
+    assert!(before == after, "reading modified the file or its journal");
+}
+
+#[test]
+fn unreadable_files_are_told_apart() {
+    let directory = TestDirectory::new();
+    let missing = directory.file("missing.krt");
+    assert!(
+        matches!(read_session(&missing), Err(SessionFileError::File(error))
+            if error.kind() == std::io::ErrorKind::NotFound)
+    );
+    assert!(!missing.exists());
+
+    for (name, content) in [("empty.krt", &b""[..]), ("text.krt", &[b'x'; 200])] {
+        let path = directory.file(name);
+        fs::write(&path, content).unwrap();
+        let result = read_session(&path);
+        assert!(
+            matches!(result, Err(SessionFileError::NotASession)),
+            "{name}: {result:?}"
+        );
+    }
+
+    let newer = directory.file("newer.krt");
+    write(&newer, &[]);
+    change(&newer, "PRAGMA user_version = 2");
+    let before = fs::read(&newer).unwrap();
+    assert!(matches!(
+        read_session(&newer),
+        Err(SessionFileError::UnsupportedSchema { found: 2 })
+    ));
+    assert_eq!(fs::read(&newer).unwrap(), before);
+}
+
+#[test]
+fn existing_file_is_never_replaced() {
+    let directory = TestDirectory::new();
+    let path = directory.file("session.krt");
+    fs::write(&path, b"precious").unwrap();
+    assert!(matches!(
+        SessionWriter::create(&path, &info()),
+        Err(SessionFileError::File(_))
+    ));
+    assert_eq!(fs::read(&path).unwrap(), b"precious");
+}
+
+#[test]
+fn rejected_batch_leaves_no_trace_and_writing_continues() {
+    let directory = TestDirectory::new();
+    let path = directory.file("session.krt");
+    let mut writer = SessionWriter::create(&path, &info()).unwrap();
+    let result = writer.append(&[bytes(20, b"abc"), bytes(10, b"earlier")]);
+    assert!(matches!(
+        result,
+        Err(SessionFileError::InvalidEntry {
+            number: 3,
+            problem: EntryProblem::TimeDecreased
+        })
+    ));
+    let valid = [bytes(5, b"de"), bytes(5, b"f"), disconnected(5)];
+    writer.append(&valid).unwrap();
+    drop(writer);
+    assert_eq!(read_session(&path).unwrap().entries[1..], valid);
+}
+
+#[test]
+fn writer_rejects_entries_that_break_the_session_order() {
+    let directory = TestDirectory::new();
+    let nanosecond = Entry {
+        at: Duration::from_nanos(1),
+        record: Record::BytesReceived(Vec::new()),
+    };
+    for (index, (entries, problem)) in [
+        (
+            vec![entry(1, Record::Connected)],
+            EntryProblem::RepeatedConnection,
+        ),
+        (
+            vec![disconnected(1), bytes(2, b"x")],
+            EntryProblem::AfterDisconnection,
+        ),
+        (vec![nanosecond], EntryProblem::UnsupportedTime),
+        (
+            vec![Entry {
+                at: Duration::MAX - Duration::from_nanos(999_999_999),
+                record: Record::BytesReceived(Vec::new()),
+            }],
+            EntryProblem::UnsupportedTime,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = directory.file(&format!("{index}.krt"));
+        let mut writer = SessionWriter::create(&path, &info()).unwrap();
+        let result = writer.append(&entries);
+        assert!(
+            matches!(result, Err(SessionFileError::InvalidEntry { problem: found, .. })
+                if found == problem),
+            "expected {problem:?}, got {result:?}"
+        );
+    }
+}
+
+#[test]
+fn damaged_entries_are_reported_with_their_number() {
+    use EntryProblem::{
+        InvalidValues, MissingConnection, NumberGap, TimeDecreased, UnsupportedTime,
+    };
+    let directory = TestDirectory::new();
+    // Entry 1 is the connection added by the writer.
+    let entries = [
+        requested(1, Request::SetArm(arm(0.5)), None),
+        bytes(2, b"abc"),
+        bytes(3, b"def"),
+        disconnected(4),
+    ];
+    for (index, (sql, number, problem)) in [
+        ("DELETE FROM events WHERE number = 3", 3, NumberGap),
+        ("DELETE FROM events", 1, MissingConnection),
+        (
+            "UPDATE events SET kind = 'stop' WHERE number = 1",
+            1,
+            MissingConnection,
+        ),
+        (
+            "UPDATE events SET at_us = 0 WHERE number = 4",
+            4,
+            TimeDecreased,
+        ),
+        (
+            "UPDATE events SET at_us = -1 WHERE number = 2",
+            2,
+            UnsupportedTime,
+        ),
+        (
+            "UPDATE events SET arm_m = 0 WHERE number = 2",
+            2,
+            InvalidValues,
+        ),
+        (
+            "UPDATE events SET arm_m = NULL WHERE number = 2",
+            2,
+            InvalidValues,
+        ),
+        (
+            "UPDATE events SET rejection = 'x' WHERE number = 2",
+            2,
+            InvalidValues,
+        ),
+        (
+            "UPDATE events SET bytes = x'61' WHERE number = 3",
+            4,
+            InvalidValues,
+        ),
+        (
+            "UPDATE events SET rejection = 'arm_not_set' WHERE number = 3",
+            3,
+            InvalidValues,
+        ),
+        (
+            "UPDATE events SET kind = 'x' WHERE number = 4",
+            4,
+            InvalidValues,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = directory.file(&format!("{index}.krt"));
+        write(&path, &entries);
+        change(&path, sql);
+        let result = read_session(&path);
+        assert!(
+            matches!(result, Err(SessionFileError::InvalidEntry { number: n, problem: p })
+                if (n, p) == (number, problem)),
+            "{sql}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn damaged_metadata_is_reported() {
+    let directory = TestDirectory::new();
+    for (index, sql) in [
+        "DELETE FROM session",
+        "UPDATE session SET session_id = 'x'",
+        "UPDATE session SET algorithm_version = -1",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = directory.file(&format!("{index}.krt"));
+        write(&path, &[]);
+        change(&path, sql);
+        let result = read_session(&path);
+        assert!(
+            matches!(result, Err(SessionFileError::InvalidMetadata)),
+            "{sql}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn replayed_command_matches_the_recorded_request() {
+    assert_eq!(start(None).command(), Command::Start);
+    assert_eq!(
+        Request::SetArm(arm(0.5)).command(),
+        Command::SetArm(arm(0.5))
+    );
+    assert_eq!(Request::Stop.command(), Command::Stop);
+    assert_eq!(Request::Tare.command(), Command::Tare);
+    assert_eq!(Request::ResetRpm.command(), Command::ResetRpm);
+}
+
+fn change(path: &Path, sql: &str) {
+    Connection::open(path).unwrap().execute_batch(sql).unwrap();
+}

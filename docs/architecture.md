@@ -299,6 +299,29 @@ W pilocie używamy `PRAGMA journal_mode = DELETE`. Podczas zapisu SQLite może u
 
 Pole `PRAGMA user_version` zawiera rosnący numer całkowity wersji schematu pliku sesji. Obsługiwaną starszą wersję czytamy bez zmiany zawartości. Jeśli potrzeba migracji, wykonujemy ją na kopii. Dla nieobsługiwanej wersji zgłaszamy jej numer i kończymy odczyt bez zgadywania struktury. Testy obejmują zachowanie oryginału po odczycie, udanej i nieudanej migracji oraz odmowie otwarcia nowszego schematu.
 
+#### Schemat v1
+
+Do pierwszego prawdziwego zapisu ze stanowiska schemat może się zmieniać bez migracji plików testowych.
+
+| Tabela | Zawartość |
+|---|---|
+| `session` | Jeden wiersz: `session_id` (UUID jako tekst), `application_version`, `application_commit` (NULL, gdy nieznany), `algorithm_version` |
+| `events` | Wejścia sesji w kolejności `number` od 1 bez luk, z czasem `at_us` w mikrosekundach od początku sesji i rodzajem `kind` |
+
+| `kind` | Dodatkowe kolumny |
+|---|---|
+| `connected` | Brak. Zawsze pierwsze zdarzenie, w czasie 0 |
+| `bytes_received` | `stream_position`, `bytes` |
+| `set_arm` | `arm_m`, `rejection` |
+| `start` | `arm_m` (NULL, gdy ramienia nie ustawiono), `min_sample_rpm`, `rejection` |
+| `stop`, `tare`, `reset_rpm` | `rejection` |
+| `command_sent` | `device_command`, `succeeded` |
+| `disconnected` | `disconnect_reason`. Zawsze ostatnie zdarzenie i znacznik zamknięcia sesji |
+
+`rejection` zawiera powód odmowy, a NULL oznacza przyjęcie. Kolumny nieużywane przez dany rodzaj mają NULL. Czytnik odrzuca plik z luką w numerach, malejącym czasem, nieciągłą pozycją bajtów albo wartością w niewłaściwej kolumnie i podaje numer zdarzenia. Plik nie ma sum kontrolnych, więc zmiana dowolnego pola na inną poprawną wartość może pozostać niewykryta. Schemat v1 zawiera same wejścia. [Wynik pierwotny](adr/0005-wynik-pierwotny.md) dodamy przed rejestracją na żywo.
+
+Plik otwieramy tylko do odczytu, bez trybu `immutable`, który pomija dziennik i może pokazać niezatwierdzone zmiany. Jeśli dziennik wymaga wycofania transakcji, zgłaszamy potrzebę odzyskania i nie zmieniamy żadnego z obu plików.
+
 ### Dziennik i pochodzenie danych
 
 Jeden dziennik `events` porządkuje porcje bajtów, działania operatora i pozostałe zdarzenia według numeru w sesji. Przy odtwarzaniu rozróżniamy wejścia sterujące przebiegiem i zapisane rezultaty służące do porównania. Na przykład zapis próby wysłania komendy nie inicjuje ponownej wysyłki.
@@ -510,7 +533,7 @@ Maksima momentu i mocy wyznaczamy niezależnie. Przy dokładnym remisie zachowuj
 
 Programista, agent i CI uruchamiają `python tools/check.py` z katalogu głównego repozytorium. Skrypt wywołuje istniejące narzędzia bez automatycznych poprawek. Kolejne kontrole dodajemy wraz z funkcjami, których dotyczą. Python jest potrzebny do tej procedury deweloperskiej. Operator korzystający z wydania aplikacji w Ruście nie musi go instalować.
 
-Skrypt uruchamia rustfmt, Clippy, kontrolę granic pakietów, samodzielne testy rdzenia, testy workspace z doctestami, regresję Pythona i symulację firmware. Przy dodaniu zależności sprawdzamy reguły w `tools/check.py` dla danego pakietu i rodzaju zależności. Po zmianie zależności lokalnie uruchamiamy `python tools/check.py --deny`. W CI osobne zadanie wykonuje tę samą kontrolę zależności przez `cargo deny --locked check` z katalogu `rust/`. W `rust/deny.toml` pomijamy przy kontroli licencji prywatne pakiety workspace z `publish = false`. Zależności zewnętrzne nadal podlegają kontroli.
+Skrypt uruchamia rustfmt, Clippy, kontrolę granic pakietów, samodzielne testy rdzenia, testy workspace z doctestami, regresję Pythona i symulację firmware. Przy dodaniu zależności sprawdzamy reguły w `tools/check.py` dla danego pakietu i rodzaju zależności. Po zmianie zależności lokalnie uruchamiamy `python tools/check.py --deny`. W CI osobne zadanie wykonuje tę samą kontrolę zależności przez `cargo deny --locked check` z katalogu `rust/`. W `rust/deny.toml` pomijamy przy kontroli licencji prywatne pakiety workspace z `publish = false`. Zależności zewnętrzne nadal podlegają kontroli. Lista `allow` zawiera tylko licencje potrzebne obecnym bibliotekom. Nowa licencja zatrzymuje kontrolę do czasu przeglądu.
 
 Każda wymagana kontrola ma wynik `OK` (przeszła), `FAIL` (wykryła problem) lub `BLOCKED` (nie udało się jej wykonać) z przyczyną problemu. Kod zakończenia skryptu wynosi zero wyłącznie po przejściu wszystkich wymaganych kontroli. Przykładowo przed testami firmware sprawdzamy dostępność `g++`, bo przy jego braku `unittest` pomija te testy i zwraca sukces. Próby wymagające fizycznego stanowiska uruchamiamy osobno.
 

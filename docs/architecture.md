@@ -645,6 +645,8 @@ Maksima momentu i mocy wyznaczamy niezależnie. Przy dokładnym remisie zachowuj
 
 `zapis-awaryjny` zapisuje bajty portu bez interpretacji i niezależnie od kodu w Ruście. Służy jako wzorzec dla `record` i narzędzie zapasowe. `podglad-portu` pokazuje linie i wysyła `t` lub `r`.
 
+`przygotuj-przywracanie` wycina z pełnego odczytu pamięci płytki sam program. Pełnego odczytu nie zapisujemy z powrotem, bo zawiera bootloader, a Optiboot z pakietu Arduino kasuje każdą stronę, której adres dostanie, także własną. Skrypt bierze tylko dane poniżej 0x7000, gdzie zaczyna się największa możliwa sekcja startowa ATmega328P. Odmawia, gdy przed tą granicą nie ma pustej strony, bootloader nie zaczyna się pod jednym z adresów ustawianych bitami BOOTSZ albo wektor startu nie prowadzi do programu. Zasady sprawdza `tests/test_visit_scripts.py`, na Windows także w CI.
+
 ### Wspólna kontrola jakości
 
 Programista, agent i CI uruchamiają `python tools/check.py` z katalogu głównego repozytorium. Skrypt wywołuje istniejące narzędzia bez automatycznych poprawek. Kolejne kontrole dodajemy wraz z funkcjami, których dotyczą. Python jest potrzebny do tej procedury deweloperskiej. Operator korzystający z wydania aplikacji w Ruście nie musi go instalować.

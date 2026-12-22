@@ -42,6 +42,7 @@ Test-Item 'lista portów' { Get-RunProblem 'hamownia-cli.exe' @('devices') }
 Test-Item 'odtworzenie nagrania wzorcowego' { Get-RunProblem 'hamownia-cli.exe' @('replay', (Join-Path $here 'wzorzec.krt')) }
 Test-Item 'zapis awaryjny' { Get-RunProblem 'zapis-awaryjny.cmd' @('-Sprawdz') }
 Test-Item 'podgląd portu' { Get-RunProblem 'podglad-portu.cmd' @('-Sprawdz') }
+Test-Item 'przygotowanie przywracania' { Get-RunProblem 'przygotuj-przywracanie.cmd' @('-Sprawdz') }
 Test-Item 'avrdude' { Get-RunProblem 'avrdude.exe' @('-C', (Join-Path $here 'avrdude.conf'), '-p', 'm328p/s') }
 if (-not $BezOkna) {
     Test-Item 'hamownia.exe (okno zamknie się samo)' {

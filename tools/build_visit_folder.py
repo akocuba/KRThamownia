@@ -29,6 +29,8 @@ AVR_VERSION = "1.8.8"
 AVRDUDE_VERSION = "8.0.0-arduino1"
 HX711_VERSION = "0.7.5"
 LGPL = Path(r"C:\Program Files\Git\usr\share\licenses\gcc-libs\COPYING.LIB")
+# The largest boot section of ATmega328P begins here.
+BOOT_SECTION = 0x7000
 # Libraries of the compiler, absent from a clean Windows.
 MISSING_ON_WINDOWS = re.compile(r"(vcruntime|msvcp|msvcr\d|concrt|libgcc|libstdc|libwinpthread)", re.I)
 
@@ -179,7 +181,9 @@ def add_firmware(folder, licenses, work, old_sketch):
         report = run(str(ARDUINO_CLI), "compile", "--fqbn", "arduino:avr:uno", "--json",
                      "--output-dir", str(built), str(sketch.parent))
         check_firmware_versions(json.loads(report))
-        shutil.copy2(built / f"{name}.ino.hex", folder / f"{name}.hex")
+        firmware = built / f"{name}.ino.hex"
+        check_boot_section(firmware)
+        shutil.copy2(firmware, folder / f"{name}.hex")
         shutil.copy2(sketch, target)
     core = arduino_packages() / "hardware" / "avr" / AVR_VERSION
     shutil.copy2(LGPL, target / "Arduino-LGPL-2.1.txt")
@@ -201,6 +205,15 @@ def check_firmware_versions(report):
     libraries = {library["name"]: library["version"] for library in result["used_libraries"]}
     if platform != AVR_VERSION or libraries != {"HX711 Arduino Library": HX711_VERSION}:
         raise Refused(f"nieoczekiwane wersje: arduino:avr {platform}, biblioteki {libraries}")
+
+
+def check_boot_section(firmware):
+    """Refuse a file that could overwrite the bootloader of the board."""
+    for line in firmware.read_text(encoding="ascii").split():
+        record = bytes.fromhex(line[1:])
+        end = int.from_bytes(record[1:3]) + record[0]
+        if record[3] not in (0, 1) or (record[3] == 0 and end > BOOT_SECTION):
+            raise Refused(f"{firmware.name} wykracza poza obszar programu")
 
 
 def check_libraries(program):

@@ -97,23 +97,37 @@ Przykłady używają portu COM3. Wpisz numer, który pokaże devices.
      .\avrdude -C avrdude.conf -p atmega328p -c arduino -P COM3 -b 115200 -U flash:v:stary-szkic.hex:i
    Brak błędu to potwierdzenie. Różnica go nie wyklucza, bo inna wersja
    kompilatora daje inne bajty. Zachowaj oba odczyty.
+   Przygotuj plik do przywracania, czyli sam program bez bootloadera:
+     .\przygotuj-przywracanie.cmd -Odczyt nagrania\stary-1.hex -Wynik nagrania\stary-program.hex
+   Bootloader to mały program, dzięki któremu płytkę da się wgrać przez USB.
+   Pliki stary-1.hex i stary-2.hex zawierają go i są tylko archiwum.
+   "Odmowa" oznacza, że granicy programu nie da się ustalić. Wtedy zachowaj
+   odczyty i zakończ na tym kroku.
    Inna sygnatura procesora niż ATmega328P: zapisz ją i zakończ na krokach 1-4.
    Skopiuj odczyty na drugi nośnik.
 
 6. WARUNKI ZMIANY PROGRAMU
    [ ] komplet nagrań z kroku 4 w dwóch miejscach, replay bez błędów
    [ ] dwa identyczne odczyty programu w dwóch miejscach, weryfikacja bez błędu
+   [ ] plik stary-program.hex powstał bez odmowy, też w dwóch miejscach
    [ ] znany wynik porównania ze stary-szkic.hex. Przy różnicy stary program
        zostaje, chyba że właściciel zdecyduje inaczej
    [ ] OSOBNA DECYZJA WŁAŚCICIELA o nadpisaniu jedynej płytki
    Gdy brakuje choć jednego punktu, wizyta kończy się tutaj.
 
 7. NOWY PROGRAM
-   Najpierw próba przywracania, czyli zapis tej samej kopii. To już jest
-   pierwsze nadpisanie:
-     .\avrdude -C avrdude.conf -p atmega328p -c arduino -P COM3 -b 115200 -D -U flash:w:nagrania\stary-1.hex:i
+   NIGDY NIE ZAPISUJ NA PŁYTKĘ stary-1.hex ANI stary-2.hex. Zapis mógłby
+   skasować bootloader. Płytki nie dałoby się wtedy wgrać przez USB,
+   a naprawa wymaga programatora. Zapisywać wolno tylko stary-program.hex
+   i nowy-szkic.hex. Podczas zapisu nie odłączaj kabla. Przerwany zapis
+   powtórz tym samym poleceniem.
+
+   Najpierw próba przywracania, czyli zapis tego samego programu. To już
+   jest pierwsze nadpisanie:
+     .\avrdude -C avrdude.conf -p atmega328p -c arduino -P COM3 -b 115200 -D -U flash:w:nagrania\stary-program.hex:i
      .\hamownia-cli probe COM3
-   Ma pokazać format RPM/G. Potem przy odciążonym tensometrze:
+   Ma pokazać format RPM/G. Inaczej nie wgrywaj nowego programu.
+   Potem przy odciążonym tensometrze:
      .\avrdude -C avrdude.conf -p atmega328p -c arduino -P COM3 -b 115200 -D -U flash:w:nowy-szkic.hex:i
      .\hamownia-cli probe COM3
    Ma pokazać format rozszerzony.
@@ -127,7 +141,8 @@ Przykłady używają portu COM3. Wpisz numer, który pokaże devices.
    Propozycja, do decyzji właściciela przed wizytą: nowy program zostaje, gdy
    oba ciężary różnią się od masy najwyżej o 2%, RPM reaguje na obrót
    i hamownia.exe odbiera dane. Przykład: przy 750 g dozwolone 735-765 g.
-   Inaczej przywróć stary program pierwszym poleceniem z kroku 7.
+   Inaczej przywróć stary program pierwszym poleceniem z kroku 7, czyli
+   z pliku stary-program.hex. probe ma potem pokazać format RPM/G.
 
 NA KONIEC
    Skopiuj katalog nagrania i zdjęcie kartki na drugi nośnik.

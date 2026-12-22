@@ -162,8 +162,9 @@ fn recording_with_a_closed_input_lasts_the_whole_time() {
 #[test]
 fn line_on_the_input_ends_the_recording_early() {
     let bench = Bench::new(&lines(0, 20_000, RPM_G));
-    let started = Instant::now();
     let mut child = start(&["record", &bench.port, &bench.file, "--duration", "15"]);
+    // After the start, which may first build the program.
+    let started = Instant::now();
     thread::sleep(Duration::from_millis(700));
     child.stdin.as_mut().unwrap().write_all(b"\n").unwrap();
     let output = child.wait_with_output().unwrap();

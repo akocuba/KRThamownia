@@ -170,33 +170,41 @@ def add_avrdude(folder, licenses):
 
 
 def add_firmware(folder, licenses, work, old_sketch):
-    target = licenses / "firmware"
-    target.mkdir()
+    library = Path.home() / "Documents" / "Arduino" / "libraries" / "HX711_Arduino_Library"
+    if f"version={HX711_VERSION}" not in (library / "library.properties").read_text(encoding="utf-8").split():
+        raise Refused(f"biblioteka HX711 ma inną wersję niż {HX711_VERSION}")
+    # No installed library, exactly like on a laptop with a new Arduino IDE.
+    no_libraries = work / "arduino"
+    no_libraries.mkdir()
     for name, source in [
         ("nowy-szkic", ROOT / "hamownia_arduino_gotowy" / "hamownia_arduino_gotowy.ino"),
         ("stary-szkic", old_sketch),
     ]:
-        # arduino-cli requires a directory named like the sketch.
-        sketch = work / name / f"{name}.ino"
-        sketch.parent.mkdir()
-        shutil.copy2(source, sketch)
+        # Arduino requires a directory named like the sketch. With the library
+        # inside, the IDE needs nothing else than the support for the board.
+        sketch = folder / "szkice-arduino" / name
+        sketch.mkdir(parents=True)
+        shutil.copy2(source, sketch / f"{name}.ino")
+        for file in ("HX711.cpp", "HX711.h"):
+            shutil.copy2(library / "src" / file, sketch)
+        shutil.copy2(library / "LICENSE", sketch / "HX711-LICENSE.txt")
         built = work / f"{name}-build"
         # Exact versions, so that the memory of the board can be compared later.
         report = run(str(ARDUINO_CLI), "compile", "--fqbn", "arduino:avr:uno", "--json",
-                     "--output-dir", str(built), str(sketch.parent))
+                     "--output-dir", str(built), str(sketch),
+                     env=os.environ | {"ARDUINO_DIRECTORIES_USER": str(no_libraries)})
         check_firmware_versions(json.loads(report))
         firmware = built / f"{name}.ino.hex"
         check_boot_section(firmware)
         shutil.copy2(firmware, folder / f"{name}.hex")
-        shutil.copy2(sketch, target)
     core = arduino_packages() / "hardware" / "avr" / AVR_VERSION
+    target = licenses / "firmware"
+    target.mkdir()
     shutil.copy2(LGPL, target / "Arduino-LGPL-2.1.txt")
-    library = Path.home() / "Documents" / "Arduino" / "libraries" / "HX711_Arduino_Library"
-    shutil.copy2(library / "LICENSE", target / "HX711-LICENSE.txt")
     # LGPL: whoever gets the program can rebuild it with a changed core.
     shutil.copytree(core / "cores" / "arduino", target / "rdzen-arduino")
     write_text(target / "ZRODLA.txt", [
-        "Źródła obu szkiców leżą obok. Kompilacja: arduino-cli compile --fqbn arduino:avr:uno.",
+        "Źródła obu szkiców i HX711 leżą w szkice-arduino. Kompilacja: arduino-cli compile --fqbn arduino:avr:uno.",
         f"Rdzeń Arduino AVR {AVR_VERSION}, LGPL-2.1: https://github.com/arduino/ArduinoCore-avr/tree/{AVR_VERSION}",
         f"HX711 Arduino Library {HX711_VERSION}, MIT: https://github.com/bogde/HX711/tree/{HX711_VERSION}",
     ])
@@ -206,8 +214,8 @@ def add_firmware(folder, licenses, work, old_sketch):
 def check_firmware_versions(report):
     result = report["builder_result"]
     platform = result["build_platform"]["version"]
-    libraries = {library["name"]: library["version"] for library in result["used_libraries"]}
-    if platform != AVR_VERSION or libraries != {"HX711 Arduino Library": HX711_VERSION}:
+    libraries = result.get("used_libraries")
+    if platform != AVR_VERSION or libraries:
         raise Refused(f"nieoczekiwane wersje: arduino:avr {platform}, biblioteki {libraries}")
 
 
@@ -263,8 +271,8 @@ def arduino_packages():
     return Path(os.environ["LOCALAPPDATA"]) / "Arduino15" / "packages" / "arduino"
 
 
-def run(*command, cwd=None):
-    return subprocess.run(command, cwd=cwd, check=True, stdout=subprocess.PIPE, encoding="utf-8").stdout.strip()
+def run(*command, cwd=None, env=None):
+    return subprocess.run(command, cwd=cwd, env=env, check=True, stdout=subprocess.PIPE, encoding="utf-8").stdout.strip()
 
 
 if __name__ == "__main__":

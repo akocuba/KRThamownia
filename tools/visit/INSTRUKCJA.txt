@@ -18,9 +18,11 @@ ZASADY
   * Ciężar połóż lub silnik włącz dopiero po komunikacie "Można obciążyć",
     gdy podane G jest bliskie 0. Inaczej postąp według "GDY TARA SIĘ NIE UDA".
   * Nie klikaj w oknie poleceń, gdy coś w nim działa. Zaznaczenie tekstu
-    wstrzymuje program, także zapis na płytkę. Gdy tytuł okna zaczyna się od
-    "Zaznacz", naciśnij Esc.
-  * Port obsługuje jeden program naraz.
+    wstrzymuje program, także zapis na płytkę. Gdy program stoi albo na
+    początku tytułu okna pojawi się dodatkowe słowo, np. "Wybierz", naciśnij Esc.
+  * Port obsługuje jeden program naraz. Arduino IDE też go zajmuje, gdy ma
+    otwarty Serial Monitor lub Serial Plotter. Zamknij je przed użyciem
+    naszych programów.
   * Pliku .krt nie otwieraj w podglądzie bazy podczas nagrywania, bo może
     zablokować zapis. Nie uruchamiaj wtedy na nim także recover. Później
     oglądaj kopię, nie oryginał.
@@ -28,6 +30,7 @@ ZASADY
   * Każde nagranie dostaje nową nazwę. Nazwę, ciężar i kolejność zapisz
     na kartce.
   * Na miejscu niczego nie instalujemy, nie kompilujemy i nie poprawiamy.
+    Jedyny wyjątek to Arduino IDE z "DROGI ZAPASOWEJ".
   * Wynik, którego tu nie ma: zapisz komunikat na kartce, niczego nie
     wgrywaj na płytkę i zapytaj właściciela.
 
@@ -121,7 +124,8 @@ GDY TARA SIĘ NIE UDA
      * błędne linie są tylko na początku i końcu nagrania. Ich czasy pokaże:
          .\hamownia-cli replay nagrania\proba.krt --details | %SystemRoot%\System32\find "dna linia"
        Brak wyniku oznacza brak błędnych linii. Gdy są w środku, otwórz
-       wzorzec.txt w Notatniku. Podobnie uszkodzone linie także tam oznaczają zakłócenia, a nie błąd nagrywarki,
+       wzorzec.txt w Notatniku. Podobnie uszkodzone linie także tam oznaczają
+       zakłócenia, a nie błąd nagrywarki,
      * nie ma ostrzeżeń o ciszy, których nie tłumaczy wzorzec,
      * punkty a-e dały opisany wynik.
    Inaczej wszystkie nagrania z kroku 4 zrób przez zapis-awaryjny.
@@ -148,8 +152,10 @@ GDY TARA SIĘ NIE UDA
    pod nową nazwą:
      * .krt: replay bez błędu, "zamknięty", odczyty większe od 0,
          .\hamownia-cli replay nagrania\stary-750g.krt
-     * .txt: "Zapisano N bajtów", N większe od 0, "koniec: czas". Tego pliku
-       replay nie otwiera i to nie jest błąd.
+     * .txt: "Zapisano N bajtów", N większe od 0, "koniec: czas", a liczba
+       linii najwyżej o 10% inna niż we wzorcu z tego samego czasu:
+         %SystemRoot%\System32\find /c "RPM" nagrania\stary-silnik.txt
+       Tego pliku replay nie otwiera i to nie jest błąd.
    Potem skopiuj katalog nagrania na drugi nośnik i porównaj, np. z dyskiem E:
      fc /b nagrania\*.krt E:\nagrania\*.krt
      fc /b nagrania\*.txt E:\nagrania\*.txt
@@ -168,34 +174,43 @@ GDY TARA SIĘ NIE UDA
      fc nagrania\stary-1.hex nagrania\stary-2.hex
      .\avrdude -C avrdude.conf -p atmega328p -c arduino -P COM3 -b 115200 -U flash:v:nagrania\stary-1.hex:i
    Oba odczyty mają być identyczne, a weryfikacja bez "Error".
-   Gdy avrdude pokazuje "Error" lub odczyty się różnią: zamknij programy
-   używające portu, przełóż kabel i zacznij krok 5 od nowa z nowymi nazwami,
-   najwyżej 3 razy. Bez poprawy kończymy na nagraniach z kroku 4.
+   Inaczej zamknij programy używające portu, przełóż kabel, odłóż złe odczyty
+   i wykonaj te same polecenia od nowa, najwyżej 3 razy:
+     mkdir nagrania\zly-odczyt-1
+     move nagrania\stary-*.hex nagrania\zly-odczyt-1
+   Następnym razem użyj katalogu zly-odczyt-2.
+   Bez poprawy kończymy na nagraniach z kroku 4.
    Inna sygnatura procesora niż ATmega328P: zapisz ją i zakończ na krokach 1-4.
 
-   Czy na płytce jest znany nam stary szkic:
+   stary-1.hex i stary-2.hex to tylko archiwum. Zawierają też bootloader,
+   czyli mały program, dzięki któremu płytkę da się wgrać przez USB. Do
+   przywracania służy osobny plik stary-program.hex. Sprawdź, czy na płytce
+   jest znany nam stary szkic:
      .\avrdude -C avrdude.conf -p atmega328p -c arduino -P COM3 -b 115200 -U flash:v:stary-szkic.hex:i
-   Brak błędu to potwierdzenie. "mismatch" go nie wyklucza, bo inna wersja
-   kompilatora daje inne bajty. Zachowaj oba odczyty.
 
-   Przygotuj plik do przywracania, czyli sam program bez bootloadera:
+   Bez "Error": to ten szkic i mamy jego źródło. Wystarczy go skopiować:
+     copy stary-szkic.hex nagrania\stary-program.hex
+
+   "mismatch": na płytce jest coś innego albo ten sam szkic z innej wersji
+   kompilatora. Wytnij program z odczytu i porównaj wynik z płytką:
      .\przygotuj-przywracanie.cmd -Odczyt nagrania\stary-1.hex -Wynik nagrania\stary-program.hex
-   Bootloader to mały program, dzięki któremu płytkę da się wgrać przez USB.
-   Pliki stary-1.hex i stary-2.hex zawierają go i są tylko archiwum.
-     * "Gotowy plik": dobrze.
-     * "Odmowa": granicy programu nie da się ustalić. Zachowaj odczyty
+     .\avrdude -C avrdude.conf -p atmega328p -c arduino -P COM3 -b 115200 -U flash:v:nagrania\stary-program.hex:i
+     * "Gotowy plik" i weryfikacja bez "Error": dobrze.
+     * "Odmowa" albo "Error": pliku do przywracania nie ma. Zachowaj odczyty
        i zakończ na tym kroku.
      * "Błąd pliku": zła nazwa, istniejący plik albo kłopot z dyskiem. Popraw
-       polecenie lub podaj nową nazwę i używaj jej także w kroku 7.
+       polecenie, a istniejący plik najpierw przenieś do nagrania\zly-odczyt-1.
+
+   Inny "Error" niż "mismatch": problem z połączeniem, a nie z programem.
+   Przełóż kabel i powtórz polecenie.
    Skopiuj katalog nagrania na drugi nośnik i porównaj pliki .hex przez fc.
 
 6. WARUNKI ZMIANY PROGRAMU
    [ ] komplet nagrań z kroku 4 w dwóch miejscach, każde sprawdzone tak,
        jak opisuje krok 4 dla .krt lub .txt
-   [ ] dwa identyczne odczyty programu w dwóch miejscach, weryfikacja bez błędu
-   [ ] plik stary-program.hex powstał bez odmowy, też w dwóch miejscach
-   [ ] znany wynik porównania ze stary-szkic.hex. Przy różnicy stary program
-       zostaje, chyba że właściciel zdecyduje inaczej
+   [ ] dwa identyczne odczyty i stary-program.hex w dwóch miejscach
+   [ ] wynik porównania ze stary-szkic.hex zapisany. Przy "mismatch" stary
+       program zostaje, chyba że właściciel zdecyduje inaczej
    [ ] OSOBNA DECYZJA WŁAŚCICIELA o nadpisaniu jedynej płytki
    Gdy brakuje choć jednego punktu, wizyta kończy się tutaj.
 
@@ -205,14 +220,14 @@ GDY TARA SIĘ NIE UDA
    a naprawa wymaga programatora. Zapisywać wolno tylko stary-program.hex
    i nowy-szkic.hex. Podczas zapisu nie odłączaj kabla i nie klikaj w oknie.
 
-   Najpierw próba przywracania, czyli zapis tego samego programu. To już
-   jest pierwsze nadpisanie:
+   Tylko gdy w kroku 5 był "mismatch", zacznij od próby przywracania, czyli
+   zapisu tego samego programu. To już jest pierwsze nadpisanie:
      .\avrdude -C avrdude.conf -p atmega328p -c arduino -P COM3 -b 115200 -D -U flash:w:nagrania\stary-program.hex:i
      .\hamownia-cli probe COM3
    Ma być zapis bez "Error" i format RPM/G. Inaczej postąp według
    "GDY ZAPIS SIĘ NIE UDA" i nie wgrywaj nowego programu.
 
-   Potem przy odciążonym tensometrze:
+   Nowy program, przy odciążonym tensometrze:
      .\avrdude -C avrdude.conf -p atmega328p -c arduino -P COM3 -b 115200 -D -U flash:w:nowy-szkic.hex:i
      .\hamownia-cli probe COM3
    Ma być zapis bez "Error" i format rozszerzony. Inaczej powtórz raz oba
@@ -223,7 +238,7 @@ GDY TARA SIĘ NIE UDA
      .\hamownia-cli record COM3 nagrania\nowy-dlugie.krt --duration 600
      .\hamownia-cli replay nagrania\nowy-dlugie.krt
    Brakujące numery SEQ mają wynosić 0. Inną liczbę zapisz.
-     .\hamownia-cli record COM3 nagrania\nowy-tara.krt --duration 60 --tare
+     .\hamownia-cli record COM3 nagrania\nowy-tara-750g.krt --duration 60 --tare
    Po "Tara zakończona" połóż 750 g, G ma wynosić około 750.
    Zapisz G dla każdego ciężaru. Współczynnika na miejscu nie zmieniamy.
    Uruchom hamownia.exe i sprawdź, czy odbiera dane.
@@ -232,6 +247,7 @@ GDY TARA SIĘ NIE UDA
      Nieudany zapis programu nie rusza bootloadera, więc można go powtórzyć.
      Zamknij programy używające portu, przełóż kabel, uruchom devices
      i powtórz zapis stary-program.hex oraz probe, najwyżej 3 razy.
+     Gdy avrdude nadal nie działa, użyj "DROGI ZAPASOWEJ".
      Bez poprawy zostaw płytkę podłączoną do przewodów, zapisz pełny komunikat,
      nie uruchamiaj stanowiska, nie próbuj innych plików i skontaktuj się
      z właścicielem.
@@ -240,9 +256,29 @@ GDY TARA SIĘ NIE UDA
    Propozycja, do decyzji właściciela przed wizytą: nowy program zostaje, gdy
    każdy ciężar z kroku 4 różni się od masy najwyżej o 2%, RPM reaguje na
    obrót i hamownia.exe odbiera dane. Przykład: przy 750 g dozwolone 735-765 g.
-   Inaczej przywróć stary program pierwszym poleceniem z kroku 7, czyli
-   z pliku stary-program.hex. probe ma potem pokazać format RPM/G. Gdy nie
-   pokazuje, postąp według "GDY ZAPIS SIĘ NIE UDA".
+   Inaczej przywróć stary program:
+     .\avrdude -C avrdude.conf -p atmega328p -c arduino -P COM3 -b 115200 -D -U flash:w:nagrania\stary-program.hex:i
+     .\hamownia-cli probe COM3
+   Ma być zapis bez "Error" i format RPM/G. Inaczej postąp według
+   "GDY ZAPIS SIĘ NIE UDA".
+
+DROGA ZAPASOWA: ARDUINO IDE
+   Tylko do zapisu, gdy avrdude z folderu zawodzi, i tylko po spełnieniu
+   wszystkich warunków z kroku 6. IDE nie pokaże kodu z płytki, a Upload od
+   razu nadpisuje jej program. Do kopii służy wyłącznie krok 5.
+     1. Użyj IDE, które jest na laptopie, albo pobierz je z arduino.cc.
+     2. Otwórz plik (File > Open):
+          nowy program: szkice-arduino\nowy-szkic\nowy-szkic.ino
+          stary program: szkice-arduino\stary-szkic\stary-szkic.ino
+        Stary tylko wtedy, gdy krok 5 potwierdził go bez "mismatch".
+        Biblioteka HX711 leży obok szkicu, niczego nie dodawaj.
+     3. Tools > Board > Arduino AVR Boards > Arduino Uno. Gdy tej grupy nie ma,
+        zainstaluj "Arduino AVR Boards" w Tools > Board > Boards Manager.
+     4. Tools > Port: ten sam numer, który pokazał devices.
+     5. Upload (strzałka w prawo). Potem zamknij Serial Monitor i uruchom:
+          .\hamownia-cli probe COM3
+   Nowy program ma pokazać format rozszerzony, stary RPM/G. Błąd zapisu:
+   powtórz raz, potem postąp jak na końcu "GDY ZAPIS SIĘ NIE UDA".
 
 NA KONIEC
    Skopiuj katalog nagrania i zdjęcie kartki na drugi nośnik.

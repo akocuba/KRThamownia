@@ -134,7 +134,7 @@ pub enum FrameDecision {
 /// let effect = Session::new().execute(Duration::ZERO, Command::Tare);
 /// assert_eq!(effect, Ok(Some(Effect::Send(DeviceCommand::Tare))));
 /// ```
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 pub struct Session {
     arm: Option<Meters>,
     readiness: Readiness,
@@ -209,6 +209,11 @@ impl Session {
             Event::Disconnected(reason) => self.disconnect(at, reason),
         }
         None
+    }
+
+    /// The arm length for the next Start, or for the active measurement.
+    pub fn arm(&self) -> Option<Meters> {
+        self.arm
     }
 
     /// All measurements in order of Start, including interrupted and empty ones.

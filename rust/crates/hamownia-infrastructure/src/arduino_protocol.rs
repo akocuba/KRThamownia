@@ -81,7 +81,7 @@ pub enum FrameError {
 }
 
 /// Keeps the unfinished line and the position across calls for one session.
-#[derive(Default)]
+#[derive(Debug, Default, PartialEq)]
 pub struct FrameDecoder {
     pending: Vec<u8>,
     too_long: bool,

@@ -16,7 +16,7 @@ class Firmware(unittest.TestCase):
             if mock:
                 args.append("-DMOCK_SKETCH")
             subprocess.run([*args, str(FIXTURES / "simulate.cpp"), "-o", str(exe)], check=True)
-            return subprocess.check_output([str(exe)], text=True)
+            return subprocess.check_output([str(exe)]).decode("ascii")
 
     def test_sensor_lifecycle(self):
         startup, rest = self.simulate().split("AFTER_REQUEST")
@@ -31,3 +31,16 @@ class Firmware(unittest.TestCase):
         output = self.simulate(mock=True)
         self.assertIn("TARE_OK", output)
         self.assertRegex(output, r"MS:\d+;SEQ:\d+;STATE:OK")
+
+    def test_saved_output_matches_sketches(self):
+        # The Rust tests compare the layout of handwritten frames with these files.
+        for mock, name in [(False, "stand_output.txt"), (True, "mock_output.txt")]:
+            with self.subTest(name):
+                lines = [
+                    line
+                    for line in self.simulate(mock).splitlines(keepends=True)
+                    if line not in ("AFTER_REQUEST\n", "NO_SENSOR\n")
+                ]
+                self.assertTrue(all(line.endswith("\r\n") for line in lines))
+                saved = (FIXTURES / name).read_text(encoding="ascii").splitlines()
+                self.assertEqual([line.strip() for line in lines], saved)

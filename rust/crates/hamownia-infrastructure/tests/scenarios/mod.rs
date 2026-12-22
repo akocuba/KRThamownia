@@ -1,0 +1,161 @@
+//! Synthetic sessions. Frames are written by hand from docs/protocol.md, the
+//! division into chunks and the disturbances belong to each scenario.
+
+use hamownia_core::{
+    ALGORITHM_VERSION, DeviceCommand, DisconnectReason, Event, MeasurementError, Meters, Session,
+};
+use hamownia_infrastructure::arduino_protocol::FrameDecoder;
+use hamownia_infrastructure::session_file::{
+    Entry, Record, Request, SessionFileError, SessionId, SessionInfo, SessionWriter, StartSettings,
+};
+use std::path::Path;
+use std::time::Duration;
+
+#[derive(Default)]
+pub struct Scenario {
+    pub name: &'static str,
+    /// Entries after the connection, with the decisions made by `live`.
+    pub entries: Vec<Entry>,
+    /// The session that received the inputs while they were being recorded.
+    pub live: Session,
+    decoder: FrameDecoder,
+}
+
+pub fn all() -> Result<[Scenario; 4], MeasurementError> {
+    Ok([typical()?, legacy()?, disturbed()?, unclosed()?])
+}
+
+/// Correct data only. The common set for the comparison with Python.
+pub fn typical() -> Result<Scenario, MeasurementError> {
+    let mut run = Scenario::with_arm("typical", 0.5)?;
+    run.receive(100, b"RPM:0.0;G:0.0;MS:1000;SEQ:4;STATE:OK\r\n");
+    run.start(200);
+    run.receive(300, b"RPM:299.0;G:-1000.0;MS:1200;SEQ:5;STATE:OK\r\n");
+    // The highest torque and the highest power come from different frames.
+    run.receive(490, b"RPM:300.0;G:-50");
+    run.receive(500, b"00.0;MS:1400;SEQ:6;STATE:OK\r\n");
+    run.receive(700, b"RPM:3000.0;G:-1000.0;MS:1600;SEQ:7;STATE:OK\r\n");
+    run.request(900, Request::Stop);
+    run.receive(950, b"RPM:2950.0;G:-900.0;MS:1800;SEQ:8;STATE:OK\r\n");
+    run.disconnect(1000, DisconnectReason::Requested);
+    Ok(run)
+}
+
+/// The RPM/G format never allows a measurement.
+pub fn legacy() -> Result<Scenario, MeasurementError> {
+    let mut run = Scenario::with_arm("legacy", 0.5)?;
+    run.receive(100, b"RPM:0.0;G:0.0\r\nRPM:1500.0;G:-400.0\r\n");
+    run.start(200);
+    run.receive(300, b"RPM:3000.0;G:-1000.0\n");
+    run.disconnect(400, DisconnectReason::Requested);
+    Ok(run)
+}
+
+/// Damaged, missing and repeated frames, a device restart and a lost connection.
+pub fn disturbed() -> Result<Scenario, MeasurementError> {
+    let mut run = Scenario::with_arm("disturbed", 0.5)?;
+    run.request(20, Request::Tare);
+    run.sent(25, DeviceCommand::Tare, true);
+    run.receive(200, b"RPM:0.0;G:0.0;MS:200;SEQ:0;STATE:TARING\r\n");
+    run.start(210);
+    run.receive(300, b"TARE_OK\r\n");
+    run.receive(400, b"RPM:0.0;G:0.0;MS:400;SEQ:1;STATE:OK\r\n");
+    run.request(410, Request::ResetRpm);
+    run.sent(415, DeviceCommand::ResetRpm, false);
+    run.start(420);
+    run.receive(600, b"RPM:0.0;G:0.0;MS:600;SEQ:2;STATE:OK\r\n");
+    run.start(700);
+    run.receive(800, b"RPM:3000.0;G:-1000.0;MS:800;SEQ:3;STATE:OK\r\n");
+    run.receive(1000, b"RPM:31\xff0.0;G:-1000.0;MS:1000;SEQ:4;STATE:OK\r\n");
+    run.receive(1390, b"RPM:3200.0;G:-9");
+    run.receive(1400, b"00.0;MS:1400;SEQ:6;STATE:OK\r\n");
+    run.receive(1450, b"RPM:3200.0;G:-900.0;MS:1400;SEQ:6;STATE:OK\r\n");
+    run.receive(1460, b"RPM:3900.0;G:-900.0;MS:1400;SEQ:6;STATE:OK\r\n");
+    run.receive(1600, b"RPM:3100.0;G:0.0;MS:1600;SEQ:7;STATE:STALE\r\n");
+    run.receive(1650, b"RPM:3100.0;G:-950.0\r\n");
+    run.request(1660, Request::Tare);
+    run.receive(1900, b"RPM:0.0;G:0.0;MS:200;SEQ:0;STATE:TARING\r\n");
+    run.receive(
+        2100,
+        b"TARE_OK\r\nRPM:3000.0;G:-1000.0;MS:400;SEQ:1;STATE:OK\r\n",
+    );
+    run.start(2200);
+    run.receive(2300, b"RPM:3050.0;G:-1100.0;MS:600;SEQ:2;STATE:OK\r\n");
+    run.receive(2500, b"RPM:3100.0;G:-10");
+    run.disconnect(2600, DisconnectReason::ConnectionLost);
+    Ok(run)
+}
+
+/// The recording ends during the second measurement.
+pub fn unclosed() -> Result<Scenario, MeasurementError> {
+    let mut run = Scenario::with_arm("unclosed", 0.5)?;
+    run.receive(100, b"RPM:0.0;G:0.0;MS:1000;SEQ:4;STATE:OK\r\n");
+    run.start(200);
+    run.receive(300, b"RPM:3000.0;G:-1000.0;MS:1200;SEQ:5;STATE:OK\r\n");
+    run.request(400, Request::Stop);
+    run.start(450);
+    run.receive(500, b"RPM:3100.0;G:-1100.0;MS:1400;SEQ:6;STATE:OK\r\n");
+    run.receive(
+        700,
+        b"RPM:3200.0;G:-1200.0;MS:1600;SEQ:7;STATE:OK\r\nRPM:33",
+    );
+    Ok(run)
+}
+
+impl Scenario {
+    pub fn with_arm(name: &'static str, arm: f64) -> Result<Self, MeasurementError> {
+        let mut scenario = Self {
+            name,
+            ..Self::default()
+        };
+        scenario.request(10, Request::SetArm(Meters::new(arm)?));
+        Ok(scenario)
+    }
+
+    pub fn receive(&mut self, at_ms: u64, bytes: &[u8]) {
+        let at = self.record(at_ms, Record::BytesReceived(bytes.to_vec()));
+        for line in self.decoder.feed(bytes) {
+            self.live.apply(at, line.event());
+        }
+    }
+
+    pub fn start(&mut self, at_ms: u64) {
+        let settings = StartSettings::current(self.live.arm());
+        self.request(at_ms, Request::Start(settings));
+    }
+
+    pub fn request(&mut self, at_ms: u64, request: Request) {
+        let outcome = self
+            .live
+            .execute(Duration::from_millis(at_ms), request.command());
+        let rejection = outcome.err();
+        self.record(at_ms, Record::Requested { request, rejection });
+    }
+
+    pub fn sent(&mut self, at_ms: u64, command: DeviceCommand, succeeded: bool) {
+        let at = self.record(at_ms, Record::CommandSent { command, succeeded });
+        self.live
+            .apply(at, Event::CommandSent { command, succeeded });
+    }
+
+    pub fn disconnect(&mut self, at_ms: u64, reason: DisconnectReason) {
+        let at = self.record(at_ms, Record::Disconnected(reason));
+        self.live.apply(at, Event::Disconnected(reason));
+    }
+
+    pub fn write(&self, path: &Path) -> Result<(), SessionFileError> {
+        let info = SessionInfo {
+            id: SessionId::new_random(),
+            application_version: env!("CARGO_PKG_VERSION").to_owned(),
+            application_commit: None,
+            algorithm_version: ALGORITHM_VERSION,
+        };
+        SessionWriter::create(path, &info)?.append(&self.entries)
+    }
+
+    fn record(&mut self, at_ms: u64, record: Record) -> Duration {
+        let at = Duration::from_millis(at_ms);
+        self.entries.push(Entry { at, record });
+        at
+    }
+}

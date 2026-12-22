@@ -345,6 +345,16 @@ CLI udostępni wyjaśnienie pochodzenia wybranej próbki (polecenie `explain`). 
 
 Odtwarzanie korzysta z zapisanej kolejności i czasu zdarzeń. Przy tych samych ustawieniach i wersji algorytmu wynik ma być powtarzalny niezależnie od tempa odtwarzania. W porównaniach stosujemy [początkowe tolerancje numeryczne](#tolerancje-numeryczne). Przypadek testowy obejmuje Start między dwiema częściami jednej ramki oraz analogiczny przypadek ze Stop.
 
+Moduł `replay` w `hamownia-infrastructure` podaje zapisane wejścia tym samym regułom co sesja na żywo. Wyniki zawsze pochodzą z bieżących reguł i odtworzonego stanu. Zapisane ustawienia i decyzje służą do porównania, a każda niezgodność trafia na listę:
+
+- inna wersja algorytmu,
+- inna decyzja dla polecenia operatora, czyli przyjęcie zamiast odmowy, odmowa zamiast przyjęcia lub inny powód,
+- ramię zapisane przy Starcie różne od ustawionego wcześniej w sesji,
+- próg RPM zapisany przy Starcie różny od bieżącego,
+- wynik wysyłki bez pasującego żądania albo, w zamkniętej sesji, żądanie tary lub resetu bez wyniku wysyłki.
+
+Przykładowo po ustawieniu ramienia 0,5 m i zapisie 0,7 m przy Starcie odtworzenie liczy z 0,5 m i zgłasza obie wartości. Plik bez znacznika zamknięcia zachowuje status wcześniejszych pomiarów. Pomiar bez zapisanego końca pozostaje w odtworzeniu aktywny, bo nie znamy czasu ani przyczyny przerwania. Odbiorca wyniku pokazuje go jako przerwany.
+
 ## Cykl życia pomiaru
 
 Stan połączenia, gotowość urządzenia, aktywność pomiaru i stan zapisu opisujemy oddzielnie. Przykładowo błąd zapisu podczas pomiaru zmienia stan zapisu, a pomiar trwa dalej.
@@ -505,7 +515,7 @@ W pilocie zapis i porównanie zapewniają pliki sesji z wynikami pomiarów. Impo
 - Testy całego procesu uruchamiają CLI i sprawdzają wynik, JSON, kody zakończenia, komunikaty oraz zachowanie pliku źródłowego.
 - Próby sprzętowe obejmują Arduino z symulatorem, docelowy firmware oraz rzeczywiste stanowisko. Oddzielnie oceniamy komunikację i poprawność fizyczną wskazań.
 
-Test regresyjny umieszczamy na poziomie, który odtwarza błąd. [Zasady poprawek](../AGENTS.md#poprawki-błędów) wymagają sprawdzenia, czy test wykrywa właściwy problem, gdy można to wykonać. W repozytorium utrzymujemy niewielkie sesje referencyjne, początkowo syntetyczne, później także wybrane fragmenty rzeczywistych sesji. Sesje syntetyczne przechowujemy jako opisy scenariuszy w kodzie testów, a pliki `.krt` generuje z nich aktualny zapis sesji w katalogu tymczasowym. Ramki obu formatów przygotowujemy ręcznie według [protokołu](protocol.md#formaty-bez-jawnego-numeru-wersji), a podział na porcje i celowe zakłócenia dodaje kod scenariusza. Test porównuje format ramek rozszerzonych z wyjściem szkiców uruchamianych na komputerze przez `tests/firmware/simulate.cpp`. Symulacja nie sprawdza wyznaczania RPM z impulsów Halla ani podziału bajtów na porcje przez port na Windows. Przypadki obejmują przebieg prawidłowy, ujemne obciążenie, skoki RPM, uszkodzone i brakujące ramki, przerwanie pomiaru oraz restart urządzenia.
+Test regresyjny umieszczamy na poziomie, który odtwarza błąd. [Zasady poprawek](../AGENTS.md#poprawki-błędów) wymagają sprawdzenia, czy test wykrywa właściwy problem, gdy można to wykonać. W repozytorium utrzymujemy niewielkie sesje referencyjne, początkowo syntetyczne, później także wybrane fragmenty rzeczywistych sesji. Sesje syntetyczne przechowujemy jako opisy scenariuszy w kodzie testów, a pliki `.krt` generuje z nich aktualny zapis sesji w katalogu tymczasowym. Ramki obu formatów przygotowujemy ręcznie według [protokołu](protocol.md#formaty-bez-jawnego-numeru-wersji), a podział na porcje i celowe zakłócenia dodaje kod scenariusza. Test porównuje format ramek rozszerzonych z wyjściem szkiców uruchamianych na komputerze przez `tests/firmware/simulate.cpp`. Zapisane wyjście szkiców jest w `tests/firmware/*_output.txt`, a test firmware pilnuje jego zgodności ze szkicami. Pliki `.krt` do ręcznych prób tworzy `cargo run -p hamownia-infrastructure --example generate_sessions` z katalogu `rust/`. Symulacja nie sprawdza wyznaczania RPM z impulsów Halla ani podziału bajtów na porcje przez port na Windows. Przypadki obejmują przebieg prawidłowy, ujemne obciążenie, skoki RPM, uszkodzone i brakujące ramki, przerwanie pomiaru oraz restart urządzenia.
 
 ### Testy właściwości i awarii
 

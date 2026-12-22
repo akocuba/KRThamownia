@@ -1,0 +1,202 @@
+//! Repeats a recorded session with the current rules, without a device.
+
+use crate::arduino_protocol::{DecodedLine, FrameDecoder};
+use crate::session_file::{Entry, Record, RecordedSession, Request, StartSettings};
+use hamownia_core::{
+    ALGORITHM_VERSION, ByteRange, DeviceCommand, Effect, Event, FrameReport, Meters, Rejection,
+    Rpm, Session,
+};
+use std::collections::VecDeque;
+use std::time::Duration;
+
+/// Results of the current rules and their differences from the record.
+///
+/// Entries are applied one by one, so the caller may pause between them. The
+/// results depend only on recorded times. Device work ordered by the session is
+/// compared with the record and never carried out.
+#[derive(Debug, Default, PartialEq)]
+pub struct Replay {
+    session: Session,
+    decoder: FrameDecoder,
+    lines: Vec<ReplayedLine>,
+    mismatches: Vec<Mismatch>,
+    applied: u64,
+    unsent: VecDeque<(u64, DeviceCommand)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ReplayedLine {
+    /// Number of the entry that delivered the end of the line.
+    pub entry: u64,
+    pub at: Duration,
+    pub line: DecodedLine,
+    /// Present for numbered frames only.
+    pub report: Option<FrameReport>,
+}
+
+/// A recorded fact that the current rules do not reproduce. The results always
+/// follow the current rules. `entry` is the number of the recorded input.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Mismatch {
+    AlgorithmVersion {
+        recorded: u32,
+        current: u32,
+    },
+    /// `None` means that the request was accepted.
+    Decision {
+        entry: u64,
+        recorded: Option<Rejection>,
+        replayed: Option<Rejection>,
+    },
+    StartArm {
+        entry: u64,
+        recorded: Option<Meters>,
+        replayed: Option<Meters>,
+    },
+    StartThreshold {
+        entry: u64,
+        recorded: Rpm,
+        current: Rpm,
+    },
+    /// The record reports a send that the session did not order at that point.
+    UnexpectedSend {
+        entry: u64,
+        command: DeviceCommand,
+    },
+    /// A closed record has no send result for the command ordered by this entry.
+    MissingSendResult {
+        entry: u64,
+        command: DeviceCommand,
+    },
+}
+
+/// Replays a whole record without pauses.
+pub fn replay_session(recorded: &RecordedSession) -> Replay {
+    let mut replay = Replay::new(recorded.info.algorithm_version);
+    for entry in &recorded.entries {
+        replay.apply(entry);
+    }
+    replay
+}
+
+impl Replay {
+    pub fn new(recorded_algorithm: u32) -> Self {
+        let mut replay = Self::default();
+        if recorded_algorithm != ALGORITHM_VERSION {
+            replay.mismatches.push(Mismatch::AlgorithmVersion {
+                recorded: recorded_algorithm,
+                current: ALGORITHM_VERSION,
+            });
+        }
+        replay
+    }
+
+    /// Applies the next entry of the record.
+    pub fn apply(&mut self, entry: &Entry) {
+        self.applied += 1;
+        let at = entry.at;
+        match &entry.record {
+            Record::Connected => {}
+            Record::BytesReceived(bytes) => self.receive(at, bytes),
+            Record::Requested { request, rejection } => self.request(at, request, *rejection),
+            Record::CommandSent { command, succeeded } => {
+                self.match_send(*command);
+                let (command, succeeded) = (*command, *succeeded);
+                self.session
+                    .apply(at, Event::CommandSent { command, succeeded });
+            }
+            Record::Disconnected(reason) => {
+                self.session.apply(at, Event::Disconnected(*reason));
+                let missing = self.unsent.drain(..);
+                self.mismatches.extend(
+                    missing.map(|(entry, command)| Mismatch::MissingSendResult { entry, command }),
+                );
+            }
+        }
+    }
+
+    /// The session after the last applied entry. If its disconnect reason is
+    /// `None`, the record was not closed. A measurement that is still active then
+    /// was interrupted at an unknown time and for an unknown reason.
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+
+    /// Every line in stream order, including invalid ones.
+    pub fn lines(&self) -> &[ReplayedLine] {
+        &self.lines
+    }
+
+    pub fn mismatches(&self) -> &[Mismatch] {
+        &self.mismatches
+    }
+
+    /// Bytes received after the last complete line.
+    pub fn unfinished_line(&self) -> Option<ByteRange> {
+        self.decoder.unfinished_line()
+    }
+
+    fn receive(&mut self, at: Duration, bytes: &[u8]) {
+        for line in self.decoder.feed(bytes) {
+            let report = self.session.apply(at, line.event());
+            self.lines.push(ReplayedLine {
+                entry: self.applied,
+                at,
+                line,
+                report,
+            });
+        }
+    }
+
+    fn request(&mut self, at: Duration, request: &Request, recorded: Option<Rejection>) {
+        let entry = self.applied;
+        if let Request::Start(settings) = request {
+            self.compare_settings(settings);
+        }
+        let outcome = self.session.execute(at, request.command());
+        if let Ok(Some(Effect::Send(command))) = outcome {
+            self.unsent.push_back((entry, command));
+        }
+        let replayed = outcome.err();
+        if replayed != recorded {
+            self.mismatches.push(Mismatch::Decision {
+                entry,
+                recorded,
+                replayed,
+            });
+        }
+    }
+
+    fn compare_settings(&mut self, recorded: &StartSettings) {
+        let entry = self.applied;
+        let current = StartSettings::current(self.session.arm());
+        if recorded.arm != current.arm {
+            self.mismatches.push(Mismatch::StartArm {
+                entry,
+                recorded: recorded.arm,
+                replayed: current.arm,
+            });
+        }
+        if recorded.min_sample_rpm != current.min_sample_rpm {
+            self.mismatches.push(Mismatch::StartThreshold {
+                entry,
+                recorded: recorded.min_sample_rpm,
+                current: current.min_sample_rpm,
+            });
+        }
+    }
+
+    fn match_send(&mut self, command: DeviceCommand) {
+        let entry = self.applied;
+        if self
+            .unsent
+            .front()
+            .is_some_and(|(_, next)| *next == command)
+        {
+            self.unsent.pop_front();
+        } else {
+            self.mismatches
+                .push(Mismatch::UnexpectedSend { entry, command });
+        }
+    }
+}

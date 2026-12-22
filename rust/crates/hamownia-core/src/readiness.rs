@@ -6,7 +6,7 @@ use std::time::Duration;
 const MAX_READING_AGE: Duration = Duration::from_millis(1000);
 
 /// Decides whether the latest device data allows a measurement to start.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 pub(crate) struct Readiness {
     fresh_reading_at: Option<Duration>,
     tare: Confirmation,
@@ -14,7 +14,7 @@ pub(crate) struct Readiness {
 }
 
 /// Tracks one kind of device command from its request to the device reply.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 struct Confirmation {
     being_sent: bool,
     awaited: bool,

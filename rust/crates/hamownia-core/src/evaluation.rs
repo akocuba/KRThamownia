@@ -1,8 +1,8 @@
 use crate::{Calculation, Grams, MeasurementError, Meters, Rpm, calculate};
 
-/// Lowest speed accepted for a sample, in revolutions per minute. It matches the
-/// Python application during the pilot.
-pub const MIN_SAMPLE_RPM: f64 = 300.0;
+/// Lowest speed accepted for a sample. It matches the Python application
+/// during the pilot.
+pub const MIN_SAMPLE_RPM: Rpm = Rpm::from_valid(300.0);
 
 /// One speed reading and the quantities calculated for that same reading.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -37,7 +37,7 @@ pub fn evaluate_reading(
     let calculation = calculate(rpm, load, arm)?;
     Ok(EvaluatedReading {
         reading: CalculatedReading { rpm, calculation },
-        accepted: rpm.value() >= MIN_SAMPLE_RPM,
+        accepted: rpm.value() >= MIN_SAMPLE_RPM.value(),
     })
 }
 

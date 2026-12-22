@@ -1,6 +1,5 @@
 use hamownia_core::{
-    Command, DeviceCommand, DisconnectReason, MIN_SAMPLE_RPM, MeasurementError, Meters, Rejection,
-    Rpm,
+    Command, DeviceCommand, DisconnectReason, MIN_SAMPLE_RPM, Meters, Rejection, Rpm,
 };
 use std::fmt;
 use std::time::Duration;
@@ -89,11 +88,11 @@ pub struct StartSettings {
 
 impl StartSettings {
     /// Combines the given arm length with the current sampling rules.
-    pub fn current(arm: Option<Meters>) -> Result<Self, MeasurementError> {
-        Ok(Self {
+    pub fn current(arm: Option<Meters>) -> Self {
+        Self {
             arm,
-            min_sample_rpm: Rpm::new(MIN_SAMPLE_RPM)?,
-        })
+            min_sample_rpm: MIN_SAMPLE_RPM,
+        }
     }
 }
 

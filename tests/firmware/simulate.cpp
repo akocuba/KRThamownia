@@ -1,6 +1,11 @@
+#include <cmath>
 #include <iostream>
 #include <sstream>
 #include <string>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 #include "HX711.h"
 unsigned long ticks = 0;
 bool ready = false;
@@ -21,9 +26,21 @@ struct SerialStub {
     int available() { return input.size(); }
     char read() { char c = input.front(); input.erase(0, 1); return c; }
     template<class T> void print(T v) { std::cout << v; }
-    void print(float v, int) { print(v); }
-    template<class T> void println(T v) { print(v); print('\n'); }
-    void println(float v, int) { println(v); }
+    // Same digits as Print::printFloat in the Arduino core: round half up, then truncate.
+    void print(double v, int digits) {
+        if (v < 0) { print('-'); v = -v; }
+        v += 0.5 / std::pow(10.0, digits);
+        unsigned long whole = static_cast<unsigned long>(v);
+        print(whole);
+        print('.');
+        for (double rest = v - whole; digits-- > 0;) {
+            rest *= 10;
+            int digit = static_cast<int>(rest);
+            print(digit);
+            rest -= digit;
+        }
+    }
+    template<class T> void println(T v) { print(v); print("\r\n"); }
 } Serial;
 #ifdef MOCK_SKETCH
 #include "../../hamownia_arduino_mock/hamownia_arduino_mock.ino"
@@ -31,6 +48,10 @@ struct SerialStub {
 #include "../../hamownia_arduino_gotowy/hamownia_arduino_gotowy.ino"
 #endif
 int main() {
+#ifdef _WIN32
+    // Keep the bytes as sent by the sketch, without newline translation.
+    _setmode(_fileno(stdout), _O_BINARY);
+#endif
     setup();
     ticks += 200; loop();
     Serial.input = "t"; loop();

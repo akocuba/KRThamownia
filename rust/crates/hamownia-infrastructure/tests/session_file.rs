@@ -1,39 +1,21 @@
 //! Session files written, reopened and read from a temporary directory.
 #![cfg(test)]
 
+mod common;
+
+use common::TestDirectory;
 use hamownia_core::{
-    Command, DeviceCommand, DisconnectReason, Event, MeasurementStatus, Meters, Rejection, Session,
+    Command, DeviceCommand, DisconnectReason, MeasurementStatus, Meters, Rejection,
 };
-use hamownia_infrastructure::arduino_protocol::FrameDecoder;
+use hamownia_infrastructure::replay::replay_session;
 use hamownia_infrastructure::session_file::{
-    Entry, EntryProblem, Record, RecordedSession, Request, SessionFileError, SessionId,
-    SessionInfo, SessionWriter, StartSettings, read_session,
+    Entry, EntryProblem, Record, Request, SessionFileError, SessionId, SessionInfo, SessionWriter,
+    StartSettings, read_session,
 };
 use rusqlite::Connection;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
-
-/// A new directory removed at the end of the test.
-struct TestDirectory(PathBuf);
-
-impl TestDirectory {
-    fn new() -> Self {
-        let path = std::env::temp_dir().join(format!("hamownia-{}", SessionId::new_random()));
-        fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-
-    fn file(&self, name: &str) -> PathBuf {
-        self.0.join(name)
-    }
-}
-
-impl Drop for TestDirectory {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 fn info() -> SessionInfo {
     SessionInfo {
@@ -64,7 +46,7 @@ fn arm(value: f64) -> Meters {
 }
 
 fn start(arm: Option<Meters>) -> Request {
-    Request::Start(StartSettings::current(arm).unwrap())
+    Request::Start(StartSettings::current(arm))
 }
 
 fn disconnected(at_ms: u64) -> Entry {
@@ -77,35 +59,6 @@ fn write(path: &Path, entries: &[Entry]) -> SessionInfo {
     let mut writer = SessionWriter::create(path, &info).unwrap();
     writer.append(entries).unwrap();
     info
-}
-
-/// Applies recorded inputs and checks every recorded decision.
-fn replay(recorded: &RecordedSession) -> Session {
-    let mut session = Session::new();
-    let mut decoder = FrameDecoder::default();
-    for Entry { at, record } in &recorded.entries {
-        let event = match record {
-            Record::Connected => continue,
-            Record::BytesReceived(chunk) => {
-                for line in decoder.feed(chunk) {
-                    session.apply(*at, line.event());
-                }
-                continue;
-            }
-            Record::Requested { request, rejection } => {
-                let outcome = session.execute(*at, request.command());
-                assert_eq!(outcome.err(), *rejection, "{request:?} at {at:?}");
-                continue;
-            }
-            Record::CommandSent { command, succeeded } => Event::CommandSent {
-                command: *command,
-                succeeded: *succeeded,
-            },
-            Record::Disconnected(reason) => Event::Disconnected(*reason),
-        };
-        session.apply(*at, event);
-    }
-    session
 }
 
 #[test]
@@ -145,7 +98,9 @@ fn closed_file_keeps_bytes_settings_and_results() {
     assert_eq!(recorded.entries[1..], entries);
     assert!(recorded.is_closed());
 
-    let session = replay(&recorded);
+    let replay = replay_session(&recorded);
+    assert_eq!(replay.mismatches(), []);
+    let session = replay.session();
     let [measurement] = session.measurements() else {
         panic!("the rejected Start must not create a measurement");
     };

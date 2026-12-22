@@ -5,6 +5,11 @@ use crate::MeasurementError;
 pub struct Rpm(f64);
 
 impl Rpm {
+    /// Usable in constants, where the caller guarantees a valid value.
+    pub(crate) const fn from_valid(value: f64) -> Self {
+        Self(value)
+    }
+
     pub fn new(value: f64) -> Result<Self, MeasurementError> {
         if value.is_finite() && value >= 0.0 {
             Ok(Self(value))

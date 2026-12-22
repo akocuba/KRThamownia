@@ -104,8 +104,26 @@ if sys.platform == "win32":
 
         def test_existing_result_is_not_replaced(self):
             self.target.write_text("other")
-            self.assertEqual(self.prepare(to_hex(flash((0, PROGRAM), (0x7E00, BOOTLOADER)))), 3)
+            self.assertEqual(self.prepare(to_hex(flash((0, PROGRAM), (0x7E00, BOOTLOADER)))), 4)
             self.assertEqual(self.target.read_text(), "other")
+            # A refusal ends the visit, so a problem with a file must differ from it.
+            self.assertNotIn("Odmowa", self.output)
+
+        def test_missing_file_is_not_a_refusal(self):
+            code = self.run_script("przygotuj-przywracanie.ps1",
+                                   "-Odczyt", self.source, "-Wynik", self.target)
+            self.assertEqual(code, 4)
+            self.assertNotIn("Odmowa", self.output)
+
+        def test_emergency_recording_checks_the_file_before_the_port(self):
+            missing = self.source.parent / "brak" / "a.txt"
+            self.source.write_text("other")
+            for path in (missing, self.source):
+                with self.subTest(path.name):
+                    code = self.run_script("zapis-awaryjny.ps1", "-Port", "NO-PORT",
+                                           "-Plik", path, "-Sekundy", "1")
+                    self.assertEqual(code, 3)
+            self.assertEqual(self.source.read_text(), "other")
 
         def test_scripts_pass_their_own_checks(self):
             for name in ("przygotuj-przywracanie.ps1", "zapis-awaryjny.ps1", "podglad-portu.ps1"):

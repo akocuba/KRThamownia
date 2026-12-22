@@ -82,7 +82,11 @@ def build(old_sketch, output):
         subprocess.run(["cmd", "/c", str(folder / "sprawdz-folder.cmd"), "-BezOkna"],
                        check=True, stdin=subprocess.DEVNULL)
         output.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(folder, output)
+        # An interrupted copy must not look ready either.
+        partial = output.with_name(output.name + ".partial")
+        shutil.rmtree(partial, ignore_errors=True)
+        shutil.copytree(folder, partial)
+        partial.rename(output)
 
 
 def add_cli(folder, licenses):

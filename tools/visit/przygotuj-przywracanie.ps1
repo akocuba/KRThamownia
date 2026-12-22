@@ -6,7 +6,8 @@
 # Optiboot z pakietu Arduino kasuje każdą stronę, której adres dostanie, także
 # własną. Przed skasowaniem chronią go tylko bity blokady płytki, których nie znamy.
 #
-# Kody: 0 plik gotowy, 2 błędne argumenty, 3 odmowa. Po odmowie nie zapisuj programu na płytkę.
+# Kody: 0 plik gotowy, 2 błędne argumenty, 3 odmowa, 4 problem z plikiem.
+# Po odmowie nie zapisuj programu na płytkę.
 param(
     [string]$Odczyt,
     [string]$Wynik,
@@ -138,11 +139,22 @@ if (-not $Odczyt -or -not $Wynik) {
     Write-Host 'Poprawne wywołanie: .\przygotuj-przywracanie.cmd -Odczyt nagrania\stary-1.hex -Wynik nagrania\stary-program.hex'
     exit 2
 }
+$file = $null
 try {
     $source = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Odczyt)
     $target = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Wynik)
     if (Test-Path -LiteralPath $target) { throw "$target już istnieje i pozostał bez zmian. Podaj nową nazwę" }
-    $result = Get-Program ([IO.File]::ReadAllLines($source))
+    $lines = [IO.File]::ReadAllLines($source)
+} catch {
+    Write-Host "Błąd pliku: $($_.Exception.Message)"
+    exit 4
+}
+try { $result = Get-Program $lines } catch {
+    Write-Host "Odmowa: $($_.Exception.Message)"
+    Write-Host 'Plik do przywracania nie powstał. Nie zapisuj programu na płytkę.'
+    exit 3
+}
+try {
     $file = New-Object IO.FileStream($target, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
     try {
         $content = [Text.Encoding]::ASCII.GetBytes(($result.Lines -join "`r`n") + "`r`n")
@@ -150,9 +162,10 @@ try {
         $file.Flush($true)
     } finally { $file.Dispose() }
 } catch {
-    Write-Host "Odmowa: $($_.Exception.Message)"
-    Write-Host 'Plik do przywracania nie powstał. Nie zapisuj programu na płytkę.'
-    exit 3
+    Write-Host "Błąd pliku: $($_.Exception.Message)"
+    # Ucięty plik nie może wyglądać na gotowy. Cudzego nie ruszamy.
+    if ($file) { Remove-Item -LiteralPath $target }
+    exit 4
 }
 Write-Host ('Program: 0x0000-0x{0:X4}. Bootloader od 0x{1:X4}, pominięty.' -f ($result.ProgramEnd - 1), $result.BootStart)
 Write-Host "Gotowy plik: $target"

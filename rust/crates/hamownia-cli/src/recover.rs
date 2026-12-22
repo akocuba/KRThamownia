@@ -46,7 +46,7 @@ pub fn recover(source: &Path, copy: &Path, json: bool) -> Result<String, Failure
     Ok(format!(
         "Kopia {}\n  Oryginał: {}, bez zmian. Zachowaj go razem z plikiem -journal, jeśli istnieje\n  \
          Niedokończony zapis: {transaction}\n  \
-         Zapis: {closed}\n  Zdarzenia: {}, ostatnie po {}",
+         Zapis: {closed}\n  Zdarzenia: {}, ostatnie po {} s",
         copy.display(),
         source.display(),
         session.entries.len(),

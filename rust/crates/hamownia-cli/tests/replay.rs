@@ -451,6 +451,11 @@ fn unreadable_files_end_with_code_3_and_a_stable_error_code() {
     assert_eq!(recovery["closed"], true);
     assert_eq!(fs::read(&journal).unwrap(), header);
     assert_eq!(replay(&copy, &[]).code, Some(0));
+    let second = directory.file("second.krt");
+    let text = run(["recover", paths[0], second.to_str().unwrap()]);
+    assert_eq!((text.code, text.stderr.as_str()), (Some(0), ""));
+    assert!(text.stdout.contains("wycofany w kopii"), "{}", text.stdout);
+    assert!(text.stdout.trim_end().ends_with(" s"), "{}", text.stdout);
     let content = fs::read(&copy).unwrap();
     let outcome = run(["recover", paths[0], paths[1], "--json"]);
     assert_eq!(outcome.code, Some(3));

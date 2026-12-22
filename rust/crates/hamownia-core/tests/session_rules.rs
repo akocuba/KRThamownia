@@ -234,6 +234,29 @@ fn confirmation_before_the_send_result_does_not_count() {
 }
 
 #[test]
+fn restart_does_not_cancel_an_awaited_confirmation() {
+    for (command, device_command) in [
+        (Command::Tare, DeviceCommand::Tare),
+        (Command::ResetRpm, DeviceCommand::ResetRpm),
+    ] {
+        let mut session = ready_session();
+        session.execute(ms(10), command).unwrap();
+        report_sent(&mut session, 11, device_command, true);
+        let decision = receive_ok(&mut session, 200, 0.0, 50, 0);
+        assert_eq!(decision, FrameDecision::DeviceRestarted);
+        receive_ok(&mut session, 400, 0.0, 250, 1);
+        assert_eq!(
+            start(&mut session, 401),
+            Err(Rejection::AwaitingConfirmation),
+            "{device_command:?}"
+        );
+        confirm(&mut session, 500, device_command);
+        receive_ok(&mut session, 600, 0.0, 450, 2);
+        assert_eq!(start(&mut session, 601), Ok(None));
+    }
+}
+
+#[test]
 fn unsolicited_tare_confirmation_requires_a_new_reading() {
     let mut session = ready_session();
     confirm(&mut session, 10, DeviceCommand::Tare);

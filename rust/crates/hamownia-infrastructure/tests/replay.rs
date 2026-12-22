@@ -183,6 +183,31 @@ fn disturbed_session_keeps_every_disturbance_visible() {
 }
 
 #[test]
+fn requested_disconnection_stops_the_active_measurement() {
+    let mut scenario = Scenario::with_arm("requested", 0.5).unwrap();
+    scenario.receive(100, READY);
+    scenario.start(200);
+    scenario.receive(300, b"RPM:3000.0;G:-1000.0;MS:1200;SEQ:5;STATE:OK\r\n");
+    scenario.disconnect(400, DisconnectReason::Requested);
+
+    let recorded = reopen(&scenario);
+    assert!(recorded.is_closed());
+    let replay = replay_session(&recorded);
+    assert_eq!(replay.mismatches(), []);
+    let session = replay.session();
+    assert_eq!(
+        session.disconnect_reason(),
+        Some(DisconnectReason::Requested)
+    );
+    let [measurement] = session.measurements() else {
+        panic!("expected one measurement");
+    };
+    assert_eq!(measurement.status(), MeasurementStatus::Stopped);
+    assert_eq!(measurement.ended_at(), Some(Duration::from_millis(400)));
+    assert_eq!(measurement.samples().len(), 1);
+}
+
+#[test]
 fn unclosed_session_keeps_earlier_status_and_available_samples() {
     let recorded = reopen(&scenarios::unclosed().unwrap());
     assert!(!recorded.is_closed());

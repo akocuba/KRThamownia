@@ -13,8 +13,11 @@ ZABIERZ
   i długopis. Jeśli się da, także drugi laptop.
 
 ZASADY
-  * Każde połączenie restartuje płytkę i uruchamia tarę, czyli zerowanie
-    wagi. Przed każdym nagraniem odciąż tensometr i wyłącz silnik.
+  * Każde połączenie restartuje płytkę, a płytka sama robi tarę, czyli
+    zeruje wagę. Ty niczego nie zerujesz, a nagrywarka tylko czeka na koniec.
+  * Przed każdym nagraniem odciąż tensometr. To znaczy: silnik wyłączony, bez
+    ciężarka i nic dodatkowo nie naciska na ramię. Samo ramię zostaje na
+    miejscu, także gdy leży na wadze. Tara wlicza je w zero.
   * Ciężar połóż lub silnik włącz dopiero po komunikacie "Można obciążyć",
     gdy podane G jest bliskie 0. Inaczej postąp według "GDY TARA SIĘ NIE UDA".
   * Nie klikaj w oknie poleceń, gdy coś w nim działa. Zaznaczenie tekstu

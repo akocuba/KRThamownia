@@ -27,9 +27,15 @@ struct Response {
 #[derive(Serialize)]
 struct Session {
     id: String,
+    /// The computer clock at the beginning, in UTC.
+    started_at_unix_ms: u64,
     application_version: String,
     application_commit: Option<String>,
+    application_dirty: Option<bool>,
+    application_profile: String,
     algorithm_version: u32,
+    /// `null` for a session that did not come from a serial port.
+    port: Option<Port>,
     /// Without a recorded end, data after the last event may be missing.
     closed: bool,
     disconnect_reason: Option<&'static str>,
@@ -37,6 +43,14 @@ struct Session {
     rejected_requests: Vec<RejectedRequest>,
     stream: Stream,
     unfinished_line: Option<Bytes>,
+}
+
+#[derive(Serialize)]
+struct Port {
+    name: String,
+    baud_rate: u32,
+    dtr: bool,
+    usb_id: Option<String>,
 }
 
 /// The decision made during the recording.
@@ -166,14 +180,24 @@ pub fn render(
     details: bool,
 ) -> Result<String, serde_json::Error> {
     let session = replay.session();
+    let info = &recorded.info;
     let last_at = recorded.entries.last().map(|entry| entry.at);
     serde_json::to_string_pretty(&Response {
         schema_version: SCHEMA_VERSION,
         session: Session {
-            id: recorded.info.id.to_string(),
-            application_version: recorded.info.application_version.clone(),
-            application_commit: recorded.info.application_commit.clone(),
-            algorithm_version: recorded.info.algorithm_version,
+            id: info.id.to_string(),
+            started_at_unix_ms: info.started_at_unix_ms,
+            application_version: info.application.version.clone(),
+            application_commit: info.application.commit.clone(),
+            application_dirty: info.application.dirty,
+            application_profile: info.application.profile.clone(),
+            algorithm_version: info.algorithm_version,
+            port: info.port.as_ref().map(|port| Port {
+                name: port.name.clone(),
+                baud_rate: port.baud_rate,
+                dtr: port.dtr,
+                usb_id: port.usb_id.map(|id| id.to_string()),
+            }),
             closed: recorded.is_closed(),
             disconnect_reason: session.disconnect_reason().map(disconnect_code),
             last_event_at_us: last_at.unwrap_or_default().as_micros(),
@@ -265,7 +289,7 @@ fn line(replayed: &ReplayedLine, replay: &Replay) -> Line {
         Ok(Message::LegacyReading { rpm, load }) => LineContent::LegacyReading {
             rpm: rpm.value(),
             load_g: load.value(),
-            format_mismatch: replay.mixes_formats(),
+            format_mismatch: replay.session().counts().mixes_formats(),
         },
         Ok(Message::Confirmation(command)) => LineContent::Confirmation {
             command: command_code(command),
@@ -371,7 +395,7 @@ fn rejected_requests(recorded: &RecordedSession) -> Vec<RejectedRequest> {
 }
 
 fn stream(counts: &StreamCounts, replay: &Replay) -> Stream {
-    let (legacy_readings, format_mismatches) = if replay.mixes_formats() {
+    let (legacy_readings, format_mismatches) = if replay.session().counts().mixes_formats() {
         (0, counts.legacy_readings)
     } else {
         (counts.legacy_readings, 0)

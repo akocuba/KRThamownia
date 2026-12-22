@@ -75,7 +75,7 @@ Aplikacja (wspólne wydanie GUI i CLI) oraz firmware mają niezależne wersje we
 
 Protokół stanowiska, schemat pliku sesji, algorytm obliczeniowy i schemat JSON CLI mają osobne rosnące numery całkowite. Numer algorytmu zmieniamy przy zmianie reguł wpływających na wyniki. Dla JSON CLI zwiększamy `schema_version` wyłącznie przy zmianach niezgodnych ze starszymi odbiorcami. Zachowujemy rozpoznawanie wcześniejszych ramek bez jawnej wersji.
 
-Każda kompilacja aplikacji zawiera identyfikator commita Git i profil kompilacji. Przy lokalnych zmianach źródeł dodajemy oznaczenie `dirty`, ponieważ sam commit nie wystarcza do odtworzenia takiej kompilacji. Dane te wraz z wersją aplikacji udostępniamy w GUI, CLI, metadanych sesji i paczce diagnostycznej. To wymaganie nie jest jeszcze spełnione. `hamownia-cli --version` podaje samą wersję aplikacji. Commit, profil i `dirty` dodamy w etapie 3.
+Każda kompilacja aplikacji zawiera identyfikator commita Git i profil kompilacji. Przy lokalnych zmianach źródeł dodajemy oznaczenie `dirty`, ponieważ sam commit nie wystarcza do odtworzenia takiej kompilacji. Dane te wraz z wersją aplikacji udostępniamy w GUI, CLI, metadanych sesji i paczce diagnostycznej. `hamownia-cli --version` i metadane sesji już je podają. Dane zbiera skrypt `build.rs` w `hamownia-cli`. `dirty` dotyczy plików w katalogu `rust/`, także nieśledzonych. Kompilacja bez dostępu do Git podaje commit i `dirty` jako nieznane.
 
 ### Composition Root
 
@@ -135,11 +135,11 @@ Port oznacza kontrakt na granicy aplikacji. Może nim być funkcja przyjmująca 
 
 ### Granica protokołu i odtwarzania
 
-W `hamownia-infrastructure` moduł `serial` obsługuje port i przenosi bajty. `session_file` rejestruje porcje przed interpretacją, także przy błędach parsera. `arduino_protocol` składa ramki, interpretuje komunikaty i koduje polecenia bez dostępu do portu. `replay` dostarcza zapisane porcje oraz pozostałe zdarzenia w kolejności z pliku. Obie ścieżki korzystają z tego samego parsera.
+W `hamownia-infrastructure` moduł `serial` obsługuje port i przenosi bajty. `session_file` rejestruje porcje przed interpretacją, także przy błędach parsera. `arduino_protocol` składa ramki, interpretuje komunikaty i koduje polecenia bez dostępu do portu. `recording` ustala kolejność: zapis porcji, interpretacja, decyzja `Session`. Zaokrągla przy tym czas do pełnych mikrosekund, czyli do dokładności pliku, żeby sesja na żywo i odtworzenie podejmowały te same decyzje. `replay` dostarcza zapisane porcje oraz pozostałe zdarzenia w kolejności z pliku. Obie ścieżki korzystają z tego samego parsera.
 
 ```mermaid
 flowchart TD
-    S["serial"] --> R["Rejestracja porcji przed parsowaniem"]
+    S["serial"] --> R["recording: zapis porcji przed parsowaniem"]
     R --> F["session_file"]
     R --> P["arduino_protocol"]
     F --> L["replay"]
@@ -268,7 +268,7 @@ Wszystkie odpowiedzi JSON mają wspólne pole `schema_version` o wartości pocz�
 
 | Pole | Treść |
 |---|---|
-| `session` | Pochodzenie i kompletność zapisu. `closed: false` oznacza brak zapisanego końca. `rejected_requests` podaje zapisane odmowy z powodem, `stream` liczniki linii, a `unfinished_line` zakres bajtów po ostatnim LF |
+| `session` | Pochodzenie i kompletność zapisu. `started_at_unix_ms` to zegar komputera w UTC, a `port` ma `null` dla sesji spoza portu szeregowego. `closed: false` oznacza brak zapisanego końca. `rejected_requests` podaje zapisane odmowy z powodem, `stream` liczniki linii, a `unfinished_line` zakres bajtów po ostatnim LF |
 | `replay` | Bieżąca wersja algorytmu, próg i lista `mismatches`. Każda niezgodność ma `kind`, numer zdarzenia `event`, wartość `recorded` i `replayed` |
 | `measurements` | Status, ramię, granice, powody pominięcia ramek, `stream` pomiaru oraz pełne próbki `max_torque` i `max_power`. Bez próbek oba maksima mają `null` |
 | `measurements[].samples`, `lines` | Tylko z `--details`. Linia ma `kind` równe `frame`, `legacy_reading`, `confirmation` albo `invalid`. Ramka ma `decision`, a błędna linia `error`. Pole `error` ma też ramka z decyzją `calculation_failed`, dlatego błędne linie rozpoznajemy po `kind` |
@@ -343,7 +343,7 @@ Do pierwszego prawdziwego zapisu ze stanowiska schemat może się zmieniać bez 
 
 | Tabela | Zawartość |
 |---|---|
-| `session` | Jeden wiersz: `session_id` (UUID jako tekst), `application_version`, `application_commit` (NULL, gdy nieznany), `algorithm_version` |
+| `session` | Jeden wiersz: `session_id` (UUID jako tekst), `started_at_unix_ms` (zegar komputera na początku sesji, UTC, bez wpływu na wyniki), `application_version`, `application_commit` i `application_dirty` (NULL, gdy nieznane), `application_profile` (`debug` lub `release`), `algorithm_version`, `port_name`, `baud_rate`, `dtr` (ustawienie żądane przy otwarciu), `usb_id` (np. `2341:0043`, NULL poza USB). Sesja spoza portu ma NULL we wszystkich czterech polach portu |
 | `events` | Wejścia sesji w kolejności `number` od 1 bez luk, z czasem `at_us` w mikrosekundach od początku sesji i rodzajem `kind` |
 
 | `kind` | Dodatkowe kolumny |
@@ -356,7 +356,7 @@ Do pierwszego prawdziwego zapisu ze stanowiska schemat może się zmieniać bez 
 | `command_sent` | `device_command`, `succeeded` |
 | `disconnected` | `disconnect_reason`. Zawsze ostatnie zdarzenie i znacznik zamknięcia sesji |
 
-`rejection` zawiera powód odmowy, a NULL oznacza przyjęcie. Kolumny nieużywane przez dany rodzaj mają NULL. Czytnik odrzuca plik z luką w numerach, malejącym czasem, nieciągłą pozycją bajtów albo wartością w niewłaściwej kolumnie i podaje numer zdarzenia. Plik nie ma sum kontrolnych, więc zmiana dowolnego pola na inną poprawną wartość może pozostać niewykryta. Schemat v1 zawiera same wejścia. [Wynik pierwotny](adr/0005-wynik-pierwotny.md) dodamy przed rejestracją na żywo.
+`rejection` zawiera powód odmowy, a NULL oznacza przyjęcie. Kolumny nieużywane przez dany rodzaj mają NULL. Czytnik odrzuca plik z luką w numerach, malejącym czasem, nieciągłą pozycją bajtów albo wartością w niewłaściwej kolumnie i podaje numer zdarzenia. Plik nie ma sum kontrolnych, więc zmiana dowolnego pola na inną poprawną wartość może pozostać niewykryta. Schemat v1 zawiera same wejścia. [Wynik pierwotny](adr/0005-wynik-pierwotny.md) dodamy razem z pomiarem na żywo. Do tego czasu na żywo powstają tylko nagrania bez Startu.
 
 Plik otwieramy tylko do odczytu, bez trybu `immutable`, który pomija dziennik i może pokazać niezatwierdzone zmiany. Jeśli dziennik wymaga wycofania transakcji, zgłaszamy potrzebę odzyskania i nie zmieniamy żadnego z obu plików.
 

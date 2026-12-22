@@ -1,6 +1,6 @@
-use super::columns::{CREATE_TABLES, Columns, INSERT_EVENT};
+use super::columns::{CREATE_TABLE, Columns, INSERT_EVENT};
 use super::record::{Entry, EntrySequence, Record, SessionInfo};
-use super::{APPLICATION_ID, SCHEMA_VERSION, SessionFileError};
+use super::{APPLICATION_ID, SCHEMA_VERSION, SessionFileError, metadata};
 use rusqlite::{Connection, OpenFlags, Transaction};
 use std::fs::OpenOptions;
 use std::path::Path;
@@ -27,16 +27,9 @@ impl SessionWriter {
 
         let mut sequence = EntrySequence::default();
         let transaction = connection.transaction()?;
-        transaction.execute_batch(CREATE_TABLES)?;
-        transaction.execute(
-            "INSERT INTO session VALUES (1, ?1, ?2, ?3, ?4)",
-            rusqlite::params![
-                info.id.to_string(),
-                info.application_version,
-                info.application_commit,
-                info.algorithm_version,
-            ],
-        )?;
+        transaction.execute_batch(metadata::CREATE_TABLE)?;
+        transaction.execute_batch(CREATE_TABLE)?;
+        metadata::insert(&transaction, info)?;
         let connected = Entry {
             at: Duration::ZERO,
             record: Record::Connected,

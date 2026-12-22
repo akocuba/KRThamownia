@@ -3,14 +3,7 @@ use hamownia_core::{DeviceCommand, DisconnectReason, Meters, Rejection, Rpm};
 use rusqlite::{Row, Statement};
 use std::time::Duration;
 
-pub(super) const CREATE_TABLES: &str = "
-CREATE TABLE session (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    session_id TEXT NOT NULL,
-    application_version TEXT NOT NULL,
-    application_commit TEXT,
-    algorithm_version INTEGER NOT NULL
-) STRICT;
+pub(super) const CREATE_TABLE: &str = "
 CREATE TABLE events (
     number INTEGER PRIMARY KEY,
     at_us INTEGER NOT NULL,

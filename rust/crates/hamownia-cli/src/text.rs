@@ -4,7 +4,7 @@ use hamownia_core::{
 };
 use hamownia_infrastructure::arduino_protocol::{Field, FrameError, Message};
 use hamownia_infrastructure::replay::{Mismatch, Replay, ReplayedLine};
-use hamownia_infrastructure::session_file::{Record, RecordedSession, Request};
+use hamownia_infrastructure::session_file::{ApplicationInfo, Record, RecordedSession, Request};
 use std::fmt::{self, Write};
 use std::time::Duration;
 
@@ -32,12 +32,33 @@ fn write_session(out: &mut String, recorded: &RecordedSession, replay: &Replay) 
     let session = replay.session();
     let last_at = recorded.entries.last().map(|entry| entry.at);
     let last_at = seconds(last_at.unwrap_or_default());
-    let commit = info.application_commit.as_deref().unwrap_or("nieznany");
     writeln!(out, "Sesja {}", info.id)?;
     writeln!(
         out,
-        "  Zapisana przez: wersja {}, commit {commit}, algorytm {}",
-        info.application_version, info.algorithm_version
+        "  Początek: {} UTC",
+        utc_date_time(info.started_at_unix_ms)
+    )?;
+    if let Some(port) = &info.port {
+        write!(out, "  Port: {}, {} b/s", port.name, port.baud_rate)?;
+        write!(
+            out,
+            ", DTR {}",
+            if port.dtr {
+                "włączony"
+            } else {
+                "wyłączony"
+            }
+        )?;
+        match port.usb_id {
+            Some(id) => writeln!(out, ", USB {id}")?,
+            None => writeln!(out)?,
+        }
+    }
+    writeln!(
+        out,
+        "  Zapisana przez: {}, algorytm {}",
+        describe_build(&info.application),
+        info.algorithm_version
     )?;
     match session.disconnect_reason() {
         Some(DisconnectReason::Requested) => {
@@ -234,7 +255,7 @@ fn write_counts(out: &mut String, counts: &StreamCounts, replay: &Replay) -> fmt
     )?;
     writeln!(out, "  Błędne linie: {}", counts.invalid_lines)?;
     if counts.legacy_readings > 0 {
-        let label = if replay.mixes_formats() {
+        let label = if replay.session().counts().mixes_formats() {
             "Niezgodność formatu, linie RPM/G wśród ramek rozszerzonych"
         } else {
             "Odczyty RPM/G"
@@ -305,7 +326,7 @@ fn write_line(out: &mut String, replayed: &ReplayedLine, replay: &Replay) -> fmt
             "RPM/G, {} RPM, {} g{}",
             decimal(rpm.value()),
             decimal(load.value()),
-            if replay.mixes_formats() {
+            if replay.session().counts().mixes_formats() {
                 ", niezgodność formatu"
             } else {
                 ""
@@ -391,7 +412,47 @@ fn field_name(field: Field) -> &'static str {
     }
 }
 
-fn seconds(time: Duration) -> String {
+/// The same words are used by `--version`.
+pub fn describe_build(application: &ApplicationInfo) -> String {
+    let commit = application.commit.as_deref().unwrap_or("nieznany");
+    let changes = match application.dirty {
+        Some(true) => " ze zmianami lokalnymi",
+        Some(false) => "",
+        None => ", zmiany lokalne nieznane",
+    };
+    format!(
+        "wersja {}, commit {commit}{changes}, profil {}",
+        application.version, application.profile
+    )
+}
+
+/// Calendar date and time without a time zone library. Days are counted in
+/// 400-year cycles of the Gregorian calendar, with years starting in March.
+fn utc_date_time(unix_ms: u64) -> String {
+    let total_seconds = unix_ms / 1000;
+    let (days, second) = (total_seconds / 86_400, total_seconds % 86_400);
+    let shifted = days + 719_468;
+    let (cycle, day_of_cycle) = (shifted / 146_097, shifted % 146_097);
+    let year_of_cycle =
+        (day_of_cycle - day_of_cycle / 1460 + day_of_cycle / 36_524 - day_of_cycle / 146_096) / 365;
+    let day_of_year =
+        day_of_cycle - (365 * year_of_cycle + year_of_cycle / 4 - year_of_cycle / 100);
+    let shifted_month = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
+    let month = if shifted_month < 10 {
+        shifted_month + 3
+    } else {
+        shifted_month - 9
+    };
+    let year = cycle * 400 + year_of_cycle + u64::from(month <= 2);
+    let (hour, minute) = (second / 3600, second / 60 % 60);
+    format!(
+        "{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{:02}",
+        second % 60
+    )
+}
+
+pub fn seconds(time: Duration) -> String {
     rounded(time.as_secs_f64(), 3)
 }
 
@@ -402,4 +463,23 @@ fn rounded(value: f64, places: usize) -> String {
 /// Shows every significant digit, so a value near a limit is not misleading.
 fn decimal(value: f64) -> String {
     value.to_string().replace('.', ",")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::utc_date_time;
+
+    #[test]
+    fn dates_include_leap_days_and_year_ends() {
+        for (unix_ms, expected) in [
+            (0, "1970-01-01 00:00:00"),
+            (951_782_400_000, "2000-02-29 00:00:00"),
+            (1_709_251_199_999, "2024-02-29 23:59:59"),
+            (1_709_251_200_000, "2024-03-01 00:00:00"),
+            (1_798_761_599_000, "2026-12-31 23:59:59"),
+            (1_798_761_600_000, "2027-01-01 00:00:00"),
+        ] {
+            assert_eq!(utc_date_time(unix_ms), expected);
+        }
+    }
 }

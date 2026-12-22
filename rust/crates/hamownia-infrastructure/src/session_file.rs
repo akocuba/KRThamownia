@@ -4,12 +4,16 @@
 //! SQL and library types stay inside this module.
 
 mod columns;
+mod metadata;
 mod reader;
 mod record;
 mod writer;
 
 pub use reader::{RecordedSession, read_session};
-pub use record::{Entry, EntryProblem, Record, Request, SessionId, SessionInfo, StartSettings};
+pub use record::{
+    ApplicationInfo, Entry, EntryProblem, PortInfo, Record, Request, SessionId, SessionInfo,
+    StartSettings, UsbId,
+};
 pub use writer::SessionWriter;
 
 /// "HKRT" in ASCII. Tells a session file from other SQLite databases.
@@ -29,7 +33,7 @@ pub enum SessionFileError {
     NeedsRecovery,
     /// The entry violates the order or value rules of a session.
     InvalidEntry { number: u64, problem: EntryProblem },
-    /// The session identifier or versions cannot be interpreted.
+    /// The session identifier, versions, start time or port cannot be interpreted.
     InvalidMetadata,
     /// Any other database failure, described by SQLite.
     Database(String),

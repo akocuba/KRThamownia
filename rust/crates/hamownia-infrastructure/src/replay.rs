@@ -122,13 +122,6 @@ impl Replay {
         &self.session
     }
 
-    /// A device keeps one format during a connection. RPM/G lines received along
-    /// with numbered frames are therefore a format mismatch, not usual readings.
-    pub fn mixes_formats(&self) -> bool {
-        let counts = self.session.counts();
-        counts.frames > 0 && counts.legacy_readings > 0
-    }
-
     /// Every line in stream order, including invalid ones.
     pub fn lines(&self) -> &[ReplayedLine] {
         &self.lines

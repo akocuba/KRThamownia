@@ -1,6 +1,7 @@
 //! Command line access to recorded sessions. Texts for people are in Polish,
 //! codes for scripts are in English.
 
+mod build;
 mod failure;
 mod json;
 mod text;
@@ -65,13 +66,9 @@ enum Operation {
 fn main() -> ExitCode {
     let arguments = match Arguments::try_parse() {
         Ok(arguments) => arguments,
-        Err(error)
-            if matches!(
-                error.kind(),
-                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
-            ) =>
-        {
-            return finish(&error.to_string());
+        Err(error) if error.kind() == ErrorKind::DisplayHelp => return finish(&error.to_string()),
+        Err(error) if error.kind() == ErrorKind::DisplayVersion => {
+            return finish(&format!("hamownia-cli {}", build::version()));
         }
         Err(error) => return fail(&Failure::from_arguments(&error), json_was_requested()),
     };

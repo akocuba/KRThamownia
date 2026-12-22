@@ -1,10 +1,9 @@
 use super::columns::{Columns, SELECT_EVENTS};
-use super::record::{Entry, EntrySequence, Record, SessionId, SessionInfo};
-use super::{APPLICATION_ID, SCHEMA_VERSION, SessionFileError};
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use super::record::{Entry, EntrySequence, Record, SessionInfo};
+use super::{APPLICATION_ID, SCHEMA_VERSION, SessionFileError, metadata};
+use rusqlite::{Connection, OpenFlags};
 use std::fs::File;
 use std::path::Path;
-use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecordedSession {
@@ -43,33 +42,9 @@ pub fn read_session(path: &Path) -> Result<RecordedSession, SessionFileError> {
     if found != SCHEMA_VERSION {
         return Err(SessionFileError::UnsupportedSchema { found });
     }
-    let info = read_info(&transaction)?;
+    let info = metadata::read(&transaction)?;
     let entries = read_entries(&transaction)?;
     Ok(RecordedSession { info, entries })
-}
-
-fn read_info(connection: &Connection) -> Result<SessionInfo, SessionFileError> {
-    let (id, application_version, application_commit, algorithm_version) = connection
-        .query_row(
-            "SELECT session_id, application_version, application_commit, algorithm_version
-             FROM session",
-            [],
-            |row| {
-                let id: String = row.get(0)?;
-                let algorithm_version: i64 = row.get(3)?;
-                Ok((id, row.get(1)?, row.get(2)?, algorithm_version))
-            },
-        )
-        .optional()?
-        .ok_or(SessionFileError::InvalidMetadata)?;
-    Ok(SessionInfo {
-        id: SessionId(Uuid::parse_str(&id).map_err(|_| SessionFileError::InvalidMetadata)?),
-        application_version,
-        application_commit,
-        algorithm_version: algorithm_version
-            .try_into()
-            .map_err(|_| SessionFileError::InvalidMetadata)?,
-    })
 }
 
 fn read_entries(connection: &Connection) -> Result<Vec<Entry>, SessionFileError> {

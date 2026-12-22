@@ -40,6 +40,15 @@ pub struct StreamCounts {
     pub missing: u64,
 }
 
+impl StreamCounts {
+    /// A device keeps one format during a connection. RPM/G lines received along
+    /// with numbered frames are therefore a format mismatch, not usual readings.
+    /// Use the counts of the whole session, not of a measurement.
+    pub fn mixes_formats(&self) -> bool {
+        self.frames > 0 && self.legacy_readings > 0
+    }
+}
+
 /// New frames that did not become samples.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SkippedCounts {

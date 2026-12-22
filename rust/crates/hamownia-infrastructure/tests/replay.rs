@@ -73,7 +73,7 @@ fn every_scenario_gives_the_live_results_at_any_pace_and_keeps_the_file() {
         }
 
         assert_eq!(fast, slow, "{name}");
-        assert_eq!(*fast.session(), scenario.live, "{name}");
+        assert_eq!(*fast.session(), *scenario.live(), "{name}");
         assert_eq!(fast.mismatches(), [], "{name}");
         assert_eq!(fs::read(&path).unwrap(), before, "{name}");
     }
@@ -422,7 +422,7 @@ fn handwritten_frames_have_the_layout_sent_by_the_sketches() {
     for scenario in scenarios::all().unwrap() {
         let mut stream = Vec::new();
         let mut decoder = FrameDecoder::default();
-        for entry in &scenario.entries {
+        for entry in scenario.entries() {
             let Record::BytesReceived(bytes) = &entry.record else {
                 continue;
             };

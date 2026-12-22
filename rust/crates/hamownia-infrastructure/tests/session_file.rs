@@ -9,21 +9,22 @@ use hamownia_core::{
 };
 use hamownia_infrastructure::replay::replay_session;
 use hamownia_infrastructure::session_file::{
-    Entry, EntryProblem, Record, Request, SessionFileError, SessionId, SessionInfo, SessionWriter,
-    StartSettings, read_session,
+    ApplicationInfo, Entry, EntryProblem, PortInfo, Record, Request, SessionFileError, SessionInfo,
+    SessionWriter, StartSettings, UsbId, read_session,
 };
 use rusqlite::Connection;
 use std::fs;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 fn info() -> SessionInfo {
-    SessionInfo {
-        id: SessionId::new_random(),
-        application_version: "0.1.0".to_owned(),
-        application_commit: None,
-        algorithm_version: hamownia_core::ALGORITHM_VERSION,
-    }
+    let application = ApplicationInfo {
+        version: "0.1.0".to_owned(),
+        commit: None,
+        dirty: None,
+        profile: "debug".to_owned(),
+    };
+    SessionInfo::new(application, SystemTime::now(), None)
 }
 
 fn entry(at_ms: u64, record: Record) -> Entry {
@@ -182,15 +183,29 @@ fn file_without_disconnection_is_readable_but_not_closed() {
 }
 
 #[test]
-fn commit_in_the_metadata_is_optional_and_preserved() {
+fn build_and_port_in_the_metadata_are_optional_and_preserved() {
     let directory = TestDirectory::new();
     let path = directory.file("session.krt");
-    let info = SessionInfo {
-        application_commit: Some("740a12b".to_owned()),
-        ..info()
-    };
+    assert_eq!((info().application.commit, info().port), (None, None));
+    let mut info = info();
+    info.application.commit = Some("740a12b".to_owned());
+    info.application.dirty = Some(true);
+    info.port = Some(PortInfo {
+        name: "COM3".to_owned(),
+        baud_rate: 115_200,
+        dtr: true,
+        usb_id: Some(UsbId {
+            vendor: 0x2341,
+            product: 0x0043,
+        }),
+    });
     SessionWriter::create(&path, &info).unwrap();
     assert_eq!(read_session(&path).unwrap().info, info);
+    let usb_id: String = Connection::open(&path)
+        .unwrap()
+        .query_row("SELECT usb_id FROM session", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(usb_id, "2341:0043");
 }
 
 #[test]
@@ -432,6 +447,11 @@ fn damaged_metadata_is_reported() {
         "DELETE FROM session",
         "UPDATE session SET session_id = 'x'",
         "UPDATE session SET algorithm_version = -1",
+        "UPDATE session SET started_at_unix_ms = -1",
+        "UPDATE session SET application_dirty = 2",
+        "UPDATE session SET port_name = 'COM3'",
+        "UPDATE session SET usb_id = '2341:0043'",
+        "UPDATE session SET port_name = 'COM3', baud_rate = 115200, dtr = 1, usb_id = '2341:43'",
     ]
     .into_iter()
     .enumerate()

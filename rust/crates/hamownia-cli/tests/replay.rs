@@ -9,7 +9,8 @@ mod scenarios;
 use common::TestDirectory;
 use hamownia_core::{ALGORITHM_VERSION, DeviceCommand, Meters, Rejection, Rpm};
 use hamownia_infrastructure::session_file::{
-    Entry, Record, Request, SessionId, SessionInfo, SessionWriter, StartSettings,
+    ApplicationInfo, Entry, PortInfo, Record, Request, SessionInfo, SessionWriter, StartSettings,
+    UsbId,
 };
 use scenarios::Scenario;
 use serde_json::{Value, json};
@@ -18,7 +19,7 @@ use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 struct Outcome {
     code: Option<i32>,
@@ -63,6 +64,26 @@ fn save(directory: &TestDirectory, scenario: &Scenario) -> PathBuf {
     let path = directory.file(&format!("{} ąę.krt", scenario.name));
     scenario.write(&path).unwrap();
     path
+}
+
+fn info() -> SessionInfo {
+    let application = ApplicationInfo {
+        version: "0.1.0".to_owned(),
+        commit: Some("abc1234".to_owned()),
+        dirty: Some(true),
+        profile: "release".to_owned(),
+    };
+    let port = PortInfo {
+        name: "COM3".to_owned(),
+        baud_rate: 115_200,
+        dtr: true,
+        usb_id: Some(UsbId {
+            vendor: 0x2341,
+            product: 0x0043,
+        }),
+    };
+    let started_at = SystemTime::UNIX_EPOCH + Duration::from_millis(1_709_251_199_999);
+    SessionInfo::new(application, started_at, Some(port))
 }
 
 #[test]
@@ -225,15 +246,15 @@ fn every_scenario_succeeds_even_without_measurements() {
         assert_eq!(outcome.code, Some(0), "{}", scenario.name);
         let response = outcome.json();
         let measurements = response["measurements"].as_array().unwrap();
-        assert_eq!(measurements.len(), scenario.live.measurements().len());
+        assert_eq!(measurements.len(), scenario.live().measurements().len());
     }
 }
 
 #[test]
 fn legacy_session_shows_usual_readings_and_the_rejected_start() {
     let directory = TestDirectory::new();
-    let mut scenario = scenarios::legacy().unwrap();
-    let ended = scenario.entries.pop().unwrap();
+    let mut entries = scenarios::legacy().unwrap().entries().to_vec();
+    let ended = entries.pop().unwrap();
     let rejected = |request, rejection| Entry {
         at: Duration::from_millis(350),
         record: Record::Requested {
@@ -243,11 +264,12 @@ fn legacy_session_shows_usual_readings_and_the_rejected_start() {
     };
     // The recorded decision is shown even if the current rules differ.
     let arm = Request::SetArm(Meters::new(0.6).unwrap());
-    scenario
-        .entries
-        .push(rejected(arm, Rejection::MeasurementActive));
-    scenario.entries.push(ended);
-    let file = save(&directory, &scenario);
+    entries.push(rejected(arm, Rejection::MeasurementActive));
+    entries.push(ended);
+    let file = directory.file("session.krt");
+    let mut writer = SessionWriter::create(&file, &info()).unwrap();
+    writer.append(&entries).unwrap();
+    drop(writer);
 
     let response = replay(&file, &["--json", "--details"]).json();
     let session = &response["session"];
@@ -275,8 +297,8 @@ fn legacy_session_shows_usual_readings_and_the_rejected_start() {
 
 #[test]
 fn every_difference_from_the_record_is_shown() {
-    let mut scenario = scenarios::typical().unwrap();
-    let ended = scenario.entries.pop().unwrap();
+    let mut entries = scenarios::typical().unwrap().entries().to_vec();
+    let ended = entries.pop().unwrap();
     let tare = Record::Requested {
         request: Request::Tare,
         rejection: None,
@@ -285,14 +307,12 @@ fn every_difference_from_the_record_is_shown() {
         command: DeviceCommand::ResetRpm,
         succeeded: true,
     };
-    scenario
-        .entries
-        .extend([tare, reset_sent].map(|record| Entry {
-            at: Duration::from_millis(960),
-            record,
-        }));
-    scenario.entries.push(ended);
-    let Record::Requested { request, rejection } = &mut scenario.entries[2].record else {
+    entries.extend([tare, reset_sent].map(|record| Entry {
+        at: Duration::from_millis(960),
+        record,
+    }));
+    entries.push(ended);
+    let Record::Requested { request, rejection } = &mut entries[2].record else {
         panic!("expected the Start request");
     };
     *request = Request::Start(StartSettings {
@@ -303,14 +323,10 @@ fn every_difference_from_the_record_is_shown() {
 
     let directory = TestDirectory::new();
     let file = directory.file("session.krt");
-    let info = SessionInfo {
-        id: SessionId::new_random(),
-        application_version: "0.1.0".to_owned(),
-        application_commit: Some("abc1234".to_owned()),
-        algorithm_version: 9,
-    };
+    let mut info = info();
+    info.algorithm_version = 9;
     let mut writer = SessionWriter::create(&file, &info).unwrap();
-    writer.append(&scenario.entries).unwrap();
+    writer.append(&entries).unwrap();
     drop(writer);
 
     let outcome = replay(&file, &["--json"]);
@@ -318,6 +334,23 @@ fn every_difference_from_the_record_is_shown() {
     let response = outcome.json();
     assert_eq!(response["session"]["id"], info.id.to_string());
     assert_eq!(response["session"]["application_commit"], "abc1234");
+    assert_eq!(response["session"]["application_dirty"], true);
+    assert_eq!(
+        response["session"]["started_at_unix_ms"],
+        1_709_251_199_999_u64
+    );
+    assert_eq!(
+        response["session"]["port"],
+        json!({ "name": "COM3", "baud_rate": 115_200, "dtr": true, "usb_id": "2341:0043" })
+    );
+    let text = replay(&file, &[]).stdout;
+    for expected in [
+        "  Początek: 2024-02-29 23:59:59 UTC\n",
+        "  Port: COM3, 115200 b/s, DTR włączony, USB 2341:0043\n",
+        "commit abc1234 ze zmianami lokalnymi, profil release, algorytm 9\n",
+    ] {
+        assert!(text.contains(expected), "{expected}\n{text}");
+    }
     let difference = |kind: &str, event: Value, recorded: Value, replayed: Value| json!({ "kind": kind, "event": event, "recorded": recorded, "replayed": replayed });
     assert_eq!(
         response["replay"]["mismatches"],
@@ -500,9 +533,24 @@ fn refusing_output(directory: &TestDirectory) -> Stdio {
 fn help_and_version_are_successful_calls() {
     let version = run(["--version"]);
     assert_eq!(version.code, Some(0));
-    assert_eq!(
-        version.stdout.trim_end(),
-        concat!("hamownia-cli ", env!("CARGO_PKG_VERSION"))
+    let expected = concat!(
+        "hamownia-cli wersja ",
+        env!("CARGO_PKG_VERSION"),
+        ", commit "
+    );
+    assert!(version.stdout.starts_with(expected), "{}", version.stdout);
+    let profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+    assert!(
+        version
+            .stdout
+            .trim_end()
+            .ends_with(&format!(", profil {profile}")),
+        "{}",
+        version.stdout
     );
     for (arguments, expected) in [
         (&["--help"][..], "replay"),

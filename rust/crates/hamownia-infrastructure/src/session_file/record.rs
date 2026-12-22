@@ -1,8 +1,9 @@
 use hamownia_core::{
-    Command, DeviceCommand, DisconnectReason, MIN_SAMPLE_RPM, Meters, Rejection, Rpm,
+    ALGORITHM_VERSION, Command, DeviceCommand, DisconnectReason, MIN_SAMPLE_RPM, Meters, Rejection,
+    Rpm,
 };
 use std::fmt;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 /// Identifies a session in every copy of its file.
@@ -24,10 +25,78 @@ impl fmt::Display for SessionId {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionInfo {
     pub id: SessionId,
-    pub application_version: String,
-    /// `None` when the build did not provide it.
-    pub application_commit: Option<String>,
+    /// Computer clock at time zero of the session, in UTC. It may be wrong and
+    /// never affects the results.
+    pub started_at_unix_ms: u64,
+    pub application: ApplicationInfo,
     pub algorithm_version: u32,
+    /// `None` for a session that did not come from a serial port.
+    pub port: Option<PortInfo>,
+}
+
+impl SessionInfo {
+    /// A new session under the current rules. The identifier is random.
+    pub fn new(
+        application: ApplicationInfo,
+        started_at: SystemTime,
+        port: Option<PortInfo>,
+    ) -> Self {
+        let since_epoch = started_at.duration_since(UNIX_EPOCH).unwrap_or_default();
+        Self {
+            id: SessionId::new_random(),
+            started_at_unix_ms: since_epoch.as_millis().try_into().unwrap_or(u64::MAX),
+            application,
+            algorithm_version: ALGORITHM_VERSION,
+            port,
+        }
+    }
+}
+
+/// The build of the program that wrote the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApplicationInfo {
+    pub version: String,
+    /// `None` when the build could not read it from Git.
+    pub commit: Option<String>,
+    /// Whether the build contained changes missing from the commit.
+    pub dirty: Option<bool>,
+    /// The Cargo profile family, `debug` or `release`.
+    pub profile: String,
+}
+
+/// The serial port and the settings requested when it was opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PortInfo {
+    pub name: String,
+    pub baud_rate: u32,
+    pub dtr: bool,
+    /// `None` when the system did not describe the port as a USB device.
+    pub usb_id: Option<UsbId>,
+}
+
+/// Displayed as in system tools, e.g. `2341:0043`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UsbId {
+    pub vendor: u16,
+    pub product: u16,
+}
+
+impl UsbId {
+    /// Accepts exactly the displayed form.
+    pub(super) fn parse(text: &str) -> Option<Self> {
+        let (vendor, product) = text.split_once(':')?;
+        let id = Self {
+            vendor: u16::from_str_radix(vendor, 16).ok()?,
+            product: u16::from_str_radix(product, 16).ok()?,
+        };
+        (id.to_string() == text).then_some(id)
+    }
+}
+
+impl fmt::Display for UsbId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{:04X}:{:04X}", self.vendor, self.product)
+    }
 }
 
 /// One session input. Its number in the session is its position, counted from 1.

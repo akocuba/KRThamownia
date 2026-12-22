@@ -1,24 +1,19 @@
 //! Synthetic sessions. Frames are written by hand from docs/protocol.md, the
 //! division into chunks and the disturbances belong to each scenario.
 
-use hamownia_core::{
-    ALGORITHM_VERSION, DeviceCommand, DisconnectReason, Event, MeasurementError, Meters, Session,
-};
-use hamownia_infrastructure::arduino_protocol::FrameDecoder;
+use hamownia_core::{DeviceCommand, DisconnectReason, MeasurementError, Meters, Session};
+use hamownia_infrastructure::recording::Recording;
 use hamownia_infrastructure::session_file::{
-    Entry, Record, Request, SessionFileError, SessionId, SessionInfo, SessionWriter, StartSettings,
+    ApplicationInfo, Entry, Request, SessionFileError, SessionInfo, SessionWriter,
 };
+use std::convert::Infallible;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-#[derive(Default)]
+/// Inputs passed through the same recording as those from a device.
 pub struct Scenario {
     pub name: &'static str,
-    /// Entries after the connection, with the decisions made by `live`.
-    pub entries: Vec<Entry>,
-    /// The session that received the inputs while they were being recorded.
-    pub live: Session,
-    decoder: FrameDecoder,
+    recording: Recording<Vec<Entry>>,
 }
 
 pub fn all() -> Result<[Scenario; 4], MeasurementError> {
@@ -106,56 +101,61 @@ impl Scenario {
     pub fn with_arm(name: &'static str, arm: f64) -> Result<Self, MeasurementError> {
         let mut scenario = Self {
             name,
-            ..Self::default()
+            recording: Recording::new(Vec::new()),
         };
         scenario.request(10, Request::SetArm(Meters::new(arm)?));
         Ok(scenario)
     }
 
+    /// Entries after the connection, with the decisions made by `live`.
+    pub fn entries(&self) -> &[Entry] {
+        self.recording.store()
+    }
+
+    /// The session that received the inputs while they were being recorded.
+    pub fn live(&self) -> &Session {
+        self.recording.session()
+    }
+
     pub fn receive(&mut self, at_ms: u64, bytes: &[u8]) {
-        let at = self.record(at_ms, Record::BytesReceived(bytes.to_vec()));
-        for line in self.decoder.feed(bytes) {
-            self.live.apply(at, line.event());
-        }
+        unfailing(self.recording.receive(time(at_ms), bytes));
     }
 
     pub fn start(&mut self, at_ms: u64) {
-        let settings = StartSettings::current(self.live.arm());
-        self.request(at_ms, Request::Start(settings));
+        let _decision = unfailing(self.recording.start(time(at_ms)));
     }
 
     pub fn request(&mut self, at_ms: u64, request: Request) {
-        let outcome = self
-            .live
-            .execute(Duration::from_millis(at_ms), request.command());
-        let rejection = outcome.err();
-        self.record(at_ms, Record::Requested { request, rejection });
+        let _decision = unfailing(self.recording.request(time(at_ms), request));
     }
 
     pub fn sent(&mut self, at_ms: u64, command: DeviceCommand, succeeded: bool) {
-        let at = self.record(at_ms, Record::CommandSent { command, succeeded });
-        self.live
-            .apply(at, Event::CommandSent { command, succeeded });
+        unfailing(self.recording.command_sent(time(at_ms), command, succeeded));
     }
 
     pub fn disconnect(&mut self, at_ms: u64, reason: DisconnectReason) {
-        let at = self.record(at_ms, Record::Disconnected(reason));
-        self.live.apply(at, Event::Disconnected(reason));
+        unfailing(self.recording.disconnect(time(at_ms), reason));
     }
 
     pub fn write(&self, path: &Path) -> Result<(), SessionFileError> {
-        let info = SessionInfo {
-            id: SessionId::new_random(),
-            application_version: env!("CARGO_PKG_VERSION").to_owned(),
-            application_commit: None,
-            algorithm_version: ALGORITHM_VERSION,
+        let application = ApplicationInfo {
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            commit: None,
+            dirty: None,
+            profile: "debug".to_owned(),
         };
-        SessionWriter::create(path, &info)?.append(&self.entries)
+        let info = SessionInfo::new(application, SystemTime::now(), None);
+        SessionWriter::create(path, &info)?.append(self.entries())
     }
+}
 
-    fn record(&mut self, at_ms: u64, record: Record) -> Duration {
-        let at = Duration::from_millis(at_ms);
-        self.entries.push(Entry { at, record });
-        at
+fn time(ms: u64) -> Duration {
+    Duration::from_millis(ms)
+}
+
+fn unfailing<T>(result: Result<T, Infallible>) -> T {
+    match result {
+        Ok(value) => value,
+        Err(never) => match never {},
     }
 }

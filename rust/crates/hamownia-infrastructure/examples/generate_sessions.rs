@@ -16,7 +16,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         scenario
             .write(&path)
             .map_err(|error| format!("{error:?}"))?;
-        let measurements = scenario.live.measurements().len();
+        let measurements = scenario.live().measurements().len();
         println!("{} (measurements: {measurements})", path.display());
     }
     Ok(())

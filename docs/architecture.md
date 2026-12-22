@@ -61,7 +61,7 @@ Wybrana biblioteka trafia do manifestu pakietu dopiero wraz z pierwszą funkcją
 | Pakiet lub obszar | Biblioteki i ich rola |
 |---|---|
 | `hamownia-core` | Obliczenia i stan korzystają ze standardowej biblioteki Rusta. `thiserror` pomaga implementować standardowe kontrakty typowanych błędów w pakietach, które ich potrzebują. |
-| `hamownia-infrastructure` | `serialport` do synchronicznej obsługi portu i wyszukiwania urządzeń, `rusqlite` z opcją `bundled` do plików sesji, `serde` i `toml` do ustawień. |
+| `hamownia-infrastructure` | `serialport` do synchronicznej obsługi portu i wyszukiwania urządzeń, `rusqlite` z opcją `bundled` do plików sesji, `uuid` do `SessionId`, `serde` i `toml` do ustawień. |
 | `hamownia-desktop` | `eframe` do uruchomienia okna, `egui` do interakcji i `egui_plot` do wykresów. |
 | `hamownia-cli` | `clap` z opcją `derive` do argumentów, `serde` i `serde_json` do odpowiedzi. `try_parse()` umożliwia obsługę błędów zgodnie z kontraktem CLI. Pomoc i wyświetlenie wersji to poprawne wywołania. |
 | Logi obu programów | `tracing` rejestruje zdarzenia z polami, `tracing-subscriber` filtruje i formatuje wpisy, `tracing-appender` odpowiada za pliki i rotację. Konfigurację inicjujemy przy uruchomieniu programu. |
@@ -337,7 +337,7 @@ stateDiagram-v2
 
 Diagram przedstawia aktywność pomiaru. Historia zachowuje każdy zakończony lub przerwany pomiar, także bez próbek. Sposób zakończenia i liczba przyjętych próbek to odrębne informacje.
 
-- **Przed Startem.** W protokole z repozytorium wymagamy połączenia, świeżej ramki ze stanem OK i poprawnej konfiguracji, w tym dodatniej, skończonej długości ramienia. Samo potwierdzenie tary nie wystarcza. Próg RPM nie blokuje Startu. Odbiór starszej ramki RPM/G potwierdza komunikację, ale nie wystarcza do potwierdzenia gotowości.
+- **Przed Startem.** W protokole z repozytorium wymagamy połączenia, ramki ze stanem OK odebranej mniej niż 1000 ms przed Startem (wartość do weryfikacji na stanowisku) bez późniejszej STALE, TARING, tary ani resetu RPM oraz poprawnej konfiguracji, w tym dodatniej, skończonej długości ramienia. Samo potwierdzenie tary nie wystarcza. Próg RPM nie blokuje Startu. Odbiór starszej ramki RPM/G potwierdza komunikację, ale nie wystarcza do potwierdzenia gotowości.
 - **Start.** Operator rozpoczyna nowy pomiar. Ustalamy na jego czas długość ramienia, próg RPM, regułę znaku, parametry filtrów, współczynniki i wersję algorytmu. Blokujemy tarowanie i reset RPM do zakończenia pomiaru.
 - **Dobór próbek.** Wariant zgodny z Pythonem przyjmuje poprawne odczyty od 300 RPM włącznie. Spadek poniżej progu nie kończy pomiaru. Zachowujemy także odczyty poniżej progu, aby porównać wpływ różnych progów na tych samych danych. Docelową wartość zweryfikujemy na stanowisku.
 - **Przerwa w danych.** Przy braku świeżego odczytu HX711 lub sekundzie ciszy portu (wartość do weryfikacji na stanowisku) ostrzegamy operatora i oznaczamy nieaktualne wskazania. Pomiar trwa. Sama cisza nie kończy pomiaru. Nie dodajemy zastępczych próbek ani nie łączymy wykresu przez lukę. Po powrocie poprawnych danych wznawiamy przyjmowanie próbek.
@@ -390,7 +390,7 @@ Po potwierdzeniu zgodności z Pythonem przeprowadzimy [eksperyment z częstotliw
 
 Zachowujemy dwa źródła czasu. Komputer rejestruje odbiór porcji bajtów i działania operatora na wspólnej osi czasu od początku sesji. Zachowujemy również czas urządzenia, gdy występuje w ramce. W [firmware](../hamownia_arduino_gotowy/hamownia_arduino_gotowy.ino) pole MS dla OK dotyczy pozyskania odczytu, a dla TARING i STALE chwili przygotowania ramki. Zegary mają różne początki, więc różnica ich bezwzględnych wskazań nie wyznacza opóźnienia transmisji.
 
-Czas pomiaru wyliczamy. W wariancie zgodnym z [Pythonem](../hamownia.py) pierwsza poprawnie rozpoznana ramka z MS po Starcie ustala początkowy odstęp według czasu komputera, jeszcze przed oceną stanu czujnika i progu RPM. Dalej dodajemy różnice MS z uwzględnieniem zawinięcia licznika. Dla starszego protokołu korzystamy z czasu komputera względem Startu. Przy odtwarzaniu używamy zapisanych czasów zdarzeń.
+Czas pomiaru wyliczamy. W wariancie zgodnym z [Pythonem](../hamownia.py) pierwsza poprawnie rozpoznana ramka z MS po Starcie ustala początkowy odstęp według czasu komputera, jeszcze przed oceną stanu czujnika i progu RPM. Odstępstwem od Pythona jest identyczna powtórka ostatniej ramki poprzedniego pomiaru, która zostaje w diagnostyce sesji i nie ustala zegara. Dalej dodajemy różnice MS z uwzględnieniem zawinięcia licznika. Dla starszego protokołu korzystamy z czasu komputera względem Startu. Przy odtwarzaniu używamy zapisanych czasów zdarzeń.
 
 Test odtwarzania powinien objąć trzy poprawne ramki odebrane razem, z MS równym 1000, 1200 i 1400. Jeżeli pierwsza trafiła do aplikacji 0,6 s po Starcie, oczekiwane czasy pomiaru to 0,6 s, 0,8 s i 1,0 s niezależnie od tempa odtwarzania.
 
@@ -468,11 +468,11 @@ Operator może nadać pomiarowi nazwę i dodać notatkę o zmianach w silniku. A
 
 Operator wybiera dwa pomiary z jednej lub różnych sesji i ogląda moment oraz moc względem RPM na wspólnym wykresie. Porównanie zakończonych pomiarów działa bez Arduino. Można też nałożyć bieżący pomiar na wynik wcześniejszego pomiaru. Przy różnych algorytmach lub ustawieniach przetwarzania aplikacja ostrzega o możliwym wpływie na przebiegi i pozwala kontynuować. To samo ostrzeżenie obejmuje znane, istotne różnice w sposobie pomiaru, np. zmianę uśredniania RPM. Sama zmiana oznaczenia modelu czujnika lub brak metadanych nie potwierdza takiej różnicy.
 
-W pilocie zapis i porównanie zapewniają pliki sesji z wynikami pomiarów. Import i eksport CSV pozostają poza zakresem. Porównanie implementacji wykorzystuje wspólne pliki sesji, w tym dane z symulatora oraz rzeczywiste zakłócenia ze stanowiska.
+W pilocie zapis i porównanie zapewniają pliki sesji z wynikami pomiarów. Import i eksport CSV pozostają poza zakresem. Porównanie implementacji wykorzystuje wspólne pliki sesji z [typowymi poprawnymi danymi](adr/0011-zakres-porownania-z-pythonem.md).
 
 ## Weryfikacja wyników
 
-- **Zgodność z Pythonem.** Obie implementacje przetwarzają ten sam plik sesji przy tych samych ustawieniach. Rozbieżności oceniamy według [kryteriów pilota](kryteria-pilota.md).
+- **Zgodność z Pythonem.** Obie implementacje przetwarzają ten sam plik sesji z typowymi poprawnymi danymi przy tych samych ustawieniach. Rozbieżności oceniamy według [kryteriów pilota](kryteria-pilota.md).
 - **Poprawność fizyczna.** Wzory, jednostki i wyniki sprawdzamy także na niezależnie wyznaczonych przykładach. Obie implementacje mogą dzielić ten sam błąd. Zgodność obliczeń nie potwierdza kalibracji stanowiska.
 
 ### Poziomy testów
@@ -482,7 +482,7 @@ W pilocie zapis i porównanie zapewniają pliki sesji z wynikami pomiarów. Impo
 - Testy całego procesu uruchamiają CLI i sprawdzają wynik, JSON, kody zakończenia, komunikaty oraz zachowanie pliku źródłowego.
 - Próby sprzętowe obejmują Arduino z symulatorem, docelowy firmware oraz rzeczywiste stanowisko. Oddzielnie oceniamy komunikację i poprawność fizyczną wskazań.
 
-Test regresyjny umieszczamy na poziomie, który odtwarza błąd. [Zasady poprawek](../AGENTS.md#poprawki-błędów) wymagają sprawdzenia, czy test wykrywa właściwy problem, gdy można to wykonać. W repozytorium utrzymujemy niewielkie sesje referencyjne, początkowo syntetyczne, później także wybrane fragmenty rzeczywistych sesji. Przypadki obejmują przebieg prawidłowy, ujemne obciążenie, skoki RPM, uszkodzone i brakujące ramki, przerwanie pomiaru oraz restart urządzenia.
+Test regresyjny umieszczamy na poziomie, który odtwarza błąd. [Zasady poprawek](../AGENTS.md#poprawki-błędów) wymagają sprawdzenia, czy test wykrywa właściwy problem, gdy można to wykonać. W repozytorium utrzymujemy niewielkie sesje referencyjne, początkowo syntetyczne, później także wybrane fragmenty rzeczywistych sesji. Sesje syntetyczne przechowujemy jako opisy scenariuszy w kodzie testów, a pliki `.krt` generuje z nich aktualny zapis sesji w katalogu tymczasowym. Ramki obu formatów przygotowujemy ręcznie według [protokołu](protocol.md#formaty-bez-jawnego-numeru-wersji), a podział na porcje i celowe zakłócenia dodaje kod scenariusza. Test porównuje format ramek rozszerzonych z wyjściem szkiców uruchamianych na komputerze przez `tests/firmware/simulate.cpp`. Symulacja nie sprawdza wyznaczania RPM z impulsów Halla ani podziału bajtów na porcje przez port na Windows. Przypadki obejmują przebieg prawidłowy, ujemne obciążenie, skoki RPM, uszkodzone i brakujące ramki, przerwanie pomiaru oraz restart urządzenia.
 
 ### Testy właściwości i awarii
 
@@ -494,9 +494,9 @@ Raport pokrycia kodu testami służy do wyszukiwania pominiętych przypadków, s
 
 ### Porównanie próbka po próbce
 
-Planowane narzędzie odtwarzające po stronie Pythona korzysta z istniejącego parsera, reguł przyjmowania próbek i obliczeń. Dostarcza z pliku `.krt` oryginalne porcje bajtów i działania operatora w zapisanej kolejności. Zegar sesji zastępuje odczyty bieżącego czasu już przed Startem. Obie implementacje otrzymują te same wejścia i ustawienia. Raport identyfikuje wersję kodu Pythona, wersję algorytmu Rusta i pierwszą rozbieżność wraz z obiema wartościami oraz zdarzeniem źródłowym.
+Planowany skrypt odtwarzający po stronie Pythona jest tymczasowy, uruchamiany ręcznie i służy wyłącznie ocenie zgodności przed decyzją o zastąpieniu Pythona. Po tej decyzji go usuwamy. Uruchamia niezmieniony `hamownia.py` z atrapami okna i portu, tak jak testy w `tests/test_desktop.py`, i podmienia odczyt bieżącego czasu. Korzysta w ten sposób z istniejącego parsera, reguł przyjmowania próbek i obliczeń. Dostarcza z pliku `.krt` oryginalne porcje bajtów i działania operatora w zapisanej kolejności. Zegar sesji zastępuje odczyty bieżącego czasu już przed Startem. Obie implementacje otrzymują te same wejścia i ustawienia. Raport identyfikuje wersję kodu Pythona, wersję algorytmu Rusta i pierwszą rozbieżność wraz ze zdarzeniem źródłowym, zakresem bajtów, polem i obiema wartościami albo stroną, po której brakuje próbki.
 
-W zakresie wspólnym sprawdzamy dokładnie liczbę i kolejność próbek, numery ramek, stany i decyzje o przyjęciu. Porównujemy również RPM, obciążenie, czas, siłę, moment, moc oraz maksima i ich próbki źródłowe. Dla wyników zmiennoprzecinkowych stosujemy tolerancje zależne od wielkości przed zaokrągleniem do prezentacji. Weryfikujemy je na sesjach referencyjnych i docelowych platformach. Osobno dokumentujemy uzasadnione różnice.
+Zakres wspólny obejmuje tylko typowe poprawne dane zgodnie z [ADR-0011](adr/0011-zakres-porownania-z-pythonem.md). Zakłócenia, utratę ramek, duplikaty, awarie i urwane pliki sprawdzają trwałe testy Rusta. W zakresie wspólnym sprawdzamy dokładnie liczbę i kolejność próbek, numery ramek, stany i decyzje o przyjęciu. Porównujemy również RPM, obciążenie, czas, siłę, moment, moc oraz maksima i ich próbki źródłowe. Dla wyników zmiennoprzecinkowych stosujemy tolerancje zależne od wielkości przed zaokrągleniem do prezentacji. Weryfikujemy je na sesjach referencyjnych i docelowych platformach. Osobno dokumentujemy uzasadnione różnice.
 
 Niezależne testy wzorów sprawdzają jednostki i wartości odniesienia. Przy stałej sile podwojenie ramienia podwaja moment. Przy stałym momencie podwojenie RPM podwaja moc. Zerowy moment lub zerowe RPM dają zerową moc. Regułę dla zera testujemy bezpośrednio w obliczeniach, niezależnie od progu przyjęcia próbki.
 

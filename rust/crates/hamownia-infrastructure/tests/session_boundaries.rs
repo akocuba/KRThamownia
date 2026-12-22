@@ -1,8 +1,6 @@
 //! Start and Stop placed around the LF of one frame, from raw bytes to samples.
 
-use hamownia_core::{
-    Command, DeviceFrame, Event, LoadStatus, MeasurementStatus, Meters, Rejection, Session,
-};
+use hamownia_core::{Command, MeasurementStatus, Meters, Rejection, Session};
 use hamownia_infrastructure::arduino_protocol::FrameDecoder;
 use std::time::Duration;
 
@@ -26,15 +24,8 @@ fn replay(inputs: &[Input]) -> Session {
         let at = Duration::from_millis(10 * index as u64);
         match input {
             Bytes(chunk) => {
-                // Invalid lines never reach the core, so they cannot renew readiness.
-                for reading in decoder.feed(chunk).into_iter().flatten() {
-                    let frame = DeviceFrame {
-                        rpm: reading.rpm,
-                        load: LoadStatus::Fresh(reading.load),
-                        device_ms: reading.device_ms,
-                        sequence: reading.sequence,
-                    };
-                    session.apply(at, Event::FrameReceived(frame));
+                for line in decoder.feed(chunk) {
+                    session.apply(at, line.event());
                 }
             }
             Order(command) => {
@@ -122,13 +113,10 @@ fn stop_after_lf_keeps_the_sample() {
 
 #[test]
 fn invalid_line_does_not_make_the_device_ready() {
-    let mut decoder = FrameDecoder::default();
-    let results = decoder.feed(b"RPM:3000.0;G:x;MS:1200;SEQ:5;STATE:OK\r\n");
-    assert!(results.iter().all(Result::is_err));
-
     let mut session = replay(&[arm(), Bytes(b"RPM:3000.0;G:x;MS:1200;SEQ:5;STATE:OK\r\n")]);
     assert_eq!(
         session.execute(Duration::from_millis(20), Command::Start),
         Err(Rejection::NoFreshReading)
     );
+    assert_eq!(session.counts().invalid_lines, 1);
 }

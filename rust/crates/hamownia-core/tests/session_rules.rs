@@ -2,7 +2,7 @@
 #![cfg(test)]
 
 use hamownia_core::{
-    Command, DeviceCommand, DeviceFrame, DisconnectReason, Effect, Event, FrameDecision,
+    ByteRange, Command, DeviceCommand, DeviceFrame, DisconnectReason, Effect, Event, FrameDecision,
     FrameReport, Grams, LoadStatus, MeasurementError, MeasurementStatus, Meters, Rejection, Rpm,
     Session,
 };
@@ -31,8 +31,14 @@ fn fresh(grams: f64) -> LoadStatus {
     LoadStatus::Fresh(Grams::new(grams).unwrap())
 }
 
+/// The byte position is irrelevant to the rules tested here.
+fn frame_event(frame: DeviceFrame) -> Event {
+    let source = ByteRange { start: 0, end: 1 };
+    Event::FrameReceived { frame, source }
+}
+
 fn receive(session: &mut Session, at: u64, frame: DeviceFrame) -> FrameReport {
-    session.apply(ms(at), Event::FrameReceived(frame)).unwrap()
+    session.apply(ms(at), frame_event(frame)).unwrap()
 }
 
 /// Receives a fresh reading and returns only the decision.
@@ -531,7 +537,7 @@ fn disconnection_ends_the_measurement_and_the_session() {
         assert_eq!(measurement.samples().len(), 1);
         assert_eq!(session.disconnect_reason(), Some(reason));
 
-        let late = Event::FrameReceived(frame(3000.0, fresh(LOAD), 1400, 6));
+        let late = frame_event(frame(3000.0, fresh(LOAD), 1400, 6));
         assert_eq!(session.apply(ms(310), late), None);
         for command in [Command::Start, Command::Stop, Command::Tare] {
             assert_eq!(

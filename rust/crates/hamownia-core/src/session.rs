@@ -1,4 +1,4 @@
-use crate::measurement::{Measurement, MeasurementStatus, StreamCounts};
+use crate::measurement::{Measurement, MeasurementStatus, Sample, StreamCounts};
 use crate::readiness::Readiness;
 use crate::{
     CalculatedReading, EvaluatedReading, Grams, MeasurementError, Meters, Rpm, evaluate_reading,
@@ -22,7 +22,15 @@ pub enum Command {
 /// An observed fact.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Event {
-    FrameReceived(DeviceFrame),
+    FrameReceived {
+        frame: DeviceFrame,
+        source: ByteRange,
+    },
+    /// A reading in the RPM/G format, which carries no counters or load status.
+    /// It is only counted and does not affect readiness or a measurement.
+    LegacyReadingReceived,
+    /// A line that could not be interpreted.
+    InvalidLineReceived,
     /// The result of carrying out [`Effect::Send`]. Success only means that the
     /// bytes were written, not that the device completed the operation.
     /// Report it before any bytes received after the write. A confirmation
@@ -81,6 +89,14 @@ pub enum LoadStatus {
     Fresh(Grams),
     Stale,
     Taring,
+}
+
+/// Position of one line in the bytes received since the session began,
+/// including its terminator. `end` is exclusive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ByteRange {
+    pub start: u64,
+    pub end: u64,
 }
 
 /// The session's assessment of one frame.
@@ -170,14 +186,22 @@ impl Session {
         }
     }
 
-    /// Records a fact. Returns a report for a received frame only.
+    /// Records a fact. Returns a report for a numbered frame only.
     /// Facts reported after disconnecting are ignored.
     pub fn apply(&mut self, at: Duration, event: Event) -> Option<FrameReport> {
         if self.disconnected.is_some() {
             return None;
         }
         match event {
-            Event::FrameReceived(frame) => return Some(self.receive_frame(at, frame)),
+            Event::FrameReceived { frame, source } => {
+                return Some(self.receive_frame(at, frame, source));
+            }
+            Event::LegacyReadingReceived => {
+                self.count_unnumbered_line(|counts| &mut counts.legacy_readings);
+            }
+            Event::InvalidLineReceived => {
+                self.count_unnumbered_line(|counts| &mut counts.invalid_lines);
+            }
             Event::CommandSent { command, succeeded } => {
                 self.readiness.finish_sending(command, succeeded);
             }
@@ -218,7 +242,12 @@ impl Session {
         }
     }
 
-    fn receive_frame(&mut self, at: Duration, frame: DeviceFrame) -> FrameReport {
+    fn receive_frame(
+        &mut self,
+        at: Duration,
+        frame: DeviceFrame,
+        source: ByteRange,
+    ) -> FrameReport {
         let continuity = self.compare_with_previous(&frame);
         self.update_readiness(at, &frame, &continuity);
         let evaluation = self.evaluate(&frame);
@@ -249,7 +278,14 @@ impl Session {
                 self.counts.missing += u64::from(missing);
                 match self.active_measurement() {
                     Some(measurement) => {
-                        measurement.receive_new_frame(at, &frame, device_step, missing, evaluation)
+                        let elapsed = measurement.accept_frame(at, device_step, missing);
+                        measurement.assess(evaluation, |reading| Sample {
+                            elapsed,
+                            reading,
+                            device_ms: frame.device_ms,
+                            sequence: frame.sequence,
+                            source,
+                        })
                     }
                     None => FrameDecision::OutsideMeasurement,
                 }
@@ -309,6 +345,13 @@ impl Session {
         *counter(&mut self.counts) += 1;
         if let Some(measurement) = self.active_measurement().filter(|m| m.has_clock()) {
             measurement.counts.frames += 1;
+            *counter(&mut measurement.counts) += 1;
+        }
+    }
+
+    fn count_unnumbered_line(&mut self, counter: fn(&mut StreamCounts) -> &mut u64) {
+        *counter(&mut self.counts) += 1;
+        if let Some(measurement) = self.active_measurement() {
             *counter(&mut measurement.counts) += 1;
         }
     }

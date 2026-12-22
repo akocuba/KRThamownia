@@ -1,4 +1,4 @@
-use crate::session::{DeviceFrame, FrameDecision};
+use crate::session::{ByteRange, FrameDecision};
 use crate::{CalculatedReading, EvaluatedReading, MeasurementError, Meters};
 use std::time::Duration;
 
@@ -19,12 +19,18 @@ pub struct Sample {
     pub reading: CalculatedReading,
     pub device_ms: u32,
     pub sequence: u32,
+    /// The frame's bytes in the session stream.
+    pub source: ByteRange,
 }
 
-/// Frames received in a session or a measurement and problems with their numbering.
+/// Lines received in a session or a measurement and problems with their numbering.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct StreamCounts {
+    /// Frames with a sequence number.
     pub frames: u64,
+    /// Readings in the RPM/G format.
+    pub legacy_readings: u64,
+    pub invalid_lines: u64,
     /// Identical repetitions of the previous frame.
     pub repeated: u64,
     /// Frames reusing the previous sequence number with different content.
@@ -80,21 +86,27 @@ impl Measurement {
         self.status = status;
     }
 
-    /// Advances the clock before assessing the frame, so frames without a sample
-    /// also keep the measurement time.
-    pub(crate) fn receive_new_frame(
+    /// Counts a new frame and returns its measurement time. Frames that do not
+    /// become samples also advance the clock.
+    pub(crate) fn accept_frame(
         &mut self,
         at: Duration,
-        frame: &DeviceFrame,
         device_step: Duration,
         missing: u32,
-        evaluation: Option<Result<EvaluatedReading, MeasurementError>>,
-    ) -> FrameDecision {
+    ) -> Duration {
         self.counts.frames += 1;
         if self.has_clock() {
             self.counts.missing += u64::from(missing);
         }
-        let elapsed = self.advance_clock(at, device_step);
+        self.advance_clock(at, device_step)
+    }
+
+    /// Stores a sample or counts the reason for skipping the frame.
+    pub(crate) fn assess(
+        &mut self,
+        evaluation: Option<Result<EvaluatedReading, MeasurementError>>,
+        build_sample: impl FnOnce(CalculatedReading) -> Sample,
+    ) -> FrameDecision {
         match evaluation {
             None => {
                 self.skipped.load_unavailable += 1;
@@ -110,12 +122,7 @@ impl Measurement {
                     FrameDecision::BelowThreshold
                 }
                 Some(&reading) => {
-                    self.add_sample(Sample {
-                        elapsed,
-                        reading,
-                        device_ms: frame.device_ms,
-                        sequence: frame.sequence,
-                    });
+                    self.add_sample(build_sample(reading));
                     FrameDecision::Sampled
                 }
             },

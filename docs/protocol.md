@@ -48,6 +48,21 @@ Oba szkice ignorują pojedynczy bajt `V`. Tekst `VERSION?` zawiera `R` i wywoła
 
 Szkice wysyłają `RPM` i `G` z jednym miejscem po kropce. Odbiornik `FrameDecoder` przyjmuje również inne zapisy skończonych liczb akceptowane przez `f64::from_str`, w tym liczby całkowite i zapis wykładniczy. Przykładowo `RPM:3e3;G:-1000` i `RPM:3000.0;G:-1000.0` dają te same wartości. RPM musi być nieujemne. Znak obciążenia pozostaje zachowany. Liczniki `MS` i `SEQ` nadal wymagają liczb całkowitych z zakresu `u32`.
 
+### Linie rozpoznawane przez odbiornik Rust
+
+Tabela podaje treść linii przed zakończeniem i wynik `FrameDecoder`.
+
+| Linia | Zakończenie | Wynik |
+|---|---|---|
+| Pięć pól w kolejności szkicu, `STATE` równe OK, STALE lub TARING | CR LF | Ramka. Przy STALE i TARING obciążenie jest niedostępne, a wartość zastępcza G pominięta |
+| `TARE_OK`, `RPM_RESET_OK` | CR LF | Potwierdzenie polecenia |
+| Dokładnie `RPM` i `G` | LF lub CR LF | Odczyt RPM/G, tylko do diagnostyki |
+| Każda inna | Dowolne | Błąd z przyczyną |
+
+Samo LF dopuszczamy tylko dla RPM/G, bo nie znamy zakończenia linii w firmware tej płytki. Uszkodzona ramka rozszerzona, w której zostało coś poza polami RPM i G, jest błędem. Ramki uciętej w wartości G lub tuż po niej nie da się odróżnić od RPM/G, dlatego odczyt RPM/G nigdy nie daje próbki ani gotowości do Startu.
+
+Każda linia wskazuje zakres swoich bajtów w strumieniu odebranym od początku sesji, razem z zakończeniem. Przykładowo linia `TARE_OK` zakończona CR LF na początku strumienia zajmuje bajty od 0 do 8. Bajty odebrane po ostatnim LF pozostają niedokończoną linią.
+
 ### Granice zgodności z Pythonem
 
 Jedno wywołanie odczytu portu może dostarczyć fragment linii lub kilka linii. Python składa fragmenty do LF i pomija linie dłuższe niż 256 bajtów przed LF. To ograniczenie obecnego parsera. Zapis sesji zachowuje wszystkie odebrane porcje przed interpretacją. Jeśli pojawia się którekolwiek z pól MS, SEQ lub STATE, Python wymaga kompletu trzech pól.

@@ -11,7 +11,7 @@ pub use calculation::{Calculation, Force, Power, Torque, calculate};
 pub use evaluation::{CalculatedReading, EvaluatedReading, evaluate_reading};
 pub use measurement::{Measurement, MeasurementStatus, Sample, SkippedCounts, StreamCounts};
 pub use session::{
-    Command, DeviceCommand, DeviceFrame, DisconnectReason, Effect, Event, FrameDecision,
+    ByteRange, Command, DeviceCommand, DeviceFrame, DisconnectReason, Effect, Event, FrameDecision,
     FrameReport, LoadStatus, Rejection, Session,
 };
 pub use units::{Grams, Meters, Rpm};

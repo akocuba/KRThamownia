@@ -241,13 +241,14 @@ Testy obejmują pakiet bez połączenia, kopię otwartej sesji po Stop, odmowę 
 
 ## CLI i automatyzacja
 
-`hamownia-cli` udostępnia przypadki użycia stopniowo, wraz z implementacją wspólnych bibliotek. Działają `devices`, `probe`, `record` i `replay`. Pozostałe są planowane.
+`hamownia-cli` udostępnia przypadki użycia stopniowo, wraz z implementacją wspólnych bibliotek. Działają `devices`, `probe`, `record`, `recover` i `replay`. Pozostałe są planowane.
 
 | Polecenie | Zadanie |
 |---|---|
 | `devices` | Lista portów i urządzeń |
 | `probe` | Sprawdzenie urządzenia i protokołu |
 | `record` | Rejestracja sesji na żywo |
+| `recover` | Czytelna kopia przerwanego nagrania |
 | `inspect` | Odczyt metadanych i spisu pomiarów |
 | `replay` | Odtworzenie zdarzeń według zapisanej kolejności i czasu |
 | `analyze` | Ponowne obliczenia wybranym algorytmem |
@@ -309,6 +310,16 @@ W JSON odpowiedź `devices` ma pole `ports`, `probe` pole `probe`, a `record` po
 | `probe.line_ending` | `crlf`, `lf`, `null` przy różnych |
 
 Testy procesu używają programu `examples/test_port.rs`. To te same polecenia, ale z portami opisanymi w plikach tekstowych. Wydawany program nie zawiera portu testowego.
+
+### Odzyskiwanie przerwanego nagrania
+
+```text
+hamownia-cli recover PLIK KOPIA [--json]
+```
+
+Proces przerwany podczas zatwierdzania porcji zostawia dziennik `-journal` z niedokończoną transakcją. `replay` zgłasza wtedy `recovery_required`. `recover` kopiuje oba pliki, wycofuje transakcję w kopii i sprawdza ją tak jak `replay`. Dopiero wtedy kopia dostaje podaną nazwę, wcześniej ma końcówkę `.partial`. Oryginał i dziennik pozostają bez zmian. Czytelny plik, także właśnie nagrywany, daje zwykłą spójną kopię.
+
+Istniejąca kopia, jej dziennik lub plik `.partial` to `file_exists` i kod 3, bez zmiany tych plików. W JSON pole `recovery` zawiera `source`, `file`, `rolled_back` (czy wycofano transakcję), `events`, `last_event_us` i `closed`.
 
 ### Odpowiedź `replay`
 
@@ -380,9 +391,9 @@ Test przenosi poprawnie zamknięty plik do pustego katalogu pod inną nazwą i s
 
 ### Obsługa SQLite
 
-Moduł `session_file` w `hamownia-infrastructure` korzysta z synchronicznej biblioteki `rusqlite` z opcją `bundled`. SQLite kompilujemy razem z aplikacją. Środowisko budowania na Windows potrzebuje kompilatora C, a stanowisko operatora nie wymaga osobnej instalacji SQLite. Zapytania SQL i typy biblioteki pozostają wewnątrz adaptera.
+Moduł `session_file` w `hamownia-infrastructure` korzysta z synchronicznej biblioteki `rusqlite` z opcją `bundled`. SQLite kompilujemy razem z aplikacją. Środowisko budowania na Windows potrzebuje kompilatora C, a stanowisko operatora nie wymaga osobnej instalacji SQLite. Bibliotekę wykonawczą C dołączamy statycznie (`rust/.cargo/config.toml`), więc nie wymaga też pakietu Visual C++. Zapytania SQL i typy biblioteki pozostają wewnątrz adaptera.
 
-W pilocie używamy `PRAGMA journal_mode = DELETE`. Podczas zapisu SQLite może utworzyć obok pliku sesji dziennik `-journal`. Po awarii otwieramy bazę w miejscu wraz z zachowanym dziennikiem, aby SQLite mogło wycofać niedokończoną transakcję. Na każdym połączeniu zapisującym ustawiamy `PRAGMA synchronous = FULL`. SQLite odpowiada za synchronizację danych i dziennika. Na Windows sprawdzimy koszt zatwierdzenia transakcji i wpływ na kolejkę zapisu. Porównanie z `NORMAL` ma sens, jeśli pomiary wykażą problem z wydajnością.
+W pilocie używamy `PRAGMA journal_mode = DELETE`. Podczas zapisu SQLite może utworzyć obok pliku sesji dziennik `-journal`. Po awarii kopiujemy bazę razem z dziennikiem, a SQLite wycofuje niedokończoną transakcję w kopii. Na każdym połączeniu zapisującym ustawiamy `PRAGMA synchronous = FULL`. SQLite odpowiada za synchronizację danych i dziennika. Na Windows sprawdzimy koszt zatwierdzenia transakcji i wpływ na kolejkę zapisu. Porównanie z `NORMAL` ma sens, jeśli pomiary wykażą problem z wydajnością.
 
 Pole `PRAGMA application_id` zawiera stały znacznik pliku sesji `0x484B5254` (HKRT w ASCII). Sprawdzamy go przed wersją schematu. Baza SQLite bez tego znacznika nie jest plikiem sesji, także gdy ma taki sam numer wersji. Znacznik nie zmienia się razem ze schematem.
 
@@ -409,7 +420,7 @@ Do pierwszego prawdziwego zapisu ze stanowiska schemat może się zmieniać bez 
 
 `rejection` zawiera powód odmowy, a NULL oznacza przyjęcie. Kolumny nieużywane przez dany rodzaj mają NULL. Czytnik odrzuca plik z luką w numerach, malejącym czasem, nieciągłą pozycją bajtów albo wartością w niewłaściwej kolumnie i podaje numer zdarzenia. Plik nie ma sum kontrolnych, więc zmiana dowolnego pola na inną poprawną wartość może pozostać niewykryta. Schemat v1 zawiera same wejścia. [Wynik pierwotny](adr/0005-wynik-pierwotny.md) dodamy razem z pomiarem na żywo. Do tego czasu na żywo powstają tylko nagrania bez Startu.
 
-Plik otwieramy tylko do odczytu, bez trybu `immutable`, który pomija dziennik i może pokazać niezatwierdzone zmiany. Jeśli dziennik wymaga wycofania transakcji, zgłaszamy potrzebę odzyskania i nie zmieniamy żadnego z obu plików.
+Plik otwieramy tylko do odczytu, bez trybu `immutable`, który pomija dziennik i może pokazać niezatwierdzone zmiany. Jeśli dziennik wymaga wycofania transakcji, zgłaszamy potrzebę odzyskania i nie zmieniamy żadnego z obu plików. Kopię tworzy [`recover`](#odzyskiwanie-przerwanego-nagrania).
 
 ### Dziennik i pochodzenie danych
 

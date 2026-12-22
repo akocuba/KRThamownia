@@ -70,7 +70,7 @@ impl Failure {
             }
             SessionFileError::NeedsRecovery => (
                 "recovery_required",
-                "zapis został przerwany i plik wymaga odzyskania. Plik i jego dziennik pozostały bez zmian".to_owned(),
+                "zapis został przerwany i plik wymaga odzyskania. Plik i jego dziennik pozostały bez zmian. Czytelną kopię utworzy hamownia-cli recover PLIK KOPIA".to_owned(),
             ),
             SessionFileError::InvalidEntry { number, problem } => {
                 context["event"] = json!(number);

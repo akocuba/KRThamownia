@@ -7,6 +7,7 @@ mod columns;
 mod metadata;
 mod reader;
 mod record;
+mod recovery;
 mod writer;
 
 pub use reader::{RecordedSession, read_session};
@@ -14,6 +15,7 @@ pub use record::{
     ApplicationInfo, Entry, EntryProblem, PortInfo, Record, Request, SessionId, SessionInfo,
     StartSettings, UsbId,
 };
+pub use recovery::{RecoveredSession, RecoveryError, recover_session};
 pub use writer::SessionWriter;
 
 /// "HKRT" in ASCII. Tells a session file from other SQLite databases.
@@ -37,6 +39,14 @@ pub enum SessionFileError {
     InvalidMetadata,
     /// Any other database failure, described by SQLite.
     Database(String),
+}
+
+/// Reads `application_id` or `user_version`.
+fn metadata_number(
+    connection: &rusqlite::Connection,
+    pragma: &str,
+) -> Result<i64, SessionFileError> {
+    Ok(connection.pragma_query_value(None, pragma, |row| row.get(0))?)
 }
 
 impl From<rusqlite::Error> for SessionFileError {

@@ -35,7 +35,7 @@ pub fn record(ports: &impl Ports, request: &Request, json: bool) -> Result<Strin
         return Err(Failure::missing_duration());
     }
     // Connecting restarts the board, so a wrong path is reported before that.
-    check_path(&request.file)?;
+    check_new_file(&request.file)?;
     announce_connection(&request.port);
     let (mut port, port_info) = ports
         .open(&request.port)
@@ -87,7 +87,7 @@ pub fn record(ports: &impl Ports, request: &Request, json: bool) -> Result<Strin
     }
 }
 
-fn check_path(file: &Path) -> Result<(), Failure> {
+pub fn check_new_file(file: &Path) -> Result<(), Failure> {
     // Also true for a broken link, which must not be replaced either.
     if file.symlink_metadata().is_ok() {
         return Err(file_exists(file));
@@ -100,7 +100,7 @@ fn check_path(file: &Path) -> Result<(), Failure> {
     Ok(())
 }
 
-fn file_exists(file: &Path) -> Failure {
+pub fn file_exists(file: &Path) -> Failure {
     let problem = "plik już istnieje i pozostał bez zmian. Podaj nową nazwę";
     Failure::file("file_exists", file, problem)
 }

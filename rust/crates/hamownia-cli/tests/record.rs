@@ -8,7 +8,7 @@ mod common;
 use common::TestDirectory;
 use hamownia_core::DisconnectReason;
 use hamownia_infrastructure::session_file::{
-    Record, RecordedSession, SessionFileError, read_session,
+    Record, RecordedSession, SessionFileError, read_session, recover_session,
 };
 use serde_json::Value;
 use std::fmt::Write as _;
@@ -328,21 +328,25 @@ fn killed_program_loses_at_most_the_last_batch() {
     let mut readable = 0;
     for kill in kills {
         let (file, recorded) = kill.join().unwrap();
-        match read_session(&file) {
+        let session = match read_session(&file) {
             Ok(session) => {
                 readable += 1;
-                assert!(!session.is_closed());
-                let last = session.entries.last().unwrap().at;
-                // One batch, and time for a commit on a busy computer.
-                let limit = Duration::from_millis(1900);
-                assert!(last + limit >= recorded, "{last:?} of {recorded:?}");
-                let line = RPM_G.replace(r"\r\n", "\r\n");
-                assert_eq!(received(&session).len() % line.len(), 0);
+                session
             }
-            // Killed during a commit. The next increment adds the recovery.
-            Err(SessionFileError::NeedsRecovery) => {}
+            // Killed during a commit.
+            Err(SessionFileError::NeedsRecovery) => {
+                let copy = file.with_extension("recovered.krt");
+                recover_session(&file, &copy).unwrap().session
+            }
             Err(error) => panic!("{error:?}"),
-        }
+        };
+        assert!(!session.is_closed());
+        let last = session.entries.last().unwrap().at;
+        // One batch, and time for a commit on a busy computer.
+        let limit = Duration::from_millis(1900);
+        assert!(last + limit >= recorded, "{last:?} of {recorded:?}");
+        let line = RPM_G.replace(r"\r\n", "\r\n");
+        assert_eq!(received(&session).len() % line.len(), 0);
     }
     assert!(readable >= 10, "{readable}");
 }

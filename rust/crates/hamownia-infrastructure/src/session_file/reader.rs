@@ -1,6 +1,6 @@
 use super::columns::{Columns, SELECT_EVENTS};
 use super::record::{Entry, EntrySequence, Record, SessionInfo};
-use super::{APPLICATION_ID, SCHEMA_VERSION, SessionFileError, metadata};
+use super::{APPLICATION_ID, SCHEMA_VERSION, SessionFileError, metadata, metadata_number};
 use rusqlite::{Connection, OpenFlags};
 use std::fs::File;
 use std::path::Path;
@@ -27,24 +27,28 @@ impl RecordedSession {
 
 /// Reads a whole session without modifying the file or its journal.
 pub fn read_session(path: &Path) -> Result<RecordedSession, SessionFileError> {
-    // Reports a missing file or denied access with the system error.
-    File::open(path).map_err(SessionFileError::File)?;
-    // Immutable mode must not be used here. It ignores the journal and could
-    // return changes that were never committed.
-    let mut connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut connection = open_for_reading(path)?;
     let transaction = connection.transaction()?;
-    let read_number = |pragma| transaction.pragma_query_value(None, pragma, |row| row.get(0));
     // Another application may use the same user_version, so it comes second.
-    if read_number("application_id")? != APPLICATION_ID {
+    if metadata_number(&transaction, "application_id")? != APPLICATION_ID {
         return Err(SessionFileError::NotASession);
     }
-    let found = read_number("user_version")?;
+    let found = metadata_number(&transaction, "user_version")?;
     if found != SCHEMA_VERSION {
         return Err(SessionFileError::UnsupportedSchema { found });
     }
     let info = metadata::read(&transaction)?;
     let entries = read_entries(&transaction)?;
     Ok(RecordedSession { info, entries })
+}
+
+pub fn open_for_reading(path: &Path) -> Result<Connection, SessionFileError> {
+    // Reports a missing file or denied access with the system error.
+    File::open(path).map_err(SessionFileError::File)?;
+    // Immutable mode must not be used here. It ignores the journal and could
+    // return changes that were never committed.
+    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    Ok(connection)
 }
 
 fn read_entries(connection: &Connection) -> Result<Vec<Entry>, SessionFileError> {

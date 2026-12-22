@@ -6,6 +6,7 @@ mod device;
 mod failure;
 mod json;
 mod record;
+mod recover;
 mod text;
 
 use clap::error::ErrorKind;
@@ -23,6 +24,7 @@ const HELP: &str = "{about}\n\nUżycie: {usage}\n\n{all-args}";
 const DEVICES_USAGE: &str = "hamownia-cli devices [--json]";
 const PROBE_USAGE: &str = "hamownia-cli probe [OPCJE] <PORT>";
 const RECORD_USAGE: &str = "hamownia-cli record [OPCJE] <PORT> <PLIK>";
+const RECOVER_USAGE: &str = "hamownia-cli recover [OPCJE] <PLIK> <KOPIA>";
 const REPLAY_USAGE: &str = "hamownia-cli replay [OPCJE] <PLIK>";
 
 #[derive(Parser)]
@@ -108,6 +110,27 @@ enum Operation {
         json: bool,
     },
     #[command(
+        about = "Tworzy czytelną kopię przerwanego nagrania. Nie zmienia oryginału.",
+        help_template = HELP,
+        override_usage = RECOVER_USAGE
+    )]
+    Recover {
+        #[arg(
+            value_name = "PLIK",
+            help = "Plik sesji .krt. Jego plik -journal musi leżeć obok",
+            help_heading = "Argumenty"
+        )]
+        file: PathBuf,
+        #[arg(
+            value_name = "KOPIA",
+            help = "Nowy plik sesji .krt",
+            help_heading = "Argumenty"
+        )]
+        copy: PathBuf,
+        #[arg(long, help = "Podaje wynik jako JSON", help_heading = "Opcje")]
+        json: bool,
+    },
+    #[command(
         about = "Odtwarza zapisaną sesję i podaje wyniki. Nie zmienia pliku.",
         help_template = HELP,
         override_usage = REPLAY_USAGE
@@ -161,6 +184,7 @@ pub fn run(ports: &impl Ports) -> ExitCode {
             };
             (record::record(ports, &request, json), json)
         }
+        Operation::Recover { file, copy, json } => (recover::recover(&file, &copy, json), json),
         Operation::Replay {
             file,
             json,
@@ -179,6 +203,7 @@ fn requested_usage() -> &'static str {
         Some("devices") => DEVICES_USAGE,
         Some("probe") => PROBE_USAGE,
         Some("record") => RECORD_USAGE,
+        Some("recover") => RECOVER_USAGE,
         Some("replay") => REPLAY_USAGE,
         _ => "hamownia-cli <POLECENIE>",
     }

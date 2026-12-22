@@ -9,8 +9,9 @@ use hamownia_core::{
 };
 use hamownia_infrastructure::replay::replay_session;
 use hamownia_infrastructure::session_file::{
-    ApplicationInfo, Entry, EntryProblem, PortInfo, Record, Request, SessionFileError, SessionInfo,
-    SessionWriter, StartSettings, UsbId, read_session,
+    ApplicationInfo, Entry, EntryProblem, PortInfo, Record, RecoveryError, Request,
+    SessionFileError, SessionInfo, SessionWriter, StartSettings, UsbId, read_session,
+    recover_session,
 };
 use rusqlite::Connection;
 use std::fs;
@@ -247,6 +248,79 @@ fn interrupted_write_changes_neither_the_file_nor_its_journal() {
         matches!(result, Err(SessionFileError::NotASession)),
         "{result:?}"
     );
+}
+
+#[test]
+fn recovery_rolls_back_only_the_copy() {
+    let directory = TestDirectory::new();
+    let recorded = directory.file("recorded.krt");
+    write(&recorded, &vec![bytes(1, &[b'x'; 4000]); 50]);
+    let expected = read_session(&recorded).unwrap();
+    // A small cache forces uncommitted pages into the file, as in a crash.
+    let connection = Connection::open(&recorded).unwrap();
+    connection
+        .execute_batch("PRAGMA cache_size = 2; BEGIN; UPDATE events SET at_us = 7;")
+        .unwrap();
+    let [source, journal] = ["a.krt", "a.krt-journal"].map(|name| directory.file(name));
+    fs::write(&source, fs::read(&recorded).unwrap()).unwrap();
+    fs::copy(directory.file("recorded.krt-journal"), &journal).unwrap();
+    let before = [&source, &journal].map(|path| fs::read(path).unwrap());
+
+    let target = directory.file("b.krt");
+    let recovered = recover_session(&source, &target).unwrap();
+    assert!(recovered.rolled_back);
+    assert_eq!(recovered.session, expected);
+    assert_eq!(read_session(&target).unwrap(), expected);
+    assert!([&source, &journal].map(|path| fs::read(path).unwrap()) == before);
+    drop(connection);
+    let mut files: Vec<_> = fs::read_dir(&directory.0)
+        .unwrap()
+        .map(|file| file.unwrap().file_name().into_string().unwrap())
+        .collect();
+    files.sort();
+    assert_eq!(files, ["a.krt", "a.krt-journal", "b.krt", "recorded.krt"]);
+}
+
+#[test]
+fn recovery_copies_a_file_that_is_still_being_recorded() {
+    let directory = TestDirectory::new();
+    let [source, target] = ["a.krt", "b.krt"].map(|name| directory.file(name));
+    let mut writer = SessionWriter::create(&source, &info()).unwrap();
+    writer.append(&[bytes(1, b"first")]).unwrap();
+    let recovered = recover_session(&source, &target).unwrap();
+    assert!(!recovered.rolled_back);
+    assert_eq!(recovered.session.entries.len(), 2);
+    writer.append(&[bytes(2, b"second")]).unwrap();
+    assert_eq!(read_session(&source).unwrap().entries.len(), 3);
+    assert_eq!(read_session(&target).unwrap().entries.len(), 2);
+}
+
+#[test]
+fn failed_recovery_replaces_and_leaves_nothing() {
+    let directory = TestDirectory::new();
+    let [source, target] = ["a.krt", "b.krt"].map(|name| directory.file(name));
+    write(&source, &[bytes(1, b"data")]);
+    for name in ["b.krt", "b.krt-journal", "b.krt.partial"] {
+        let existing = directory.file(name);
+        fs::write(&existing, "other").unwrap();
+        let result = recover_session(&source, &target);
+        assert!(
+            matches!(&result, Err(RecoveryError::Exists(path)) if *path == existing),
+            "{result:?}"
+        );
+        assert_eq!(fs::read(&existing).unwrap(), b"other");
+        fs::remove_file(&existing).unwrap();
+    }
+    change(&source, "UPDATE events SET number = 5 WHERE number = 2");
+    let result = recover_session(&source, &target);
+    assert!(
+        matches!(
+            result,
+            Err(RecoveryError::Source(SessionFileError::InvalidEntry { .. }))
+        ),
+        "{result:?}"
+    );
+    assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 1);
 }
 
 #[test]

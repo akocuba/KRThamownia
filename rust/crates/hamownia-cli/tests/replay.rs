@@ -441,6 +441,24 @@ fn unreadable_files_end_with_code_3_and_a_stable_error_code() {
     }
     assert_eq!(fs::read(&journal).unwrap(), header);
 
+    let copy = directory.file("copy.krt");
+    let paths = [interrupted.to_str().unwrap(), copy.to_str().unwrap()];
+    let outcome = run(["recover", paths[0], paths[1], "--json"]);
+    assert_eq!(outcome.code, Some(0));
+    let recovery = &outcome.json()["recovery"];
+    assert_eq!(recovery["file"], paths[1]);
+    assert_eq!(recovery["rolled_back"], true);
+    assert_eq!(recovery["closed"], true);
+    assert_eq!(fs::read(&journal).unwrap(), header);
+    assert_eq!(replay(&copy, &[]).code, Some(0));
+    let content = fs::read(&copy).unwrap();
+    let outcome = run(["recover", paths[0], paths[1], "--json"]);
+    assert_eq!(outcome.code, Some(3));
+    assert_eq!(outcome.json()["error"]["code"], "file_exists");
+    assert_eq!(fs::read(&copy).unwrap(), content);
+    let outcome = run(["recover", other.to_str().unwrap(), "new.krt", "--json"]);
+    assert_eq!(outcome.json()["error"]["code"], "not_a_session");
+
     let missing = directory.file("missing.krt");
     let missing = missing.to_str().unwrap();
     let outcome = run(["replay", missing, "--json"]);

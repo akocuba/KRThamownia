@@ -535,7 +535,9 @@ fn overloaded_storage_is_awaited_for_ten_seconds() {
         Some(StorageFailure::Overloaded { unfinished: true })
     ));
     assert_eq!((outcome.saved.number, outcome.saved.at), (1, ms(0)));
+    // The abandoned thread closes the file before the directory disappears.
     drop(allow);
+    while taken.recv_timeout(ms(10_000)).is_ok() {}
 }
 
 #[test]

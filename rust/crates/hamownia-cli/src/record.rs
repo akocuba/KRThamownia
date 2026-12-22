@@ -41,6 +41,7 @@ pub fn record(ports: &impl Ports, request: &Request, json: bool) -> Result<Strin
     // Connecting restarts the board, so a wrong path is reported before that.
     check_new_file(&request.file)?;
     announce_connection(&request.port);
+    let (messages, display) = start_display();
     let (mut port, port_info) = ports
         .open(&request.port)
         .map_err(|error| Failure::from_port(&request.port, &error))?;
@@ -55,10 +56,9 @@ pub fn record(ports: &impl Ports, request: &Request, json: bool) -> Result<Strin
         tare: request.tare,
     };
     if interactive {
-        tell("Nagrywam. Enter kończy nagranie.");
+        let _ = messages.try_send("Nagrywam. Enter kończy nagranie.".to_owned());
     }
     let stop = watch_stdin(interactive);
-    let (messages, display) = start_display();
     let report = live::record(
         &mut port,
         &mut recording,

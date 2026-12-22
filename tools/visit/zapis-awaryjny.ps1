@@ -37,6 +37,16 @@ function Save-Stream([scriptblock]$Read, [IO.FileStream]$File, [int]$Seconds) {
         }
         if ($second -ge $shown + 5) { Write-Host "$second s: $($result.Bytes) B"; $shown = $second }
     }
+    # Zaznaczenie w oknie wstrzymuje skrypt, także poza ustalony czas. Dane czekają wtedy w buforze portu.
+    if (-not $result.Problem -and -not $result.FileProblem) {
+        try { $chunk = & $Read } catch { $result.Problem = $_.Exception.Message; $chunk = $null }
+        if ($null -ne $chunk) {
+            try {
+                $File.Write($chunk, 0, $chunk.Length)
+                $result.Bytes += $chunk.Length
+            } catch { $result.FileProblem = $_.Exception.Message }
+        }
+    }
     try { $File.Flush($true) } catch { $result.FileProblem = $_.Exception.Message }
     $result
 }
@@ -52,10 +62,15 @@ if ($Sprawdz) {
     # Także porcje jednobajtowe, w tym bajt 0.
     $chunks = [Collections.Generic.Queue[byte[]]]::new()
     foreach ($chunk in ([byte[]](0..255)), ([byte[]](0)), ([byte[]](13)), ([byte[]](255..0))) { $chunks.Enqueue($chunk) }
+    # Ostatnia porcja czeka, aż minie czas.
+    $clock = [Diagnostics.Stopwatch]::StartNew()
     $expected = [byte[]]((0..255) + 0 + 13 + (255..0))
     $file = New-RecordingFile $path
     try {
-        $result = Save-Stream { if ($chunks.Count) { ,$chunks.Dequeue() } } $file 1
+        $result = Save-Stream {
+            if ($chunks.Count -eq 1 -and $clock.ElapsedMilliseconds -lt 1500) { Start-Sleep -Milliseconds 1500 }
+            elseif ($chunks.Count) { ,$chunks.Dequeue() }
+        } $file 1
         $file.Dispose()
         $saved = [BitConverter]::ToString([IO.File]::ReadAllBytes($path))
         $same = $saved -eq [BitConverter]::ToString($expected)

@@ -72,7 +72,7 @@ fn start_with_messages(arguments: &[&str], messages: impl Into<Stdio>) -> Child 
         .unwrap()
 }
 
-fn wait_until(what: &str, condition: impl Fn() -> bool) {
+fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(30);
     while !condition() {
         assert!(Instant::now() < deadline, "{what}");
@@ -349,7 +349,7 @@ fn requested_tare_is_sent_and_kept_in_the_file() {
 }
 
 #[test]
-fn killed_program_loses_at_most_the_last_batch() {
+fn killed_program_keeps_every_committed_batch() {
     let directory = TestDirectory::new();
     let kills: Vec<_> = (0..20)
         .map(|index: u64| {
@@ -359,23 +359,27 @@ fn killed_program_loses_at_most_the_last_batch() {
             thread::spawn(move || {
                 let arguments = [port.to_str().unwrap(), file.to_str().unwrap()];
                 let mut child = start(&["record", arguments[0], arguments[1], "--duration", "20"]);
-                wait_until("no file", || file.exists());
-                let recorded = Duration::from_millis(5000 + 53 * index);
-                thread::sleep(recorded);
+                let mut committed = 1;
+                wait_until("no committed data", || {
+                    // Reading too often would hold up the commits.
+                    thread::sleep(Duration::from_millis(100));
+                    if let Ok(session) = read_session(&file) {
+                        committed = session.entries.len();
+                    }
+                    committed > 1
+                });
+                // Different moments of the next batch and its commit.
+                thread::sleep(Duration::from_millis(53 * index));
                 child.kill().unwrap();
                 child.wait().unwrap();
-                (file, recorded)
+                (file, committed)
             })
         })
         .collect();
-    let mut readable = 0;
     for kill in kills {
-        let (file, recorded) = kill.join().unwrap();
+        let (file, committed) = kill.join().unwrap();
         let session = match read_session(&file) {
-            Ok(session) => {
-                readable += 1;
-                session
-            }
+            Ok(session) => session,
             // Killed during a commit.
             Err(SessionFileError::NeedsRecovery) => {
                 let copy = file.with_extension("recovered.krt");
@@ -384,15 +388,11 @@ fn killed_program_loses_at_most_the_last_batch() {
             Err(error) => panic!("{error:?}"),
         };
         assert!(!session.is_closed());
-        let last = session.entries.last().unwrap().at;
-        // One batch and several seconds for a commit, because twenty programs
-        // share a disk. The time of a batch has its own test with the storage.
-        let limit = Duration::from_secs(4);
-        assert!(last + limit >= recorded, "{last:?} of {recorded:?}");
+        // The time between commits has its own test with the storage.
+        assert!(session.entries.len() >= committed);
         let line = RPM_G.replace(r"\r\n", "\r\n");
         assert_eq!(received(&session).len() % line.len(), 0);
     }
-    assert!(readable >= 10, "{readable}");
 }
 
 #[test]

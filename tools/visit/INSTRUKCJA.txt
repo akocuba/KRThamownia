@@ -269,8 +269,9 @@ GDY TARA SIĘ NIE UDA
 DROGA ZAPASOWA: ARDUINO IDE
    Tylko do zapisu, gdy avrdude z folderu zawodzi, i tylko po spełnieniu
    wszystkich warunków z kroku 6. Gdy w kroku 5 był "mismatch", nie używaj jej
-   wcale, bo nie mamy źródła programu z tej płytki. IDE nie pokaże kodu z płytki, a Upload od
-   razu nadpisuje jej program. Do kopii służy wyłącznie krok 5.
+   wcale, bo nie mamy źródła programu z tej płytki. IDE nie pokaże kodu
+   z płytki, a Upload od razu nadpisuje jej program. Do kopii służy wyłącznie
+   krok 5.
      1. Użyj IDE, które jest na laptopie, albo pobierz je z arduino.cc.
      2. Otwórz plik (File > Open):
           nowy program: szkice-arduino\nowy-szkic\nowy-szkic.ino

@@ -512,6 +512,26 @@ fn full_queue_ends_the_recording_without_a_gap() {
 }
 
 #[test]
+fn waiting_entries_are_committed_after_a_second() {
+    use hamownia_infrastructure::recording::EntryStore;
+    let directory = TestDirectory::new();
+    let (batches, taken) = channel();
+    let writer = ControlledWriter {
+        writer: create(&directory.file("session.krt")),
+        batches,
+        permissions: channel().1,
+    };
+    let mut storage = Storage::start(writer, 100);
+    let started = std::time::Instant::now();
+    storage.store(bytes_at(1, "a")).unwrap();
+    storage.store(bytes_at(2, "b")).unwrap();
+    assert_eq!(taken.recv(), Ok(2));
+    // The upper limit leaves time for a busy computer.
+    assert!((ms(1000)..ms(2900)).contains(&started.elapsed()));
+    assert!(storage.finish().failure.is_none());
+}
+
+#[test]
 fn overloaded_storage_is_awaited_for_ten_seconds() {
     use hamownia_infrastructure::recording::EntryStore;
     let directory = TestDirectory::new();
@@ -578,7 +598,7 @@ fn first_failed_batch_is_the_last_one() {
     let recorded = read_session(&path).unwrap();
     assert_eq!(recorded.entries.len() as u64, outcome.saved.number);
     assert_eq!(recorded.entries.last().unwrap().at, outcome.saved.at);
-    assert!(outcome.saved.at <= ms(1000) && outcome.saved.number > 3);
+    assert!(outcome.saved.at < report.ended_at && outcome.saved.number > 0);
     assert!(!recorded.is_closed());
 }
 

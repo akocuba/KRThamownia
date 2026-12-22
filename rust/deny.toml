@@ -3,7 +3,12 @@
 allow = ["MIT"]
 # Unicode character tables used only while compiling the derive macros of clap
 # and serde. The built programs do not contain them.
-exceptions = [{ allow = ["Unicode-3.0"], crate = "unicode-ident" }]
+# The licence of serialport covers its own files only. Changes to them would have
+# to be published.
+exceptions = [
+    { allow = ["Unicode-3.0"], crate = "unicode-ident" },
+    { allow = ["MPL-2.0"], crate = "serialport" },
+]
 
 [licenses.private]
 # The unpublished workspace crates are internal to KRT.

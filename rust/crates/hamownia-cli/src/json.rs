@@ -5,7 +5,7 @@ use hamownia_core::{
 };
 use hamownia_infrastructure::arduino_protocol::{Field, FrameError, Message};
 use hamownia_infrastructure::replay::{Mismatch, Replay, ReplayedLine};
-use hamownia_infrastructure::session_file::{Record, RecordedSession, Request};
+use hamownia_infrastructure::session_file::{PortInfo, Record, RecordedSession, Request};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -46,11 +46,22 @@ struct Session {
 }
 
 #[derive(Serialize)]
-struct Port {
+pub struct Port {
     name: String,
     baud_rate: u32,
     dtr: bool,
     usb_id: Option<String>,
+}
+
+impl From<&PortInfo> for Port {
+    fn from(port: &PortInfo) -> Self {
+        Self {
+            name: port.name.clone(),
+            baud_rate: port.baud_rate,
+            dtr: port.dtr,
+            usb_id: port.usb_id.map(|id| id.to_string()),
+        }
+    }
 }
 
 /// The decision made during the recording.
@@ -192,12 +203,7 @@ pub fn render(
             application_dirty: info.application.dirty,
             application_profile: info.application.profile.clone(),
             algorithm_version: info.algorithm_version,
-            port: info.port.as_ref().map(|port| Port {
-                name: port.name.clone(),
-                baud_rate: port.baud_rate,
-                dtr: port.dtr,
-                usb_id: port.usb_id.map(|id| id.to_string()),
-            }),
+            port: info.port.as_ref().map(Port::from),
             closed: recorded.is_closed(),
             disconnect_reason: session.disconnect_reason().map(disconnect_code),
             last_event_at_us: last_at.unwrap_or_default().as_micros(),

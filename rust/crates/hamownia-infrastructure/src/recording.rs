@@ -14,6 +14,12 @@ pub trait EntryStore {
     type Error;
 
     fn store(&mut self, entry: Entry) -> Result<(), Self::Error>;
+
+    /// Reports an error of entries accepted earlier, also when nothing new is
+    /// stored for a long time.
+    fn check(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
 }
 
 /// Keeps the entries in memory.
@@ -61,6 +67,10 @@ impl<S: EntryStore> Recording<S> {
 
     pub fn store(&self) -> &S {
         &self.store
+    }
+
+    pub fn store_mut(&mut self) -> &mut S {
+        &mut self.store
     }
 
     pub fn into_store(self) -> S {

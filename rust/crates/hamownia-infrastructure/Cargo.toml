@@ -8,6 +8,8 @@ publish = false
 hamownia-core = { path = "../hamownia-core" }
 # The default features only add a statement cache and WebAssembly support.
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
+# Without the default features Linux builds do not need the libudev library.
+serialport = { version = "4.10.1", default-features = false }
 uuid = { version = "1.29.3", features = ["v4"] }
 
 [lints]

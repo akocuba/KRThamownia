@@ -1,5 +1,6 @@
 use crate::json::SCHEMA_VERSION;
 use clap::error::{ContextKind, ErrorKind};
+use hamownia_infrastructure::serial::PortError;
 use hamownia_infrastructure::session_file::{EntryProblem, SessionFileError};
 use serde_json::{Value, json};
 use std::fmt::Display;
@@ -13,10 +14,13 @@ pub struct Failure {
     code: &'static str,
     pub message: String,
     context: Value,
+    /// What was achieved despite the failure, for people.
+    pub report: Option<String>,
 }
 
 impl Failure {
-    pub fn from_arguments(error: &clap::Error) -> Self {
+    /// `usage` shows the correct call.
+    pub fn from_arguments(error: &clap::Error, usage: &str) -> Self {
         let argument = [ContextKind::InvalidArg, ContextKind::InvalidSubcommand]
             .iter()
             .find_map(|kind| error.get(*kind))
@@ -37,9 +41,10 @@ impl Failure {
             exit_code: 2,
             code: "invalid_arguments",
             message: format!(
-                "{problem}{separator}{name}. Poprawne wywołanie: hamownia-cli replay [OPCJE] <PLIK>. Pomoc: hamownia-cli --help"
+                "{problem}{separator}{name}. Poprawne wywołanie: {usage}. Pomoc: hamownia-cli --help"
             ),
             context: json!({ "argument": argument }),
+            report: None,
         }
     }
 
@@ -76,7 +81,7 @@ impl Failure {
             }
             SessionFileError::InvalidMetadata => (
                 "invalid_metadata",
-                "nieprawidłowy identyfikator lub wersje w pliku".to_owned(),
+                "nieprawidłowe dane o pochodzeniu sesji".to_owned(),
             ),
             SessionFileError::Database(cause) => {
                 ("database_error", format!("błąd odczytu bazy ({cause})"))
@@ -87,6 +92,7 @@ impl Failure {
             code,
             message: format!("{}: {problem}", path.display()),
             context,
+            report: None,
         }
     }
 
@@ -96,7 +102,57 @@ impl Failure {
             code: "output_failed",
             message: format!("nie udało się przygotować wyniku ({error})"),
             context: json!({}),
+            report: None,
         }
+    }
+
+    /// The options contradict the way the program was started.
+    pub fn missing_duration() -> Self {
+        Self {
+            exit_code: 2,
+            code: "invalid_arguments",
+            message: "bez terminala nie da się zakończyć nagrania klawiszem Enter. Podaj czas, np. --duration 60".to_owned(),
+            context: json!({ "argument": "--duration" }),
+            report: None,
+        }
+    }
+
+    pub fn file(code: &'static str, path: &Path, problem: &str) -> Self {
+        Self {
+            exit_code: 3,
+            code,
+            message: format!("{}: {problem}", path.display()),
+            context: json!({ "path": path.to_string_lossy() }),
+            report: None,
+        }
+    }
+
+    pub fn device(code: &'static str, message: String, context: Value) -> Self {
+        Self {
+            exit_code: 4,
+            code,
+            message,
+            context,
+            report: None,
+        }
+    }
+
+    pub fn from_port(name: &str, error: &PortError) -> Self {
+        Self::device(
+            "port_unavailable",
+            format!(
+                "nie można otworzyć portu {name} ({}). Może go nie być albo używa go inny program. Lista portów: hamownia-cli devices",
+                error.0
+            ),
+            json!({ "port": name }),
+        )
+    }
+
+    /// Adds what was recorded before the failure.
+    pub fn with_recording(mut self, context: Value, report: String) -> Self {
+        self.context = context;
+        self.report = Some(report);
+        self
     }
 
     pub fn to_json(&self) -> Value {

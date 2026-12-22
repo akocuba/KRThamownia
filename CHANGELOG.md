@@ -6,10 +6,14 @@ Zmiany widoczne dla operatora i użytkownika CLI. Wersje aplikacji i firmware nu
 
 ### Dodano
 
+- `hamownia-cli devices` wypisuje porty szeregowe z identyfikatorami USB bez otwierania portów.
+- `hamownia-cli probe <PORT>` słucha urządzenia i podaje format danych, liczbę linii oraz odstęp między nimi. Niczego nie wysyła.
+- `hamownia-cli record <PORT> <PLIK>` nagrywa surowe dane do nowego pliku sesji. Kończy po `--duration` lub po Enter. Informuje o ciszy, utracie połączenia i chwili, od której można obciążyć tensometr. `--tare` wysyła jedną tarę. Nagrywanie sprawdzono na porcie testowym, jeszcze nie na płytce.
 - `hamownia-cli replay <PLIK>` odtwarza zapisaną sesję `.krt` bez stanowiska i bez zmiany pliku. Podaje kompletność zapisu, jakość danych, statusy pomiarów oraz maksymalny moment i moc wraz z RPM.
 - Podsumowanie wymienia odrzucone polecenia operatora z powodem. Linie RPM/G wśród ramek rozszerzonych zgłasza jako niezgodność formatu.
 - `--details` pokazuje próbki i ocenę każdej odebranej linii. `--json` podaje ten sam wynik dla skryptów.
 - Różnice między zapisanymi a odtworzonymi ustawieniami, decyzjami i wersją algorytmu są jawnie wymienione.
 - `replay` podaje datę i godzinę początku sesji (UTC), port oraz wersję programu, który ją zapisał.
 - `--version` podaje także commit, lokalne zmiany źródeł i profil kompilacji.
+- Kod 4 oznacza problem z urządzeniem: niedostępny port, brak danych lub utratę połączenia.
 - Kod 2 oznacza błędne argumenty, a 3 problem z plikiem, np. brak pliku, nowszy schemat lub zapis wymagający odzyskania.

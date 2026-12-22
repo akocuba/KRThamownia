@@ -33,6 +33,17 @@ Pomiar i CSV
   Na końcu dodano device_ms i device_seq. Dla starego firmware są puste.
   Do porównania wykresów można wczytywać także poprzednie CSV.
 
+Nagrywanie surowych danych (hamownia-cli, Rust)
+  Budowanie w katalogu rust: cargo build --release
+  Program: rust\target\release\hamownia-cli.exe
+    hamownia-cli devices
+    hamownia-cli probe COM3
+    hamownia-cli record COM3 nagranie.krt --duration 60
+    hamownia-cli replay nagranie.krt
+  Odciąż tensometr przed probe i record, bo połączenie zwykle uruchamia tarę.
+  Obciąż dopiero po komunikacie "Można obciążyć". Enter kończy nagranie.
+  Ctrl+C przerywa je bez zamknięcia pliku.
+
 Testy w katalogu projektu
     python -m unittest discover -s tests -v
   Testy aplikacji używają kontrolowanego portu i zastępników widżetów.

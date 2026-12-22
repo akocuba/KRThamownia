@@ -1,0 +1,362 @@
+//! The command `record`.
+
+use crate::device::{announce_connection, describe_format, format_code, microseconds};
+use crate::failure::Failure;
+use crate::json::{self, SCHEMA_VERSION};
+use crate::text::seconds;
+use crate::{build, tell};
+use hamownia_core::{Grams, StreamCounts};
+use hamownia_infrastructure::live::{
+    self, LineFormat, Notice, Progress, QUEUE_CAPACITY, RecordingEnd, RecordingOptions,
+    RecordingReport, Saved, Storage, StorageFailure, TareRequest,
+};
+use hamownia_infrastructure::recording::Recording;
+use hamownia_infrastructure::serial::Ports;
+use hamownia_infrastructure::session_file::{SessionFileError, SessionInfo, SessionWriter};
+use serde_json::{Value, json};
+use std::fmt::{self, Write};
+use std::io::{self, BufRead, IsTerminal};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
+
+pub struct Request {
+    pub port: String,
+    pub file: PathBuf,
+    pub duration: Option<Duration>,
+    pub tare: bool,
+}
+
+pub fn record(ports: &impl Ports, request: &Request, json: bool) -> Result<String, Failure> {
+    let interactive = io::stdin().is_terminal();
+    if request.duration.is_none() && !interactive {
+        return Err(Failure::missing_duration());
+    }
+    // Connecting restarts the board, so a wrong path is reported before that.
+    check_path(&request.file)?;
+    announce_connection(&request.port);
+    let (mut port, port_info) = ports
+        .open(&request.port)
+        .map_err(|error| Failure::from_port(&request.port, &error))?;
+    let connected = Instant::now();
+    let info = SessionInfo::new(build::application(), SystemTime::now(), Some(port_info));
+    let writer = SessionWriter::create(&request.file, &info)
+        .map_err(|error| creation_failure(&request.file, &error))?;
+
+    let mut recording = Recording::new(Storage::start(writer, QUEUE_CAPACITY));
+    let options = RecordingOptions {
+        duration: request.duration,
+        tare: request.tare,
+    };
+    if interactive {
+        tell("Nagrywam. Enter kończy nagranie.");
+    }
+    let stop = watch_stdin(interactive);
+    let report = live::record(
+        &mut port,
+        &mut recording,
+        options,
+        || connected.elapsed(),
+        || stop.load(Ordering::Relaxed),
+        |notice| tell(&describe_notice(&notice)),
+    );
+    // Release the port before waiting for the disk.
+    drop(port);
+    let counts = *recording.session().counts();
+    let outcome = recording.into_store().finish();
+    let result = Outcome {
+        file: &request.file,
+        info: &info,
+        report,
+        counts,
+        saved: outcome.saved,
+        closed: outcome.failure.is_none(),
+    };
+    let text = result
+        .to_text()
+        .map_err(|error| Failure::from_output(&error))?;
+    match result.failure(outcome.failure.as_ref()) {
+        Some(failure) => Err(failure.with_recording(result.to_json(), text)),
+        None if json => {
+            let recording = result.to_json();
+            Ok(json!({ "schema_version": SCHEMA_VERSION, "recording": recording }).to_string())
+        }
+        None => Ok(text),
+    }
+}
+
+fn check_path(file: &Path) -> Result<(), Failure> {
+    // Also true for a broken link, which must not be replaced either.
+    if file.symlink_metadata().is_ok() {
+        return Err(file_exists(file));
+    }
+    let directory = file.parent().filter(|path| !path.as_os_str().is_empty());
+    if directory.is_some_and(|path| !path.is_dir()) {
+        let problem = "nie można utworzyć pliku, bo katalog nie istnieje";
+        return Err(Failure::file("file_not_created", file, problem));
+    }
+    Ok(())
+}
+
+fn file_exists(file: &Path) -> Failure {
+    let problem = "plik już istnieje i pozostał bez zmian. Podaj nową nazwę";
+    Failure::file("file_exists", file, problem)
+}
+
+fn creation_failure(file: &Path, error: &SessionFileError) -> Failure {
+    match error {
+        SessionFileError::File(cause) if cause.kind() == io::ErrorKind::AlreadyExists => {
+            file_exists(file)
+        }
+        _ => {
+            let problem = format!("nie można utworzyć pliku ({})", describe_write_error(error));
+            Failure::file("file_not_created", file, &problem)
+        }
+    }
+}
+
+fn describe_write_error(error: &SessionFileError) -> String {
+    match error {
+        SessionFileError::File(cause) => cause.to_string(),
+        SessionFileError::Database(cause) => cause.clone(),
+        other => format!("{other:?}"),
+    }
+}
+
+/// Returns a flag set by the first line of the input. Its end counts as Enter
+/// only in a terminal. A script may run the program with a closed input.
+fn watch_stdin(interactive: bool) -> Arc<AtomicBool> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&stop);
+    // The thread may wait for input until the program ends.
+    thread::spawn(move || {
+        let mut line = Vec::new();
+        let result = io::stdin().lock().read_until(b'\n', &mut line);
+        if matches!(result, Ok(count) if count > 0) || interactive {
+            flag.store(true, Ordering::Relaxed);
+        }
+    });
+    stop
+}
+
+fn describe_notice(notice: &Notice) -> String {
+    match notice {
+        Notice::Progress { at, progress } => {
+            let Progress {
+                bytes,
+                recognized_lines,
+                invalid_lines,
+                last_line,
+            } = progress;
+            let last_line = String::from_utf8_lossy(last_line);
+            format!(
+                "{} s: {bytes} B, rozpoznane linie: {recognized_lines}, błędne: {invalid_lines}, ostatnia: {}",
+                at.as_secs(),
+                last_line.escape_debug()
+            )
+        }
+        Notice::SilenceBegan => "Uwaga: urządzenie nie przysyła danych. Nagranie trwa.".to_owned(),
+        Notice::SilenceEnded(silence) => format!("Dane wróciły po {} s.", tenths(*silence)),
+        Notice::LoadAllowed {
+            load,
+            format: LineFormat::Extended,
+        } => format!(
+            "Tara zakończona. G wynosi {}. Można obciążyć.",
+            describe_load(*load)
+        ),
+        Notice::LoadAllowed {
+            load,
+            format: LineFormat::RpmG,
+        } => format!(
+            "Minął czas tary. G wynosi {}, bez obciążenia powinno być bliskie 0. Można obciążyć.",
+            describe_load(*load)
+        ),
+        Notice::LoadForbidden => {
+            "Uwaga: urządzenie mogło się zrestartować i tarować. Odciąż tensometr i poczekaj na komunikat.".to_owned()
+        }
+        Notice::TareSent => "Wysłano tarę. Nie obciążaj.".to_owned(),
+        Notice::TareNotSent => "Uwaga: nie udało się wysłać tary. Nagranie trwa.".to_owned(),
+        Notice::TareUnconfirmed => {
+            "Uwaga: urządzenie nie potwierdziło tary przez 5 s. Nie obciążaj.".to_owned()
+        }
+    }
+}
+
+fn describe_load(load: Grams) -> String {
+    // Rounded like in the firmware, but without a negative zero.
+    format!("{:.1}", load.value())
+        .replace("-0.0", "0.0")
+        .replace('.', ",")
+}
+
+fn tenths(time: Duration) -> String {
+    format!("{:.1}", time.as_secs_f64()).replace('.', ",")
+}
+
+struct Outcome<'a> {
+    file: &'a Path,
+    info: &'a SessionInfo,
+    report: RecordingReport,
+    counts: StreamCounts,
+    saved: Saved,
+    /// Whether the end of the session was saved.
+    closed: bool,
+}
+
+impl Outcome<'_> {
+    /// A file without all data matters more than the reason of its end.
+    fn failure(&self, storage: Option<&StorageFailure>) -> Option<Failure> {
+        let saved = format!(
+            "Zapisano do zdarzenia {}, {} s. Późniejszych danych nie ma",
+            self.saved.number,
+            tenths(self.saved.at)
+        );
+        let failure = match storage {
+            Some(StorageFailure::Write(error)) => Failure::file(
+                "write_failed",
+                self.file,
+                &format!("błąd zapisu ({}). {saved}", describe_write_error(error)),
+            ),
+            Some(StorageFailure::Overloaded { unfinished: false }) => Failure::file(
+                "storage_overloaded",
+                self.file,
+                &format!("zapis nie nadążał za danymi. {saved}"),
+            ),
+            Some(StorageFailure::Overloaded { unfinished: true }) => Failure::file(
+                "storage_overloaded",
+                self.file,
+                &format!(
+                    "zapis nie nadążał za danymi i nie skończył się w 10 s. Zapisano co najmniej do zdarzenia {}, {} s",
+                    self.saved.number,
+                    tenths(self.saved.at)
+                ),
+            ),
+            Some(StorageFailure::Internal) => {
+                let mut failure = Failure::file(
+                    "internal_error",
+                    self.file,
+                    &format!("błąd wewnętrzny wątku zapisu. {saved}"),
+                );
+                failure.exit_code = 5;
+                failure
+            }
+            None if self.report.end == RecordingEnd::ConnectionLost => {
+                let message = format!(
+                    "utrata połączenia po {} s. Dane do tej chwili są w pliku",
+                    tenths(self.report.ended_at)
+                );
+                Failure::device("connection_lost", message, Value::Null)
+            }
+            None if self.report.progress.bytes == 0 => {
+                let message = "urządzenie nie przysłało żadnych danych".to_owned();
+                Failure::device("no_data", message, Value::Null)
+            }
+            None => return None,
+        };
+        Some(failure)
+    }
+
+    fn to_json(&self) -> Value {
+        let report = &self.report;
+        json!({
+            "path": self.file.to_string_lossy(),
+            "session_id": self.info.id.to_string(),
+            "port": self.info.port.as_ref().map(json::Port::from),
+            "closed": self.closed,
+            "end": match report.end {
+                RecordingEnd::DurationReached => "duration_reached",
+                RecordingEnd::Requested => "requested",
+                RecordingEnd::ConnectionLost => "connection_lost",
+                RecordingEnd::StorageStopped => "storage_stopped",
+            },
+            "ended_at_us": microseconds(report.ended_at),
+            "saved_event": self.saved.number,
+            "saved_at_us": microseconds(self.saved.at),
+            "bytes": report.progress.bytes,
+            "recognized_lines": report.progress.recognized_lines,
+            "invalid_lines": report.progress.invalid_lines,
+            "format": if self.counts.mixes_formats() {
+                Some("mixed")
+            } else {
+                self.format().map(format_code)
+            },
+            "silences": report.silences,
+            "tare": match report.tare {
+                TareRequest::NotRequested => "not_requested",
+                TareRequest::NotReached => "not_reached",
+                TareRequest::SendingFailed => "sending_failed",
+                TareRequest::Sent => "sent",
+                TareRequest::Confirmed => "confirmed",
+            },
+            "load_allowed": report.load_allowed,
+        })
+    }
+
+    fn to_text(&self) -> Result<String, fmt::Error> {
+        let mut out = String::new();
+        let report = &self.report;
+        writeln!(out, "Nagranie {}", self.file.display())?;
+        writeln!(out, "  Sesja: {}", self.info.id)?;
+        let end = match report.end {
+            RecordingEnd::DurationReached => "upłynął podany czas",
+            RecordingEnd::Requested => "na żądanie",
+            RecordingEnd::ConnectionLost => "utrata połączenia",
+            RecordingEnd::StorageStopped => "błąd zapisu",
+        };
+        writeln!(out, "  Koniec: {end}, po {} s", seconds(report.ended_at))?;
+        let state = if self.closed {
+            "zamknięty"
+        } else {
+            "niezamknięty"
+        };
+        writeln!(out, "  Zapis: {state}, zdarzenia: {}", self.saved.number)?;
+        let format = if self.counts.mixes_formats() {
+            "mieszany"
+        } else {
+            self.format().map_or("nieustalony", describe_format)
+        };
+        writeln!(out, "  Format: {format}")?;
+        let progress = &report.progress;
+        writeln!(
+            out,
+            "  Odebrano: {} B, rozpoznane linie: {}, błędne: {}",
+            progress.bytes, progress.recognized_lines, progress.invalid_lines
+        )?;
+        if progress.bytes > 0 && progress.recognized_lines == 0 {
+            writeln!(out, "  Uwaga: 0 rozpoznanych linii. Bajty są w pliku.")?;
+        }
+        if report.silences > 0 {
+            writeln!(out, "  Uwaga: przerwy w danych: {}", report.silences)?;
+        }
+        if let Some(tare) = self.describe_tare() {
+            writeln!(out, "  Tara na żądanie: {tare}")?;
+        }
+        if !report.load_allowed {
+            writeln!(out, "  Uwaga: nie potwierdzono końca tary.")?;
+        }
+        Ok(out)
+    }
+
+    fn describe_tare(&self) -> Option<&'static str> {
+        Some(match (self.report.tare, self.format()) {
+            (TareRequest::NotRequested, _) => return None,
+            (TareRequest::NotReached, _) => "nie wysłano, bo nie potwierdzono końca tary ze startu",
+            (TareRequest::SendingFailed, _) => "nie udało się wysłać",
+            (TareRequest::Confirmed, _) => "potwierdzona przez urządzenie",
+            (TareRequest::Sent, Some(LineFormat::RpmG)) => {
+                "Wysłano `t`. Ten format nie potwierdza tary, sprawdź G. Pewna tara to odciążenie i ponowne połączenie."
+            }
+            (TareRequest::Sent, _) => "wysłano, ale urządzenie jej nie potwierdziło",
+        })
+    }
+
+    fn format(&self) -> Option<LineFormat> {
+        if self.counts.frames > 0 {
+            Some(LineFormat::Extended)
+        } else {
+            (self.counts.legacy_readings > 0).then_some(LineFormat::RpmG)
+        }
+    }
+}

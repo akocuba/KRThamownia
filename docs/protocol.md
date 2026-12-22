@@ -12,6 +12,8 @@ RPM:3000.0;G:-1000.0
 
 Przykład odpowiada formatowi obsługiwanemu przez Pythona. Według operatora tego formatu używa płytka na stanowisku. Nie mamy potwierdzonego kodu tej wersji firmware. Brakuje czasu urządzenia, numeru ramki i potwierdzenia świeżości obciążenia. Aplikacja używa czasu komputera. Zachowujemy odbiór, diagnostykę, zapis sesji, odtwarzanie i testy zgodności z Pythonem.
 
+Autor zakłada, że na płytce jest jego szkic z 28.06.2026. Odczyt z płytki tego nie potwierdził. Gdy HX711 przestaje odpowiadać, ten szkic powtarza ostatnie G. Takie linie wyglądają poprawnie, więc zapis i podgląd ich nie odróżnią. Podczas tary szkic milczy i nie wysyła potwierdzenia.
+
 ### Rozszerzony format ze szkiców w repozytorium
 
 Oba szkice otwierają port z prędkością 115200 bit/s przy domyślnych ustawieniach 8N1. Wysyłają tekst przez `Serial.println` z zakończeniem CR LF. Odstęp między ramkami pomiarowymi wynosi co najmniej 200 ms. Potwierdzenia są osobnymi liniami.

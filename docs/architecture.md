@@ -20,7 +20,7 @@ Najpierw rejestrujemy strumień obecnego firmware i porównujemy Pythona z Ruste
 - Firmware w repozytorium wysyła również MS, SEQ i STATE. Pełna obsługa operatora wymaga protokołu pozwalającego potwierdzić gotowość.
 - Przyszłe rozszerzenie diagnostyczne wprowadza [jawną wersję protokołu, wersję firmware oraz listę możliwości](adr/0008-wersjonowanie-protokolu.md). Oba dotychczasowe formaty pozostają bez przypisanej przez nas fikcyjnej wersji.
 
-Po połączeniu i wykryciu restartu adapter na żywo inicjuje [identyfikację urządzenia](protocol.md#identyfikacja-urządzenia) komendą `V`. Wersja protokołu określa sposób interpretacji danych, a 16-bitowa maska `Capabilities` dostępne funkcje. Jawnie nieobsługiwana wersja blokuje pomiar i automatyczne komendy. Operator otrzymuje ostrzeżenie, a zapis surowych danych trwa, o ile działa zapis sesji. Podczas odtwarzania identyfikacja pochodzi z pliku.
+Po połączeniu i wykryciu restartu adapter na żywo będzie inicjował [identyfikację urządzenia](protocol.md#identyfikacja-urządzenia) komendą `V`. W etapie 3 program nie wysyła `V`, bo żaden szkic na nią nie odpowiada. Wersja protokołu określa sposób interpretacji danych, a 16-bitowa maska `Capabilities` dostępne funkcje. Jawnie nieobsługiwana wersja blokuje pomiar i automatyczne komendy. Operator otrzymuje ostrzeżenie, a zapis surowych danych trwa, o ile działa zapis sesji. Podczas odtwarzania identyfikacja pochodzi z pliku.
 
 ```mermaid
 flowchart TD
@@ -135,7 +135,7 @@ Port oznacza kontrakt na granicy aplikacji. Może nim być funkcja przyjmująca 
 
 ### Granica protokołu i odtwarzania
 
-W `hamownia-infrastructure` moduł `serial` obsługuje port i przenosi bajty. `session_file` rejestruje porcje przed interpretacją, także przy błędach parsera. `arduino_protocol` składa ramki, interpretuje komunikaty i koduje polecenia bez dostępu do portu. `recording` ustala kolejność: zapis porcji, interpretacja, decyzja `Session`. Zaokrągla przy tym czas do pełnych mikrosekund, czyli do dokładności pliku, żeby sesja na żywo i odtworzenie podejmowały te same decyzje. `replay` dostarcza zapisane porcje oraz pozostałe zdarzenia w kolejności z pliku. Obie ścieżki korzystają z tego samego parsera.
+W `hamownia-infrastructure` moduł `serial` jako jedyny otwiera port i tłumaczy jego błędy. `live` prowadzi nagranie i sprawdzenie urządzenia: czyta port, pilnuje ciszy i końca tary, a wątek zapisu otrzymuje dane przez kolejkę. Przyjmuje dowolny port z cechą `DevicePort` i dowolny zegar, więc testy używają portu sterowanego przez test. `session_file` rejestruje porcje przed interpretacją, także przy błędach parsera. `arduino_protocol` składa ramki, interpretuje komunikaty i koduje polecenia bez dostępu do portu. `recording` ustala kolejność: zapis porcji, interpretacja, decyzja `Session`. Zaokrągla przy tym czas do pełnych mikrosekund, czyli do dokładności pliku, żeby sesja na żywo i odtworzenie podejmowały te same decyzje. `replay` dostarcza zapisane porcje oraz pozostałe zdarzenia w kolejności z pliku. Obie ścieżki korzystają z tego samego parsera.
 
 ```mermaid
 flowchart TD
@@ -241,7 +241,7 @@ Testy obejmują pakiet bez połączenia, kopię otwartej sesji po Stop, odmowę 
 
 ## CLI i automatyzacja
 
-`hamownia-cli` udostępnia przypadki użycia stopniowo, wraz z implementacją wspólnych bibliotek. Poniższe polecenia opisują projektowany interfejs.
+`hamownia-cli` udostępnia przypadki użycia stopniowo, wraz z implementacją wspólnych bibliotek. Działają `devices`, `probe`, `record` i `replay`. Pozostałe są planowane.
 
 | Polecenie | Zadanie |
 |---|---|
@@ -262,9 +262,57 @@ CLI działa bez pytań interaktywnych. Przy błędnym wywołaniu wskazuje proble
 
 Wszystkie odpowiedzi JSON mają wspólne pole `schema_version` o wartości początkowej 1. Numer zwiększamy przy zmianie niezgodnej ze starszymi odbiorcami, np. usunięciu pola lub zmianie jednostki. Dodanie opcjonalnego pola zachowuje numer. Odbiorcy pomijają nieznane pola. Wersja dotyczy struktury i znaczenia odpowiedzi CLI niezależnie od wersji aplikacji, algorytmu i pliku sesji. W pilocie CLI emituje jeden aktualny format.
 
+### Nagrywanie i sprawdzanie urządzenia
+
+```text
+hamownia-cli devices [--json]
+hamownia-cli probe PORT [--json]
+hamownia-cli record PORT PLIK [--duration SEKUNDY] [--tare] [--json]
+```
+
+`devices` podaje nazwy portów i identyfikatory USB bez otwierania portów. Pusta lista to kod 0.
+
+`probe` łączy się i tylko słucha: do 10 s na pierwszą rozpoznaną linię, potem 5 s. Niczego nie wysyła i nie tworzy pliku.
+
+`record` tworzy nowy plik sesji. Postęp co 5 s i ostrzeżenia trafiają na `stderr`, podsumowanie na `stdout`. Reguły:
+
+| Sytuacja | Zachowanie |
+|---|---|
+| Koniec | Upływ `--duration` (1–86400 pełnych sekund od połączenia) albo Enter, co nastąpi pierwsze. Po terminie nie zaczyna się nowy odczyt, a dane z odczytu już trwającego zostają |
+| Brak terminala | Wymagany `--duration`. Linia na wejściu działa jak Enter, a sam koniec wejścia nie kończy nagrania. W terminalu Ctrl+Z działa jak Enter |
+| Istniejący plik | Odmowa przed otwarciem portu. Gdy portu nie da się otworzyć, plik nie powstaje |
+| Cisza | Jedno ostrzeżenie, nagranie trwa. Limit to 1 s, ale nie wcześniej niż 10 s od połączenia, a po wysłaniu tary 5 s do następnej linii. Podczas ciszy program co sekundę sprawdza, czy system nadal wykazuje port |
+| Błąd lub zniknięcie portu | Plik zamknięty z powodem `connection_lost`. Program nie łączy się ponownie |
+| Błąd zapisu | Nagranie się kończy i nic więcej nie jest dopisywane. Komunikat podaje ostatnie zapisane zdarzenie. Plik pozostaje niezamknięty |
+| Pełna kolejka zapisu (10 000 porcji) | Odbiór się kończy, a program zapisuje kolejkę przez najwyżej 10 s. Plik pozostaje niezamknięty |
+| Ctrl+C, zamknięcie okna, zabicie procesu | Plik niezamknięty. Porcje zatwierdzamy co sekundę od pierwszej oczekującej, więc ginie najwyżej ostatnia partia |
+| Dane nierozpoznane | Nagranie trwa, podsumowanie ostrzega, kod 0 |
+
+Połączenie włącza DTR, co zwykle restartuje Uno i zaczyna tarę. Ciężar położony podczas tary zafałszowałby wszystkie odczyty, dlatego program prosi o odciążenie przed połączeniem i zgłasza „można obciążyć” dopiero po końcu tary:
+
+| Format | Warunek końca tary |
+|---|---|
+| Rozszerzony | Dwie kolejne ramki `STATE:OK` z kolejnymi SEQ. Inna ramka i błędna linia zaczynają liczenie od nowa |
+| RPM/G | 10 s od połączenia i dwie kolejne poprawne linie w odstępie poniżej 1 s |
+
+Po komunikacie sekunda ciszy, cofnięcie SEQ lub ramka TARING może oznaczać restart. Program prosi wtedy o odciążenie i liczy warunek od nowa, dla RPM/G razem z 10 s od powrotu danych. `--tare` wysyła `t` raz po spełnieniu warunku ze startu. Komunikat pojawia się wtedy po `TARE_OK` i dwóch kolejnych ramkach OK, a w RPM/G po co najmniej 5 s i dwóch kolejnych liniach. Komunikaty nie zmieniają pliku ani kodu zakończenia. Limity są wartościami początkowymi do sprawdzenia na stanowisku.
+
+W JSON odpowiedź `devices` ma pole `ports`, `probe` pole `probe`, a `record` pole `recording`. Przy błędzie po utworzeniu pliku te same dane nagrania są w `error.context`.
+
+| Pole | Wartości |
+|---|---|
+| `recording.end` | `duration_reached`, `requested`, `connection_lost`, `storage_stopped` |
+| `recording.closed` | Czy zapisano koniec sesji |
+| `recording.format`, `probe.format` | `rpm_g`, `extended`, `null` bez rozpoznanych odczytów. Mieszane formaty: w `recording` `mixed`, w `probe` `null` |
+| `recording.tare` | `not_requested`, `not_reached` (nie wysłano), `sending_failed`, `sent` (bez potwierdzenia), `confirmed` |
+| `recording.load_allowed` | Czy na końcu obowiązywał komunikat „można obciążyć” |
+| `probe.line_ending` | `crlf`, `lf`, `null` przy różnych |
+
+Testy procesu używają programu `examples/test_port.rs`. To te same polecenia, ale z portami opisanymi w plikach tekstowych. Wydawany program nie zawiera portu testowego.
+
 ### Odpowiedź `replay`
 
-`hamownia-cli replay <PLIK>` działa. Pozostałe polecenia z tabeli są planowane. Domyślnie podaje podsumowanie. `--details` dodaje próbki i ocenę każdej odebranej linii, a `--json` zmienia tekst na JSON. Nazwy pól zawierają jednostki, a czasy są w pełnych mikrosekundach.
+Domyślnie `replay` podaje podsumowanie. `--details` dodaje próbki i ocenę każdej odebranej linii, a `--json` zmienia tekst na JSON. Nazwy pól zawierają jednostki, a czasy są w pełnych mikrosekundach.
 
 | Pole | Treść |
 |---|---|
@@ -295,6 +343,9 @@ W trybie JSON także błąd trafia na `stdout`, z `error.code`, `error.message` 
 | `error.code` | Kod zakończenia |
 |---|---|
 | `invalid_arguments` | 2 |
+| `file_exists`, `file_not_created`, `write_failed`, `storage_overloaded` | 3 |
+| `port_unavailable`, `port_list_failed`, `no_data`, `unrecognized_data`, `connection_lost` | 4 |
+| `internal_error` | 5 |
 | `file_not_found`, `file_unreadable`, `not_a_session`, `unsupported_schema`, `recovery_required`, `invalid_event`, `invalid_metadata`, `database_error` | 3 |
 | `output_failed` | 1 |
 

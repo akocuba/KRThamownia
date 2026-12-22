@@ -5,6 +5,14 @@ use hamownia_core::{
 // Match measurement.Lines.feed: count CR but exclude LF.
 const MAX_LINE_BYTES: usize = 256;
 
+/// The bytes that order the device to carry out the command.
+pub fn encode_command(command: DeviceCommand) -> &'static [u8] {
+    match command {
+        DeviceCommand::Tare => b"t",
+        DeviceCommand::ResetRpm => b"r",
+    }
+}
+
 /// One line ended by LF and its place in the received stream.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DecodedLine {

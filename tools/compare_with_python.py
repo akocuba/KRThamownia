@@ -15,13 +15,12 @@ import runpy
 import sqlite3
 import subprocess
 import sys
+import traceback
 from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-
-from tests.test_desktop import Port, Variable  # noqa: E402
 
 PYTHON_FILES = ["hamownia.py", "measurement.py"]
 # docs/architecture.md, "Tolerancje numeryczne": field -> (absolute, relative).
@@ -46,15 +45,23 @@ def main(paths):
     if not paths:
         print(__doc__, file=sys.stderr)
         return 2
+    try:
+        return compare(paths)
+    except NotComparable as error:
+        print(f"Nie można porównać: {error}", file=sys.stderr)
+    except Exception:
+        # Without this Python would exit with 1, which means a difference.
+        traceback.print_exc()
+        print("Nie można porównać: nieoczekiwany błąd opisany wyżej", file=sys.stderr)
+    return 2
+
+
+def compare(paths):
     print(f"Kod Pythona: {python_version()}")
     different = False
     for path in map(Path, paths):
-        try:
-            rust = replay_in_rust(path)
-            python = replay_in_python(path)
-        except (NotComparable, OSError, sqlite3.Error) as error:
-            print(f"{path}: nie można porównać: {error}", file=sys.stderr)
-            return 2
+        rust = replay_in_rust(path)
+        python = replay_in_python(path)
         difference = find_first_difference(python, rust)
         different |= difference is not None
         lines = len(rust["lines"])
@@ -91,6 +98,9 @@ def replay_in_rust(path):
 
 def replay_in_python(path):
     """Run the unchanged application on recorded bytes, requests and times."""
+    # Imported here, so that a missing library also ends with code 2.
+    from tests.test_desktop import Port, Variable
+
     clock = SimpleNamespace(now=0.0)
     port = Port()
     port.reset_input_buffer = port.data.clear

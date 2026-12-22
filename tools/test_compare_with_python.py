@@ -3,12 +3,15 @@
     python -m unittest tools.test_compare_with_python
 """
 
+import contextlib
 import copy
+import io
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from tools import compare_with_python as script
 
@@ -51,6 +54,17 @@ class Comparison(unittest.TestCase):
             "zdarzenie 7, bajty 82-125, pomiar 1, maksimum, "
             "zakres bajtów: Python (82, 126), Rust (126, 171)",
         )
+
+    def test_failure_is_not_reported_as_a_difference(self):
+        for error in (FileNotFoundError("git"), ValueError("unexpected")):
+            stderr = io.StringIO()
+            with (
+                patch.object(script.subprocess, "check_output", side_effect=error),
+                contextlib.redirect_stderr(stderr),
+            ):
+                self.assertEqual(script.main(["any.krt"]), 2)
+            self.assertIn(type(error).__name__, stderr.getvalue())
+            self.assertIn("Nie można porównać", stderr.getvalue())
 
 
 if __name__ == "__main__":

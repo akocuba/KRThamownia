@@ -205,7 +205,7 @@ impl<P: DevicePort, S: EntryStore> Live<'_, P, S> {
             .receive(at, bytes)
             .map_err(|_| RecordingEnd::StorageStopped)?;
         self.count(bytes, lines.iter().map(|line| &line.line.content));
-        if let Some(SilenceChange::Ended(silence)) = self.silence.receive(at, !lines.is_empty()) {
+        if let Some(SilenceChange::Ended(silence)) = self.silence.receive(at) {
             notify(Notice::SilenceEnded(silence));
         }
         // All lines came before the command, so none of them can confirm it.
@@ -284,7 +284,9 @@ impl<P: DevicePort, S: EntryStore> Live<'_, P, S> {
         if sent {
             self.tare = TareRequest::Sent;
             self.tare_monitor.tare_sent(at);
-            self.silence.tare_sent(at);
+            if self.tare_monitor.format() == Some(LineFormat::RpmG) {
+                self.silence.rpm_g_tare_sent(at);
+            }
             notify(Notice::TareSent);
         } else {
             self.tare = TareRequest::SendingFailed;

@@ -272,7 +272,7 @@ hamownia-cli record PORT PLIK [--duration SEKUNDY] [--tare] [--json]
 
 `devices` podaje nazwy portów i identyfikatory USB bez otwierania portów. Pusta lista to kod 0.
 
-`probe` łączy się i tylko słucha: do 10 s na pierwszą rozpoznaną linię, potem 5 s. Niczego nie wysyła i nie tworzy pliku.
+`probe` łączy się i tylko słucha: do 10 s na pierwszą rozpoznaną linię, potem 5 s. Po co najmniej sekundzie ciszy w pierwszych 10 s liczy rozpoznane linie od nowa, bo wcześniejsze pochodzą zwykle sprzed restartu. Niczego nie wysyła i nie tworzy pliku.
 
 `record` tworzy nowy plik sesji. Postęp co 5 s i ostrzeżenia trafiają na `stderr`, podsumowanie na `stdout`. Reguły:
 
@@ -281,7 +281,7 @@ hamownia-cli record PORT PLIK [--duration SEKUNDY] [--tare] [--json]
 | Koniec | Upływ `--duration` (1–86400 pełnych sekund od połączenia) albo Enter, co nastąpi pierwsze. Po terminie nie zaczyna się nowy odczyt, a dane z odczytu już trwającego zostają |
 | Brak terminala | Wymagany `--duration`. Linia na wejściu działa jak Enter, a sam koniec wejścia nie kończy nagrania. W terminalu Ctrl+Z działa jak Enter |
 | Istniejący plik | Odmowa przed otwarciem portu. Gdy portu nie da się otworzyć, plik nie powstaje |
-| Cisza | Jedno ostrzeżenie, nagranie trwa. Limit to 1 s, ale nie wcześniej niż 10 s od połączenia, a po wysłaniu tary 5 s do następnej linii. Podczas ciszy program co sekundę sprawdza, czy system nadal wykazuje port |
+| Cisza | Jedno ostrzeżenie, nagranie trwa. Limit to 1 s, ale nie wcześniej niż 10 s od połączenia, a w RPM/G nie wcześniej niż 5 s po wysłaniu tary, bo stary firmware podczas niej milczy. Ten wyjątek jest tymczasowy i zniknie razem z obsługą RPM/G na żywo. Podczas ciszy program co sekundę sprawdza, czy system nadal wykazuje port |
 | Błąd lub zniknięcie portu | Plik zamknięty z powodem `connection_lost`. Program nie łączy się ponownie |
 | Błąd zapisu | Nagranie się kończy i nic więcej nie jest dopisywane. Komunikat podaje ostatnie zapisane zdarzenie. Plik pozostaje niezamknięty |
 | Pełna kolejka zapisu (10 000 porcji) | Odbiór się kończy, a program zapisuje kolejkę przez najwyżej 10 s. Plik pozostaje niezamknięty |

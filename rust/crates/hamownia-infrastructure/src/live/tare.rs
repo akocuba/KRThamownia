@@ -133,6 +133,11 @@ impl TareMonitor {
         self.restart_counting();
     }
 
+    /// Of the last reading.
+    pub fn format(&self) -> Option<LineFormat> {
+        self.format
+    }
+
     pub fn is_finished(&self) -> bool {
         self.finished
     }

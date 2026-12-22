@@ -352,19 +352,38 @@ fn rpm_g_tare_is_sent_after_the_startup_time() {
     let clock = Cell::new(Duration::ZERO);
     let mut port = TestPort::new(&clock).every_200_ms(4600, 10_000, RPM_G);
     // The old sketch is silent for two seconds and sends no confirmation.
-    port.answer = (0..30)
-        .map(|index| (ms(2000 + 200 * index), RPM_G.to_vec()))
-        .collect();
+    // One line was already on its way when the tare was sent.
+    port.answer = vec![(ms(10), RPM_G.to_vec())];
+    let later = (0..30).map(|index| (ms(2100 + 200 * index), RPM_G.to_vec()));
+    port.answer.extend(later);
     let recorded = run(&mut port, with_tare(17));
     assert_eq!(port.written, [(ms(10_000), b't')]);
     assert_eq!(
         recorded.notices(),
         [
             (10_000, Notice::TareSent),
-            (15_000, load_allowed(LineFormat::RpmG)),
+            (15_100, load_allowed(LineFormat::RpmG)),
         ]
     );
     assert_eq!(recorded.report.tare, TareRequest::Sent);
+}
+
+#[test]
+fn extended_tare_does_not_tolerate_a_longer_silence() {
+    let clock = Cell::new(Duration::ZERO);
+    let mut port = TestPort::new(&clock);
+    for sequence in 0..56 {
+        port = port.chunk(1000 + 200 * u64::from(sequence), frame(sequence, "STALE"));
+    }
+    port = port
+        .chunk(12_200, frame(56, "OK"))
+        .chunk(12_400, frame(57, "OK"));
+    port.answer = vec![(ms(100), frame(58, "TARING"))];
+    let recorded = run(&mut port, with_tare(15));
+    assert_eq!(
+        recorded.notices(),
+        [(12_400, Notice::TareSent), (13_500, Notice::SilenceBegan)]
+    );
 }
 
 #[test]
@@ -587,6 +606,42 @@ fn probe_recognizes_both_formats() {
         panic!("expected a recognized device");
     };
     assert_eq!((report.format, report.line_ending), (None, None));
+}
+
+#[test]
+fn probe_counts_again_after_the_restart() {
+    let clock = Cell::new(Duration::ZERO);
+    // A complete line from before the restart, then a new start of the sketch.
+    let port = TestPort::new(&clock)
+        .chunk(15, RPM_G)
+        .every_200_ms(5200, 30_000, RPM_G);
+    let ProbeResult::Recognized(report) = check_device(port) else {
+        panic!("expected a recognized device");
+    };
+    assert_eq!(report.first_line_at, ms(5200));
+    assert_eq!(report.mean_interval, Some(ms(200)));
+    assert_eq!(report.lines, 26);
+
+    // A device that sends rarely must not make the check endless.
+    clock.set(Duration::ZERO);
+    let mut port = TestPort::new(&clock);
+    for at in (500..60_000).step_by(1500) {
+        port = port.chunk(at, RPM_G);
+    }
+    let ProbeResult::Recognized(report) = check_device(port) else {
+        panic!("expected a recognized device");
+    };
+    // Lines at 9.5, 11, 12.5 and 14 s.
+    assert_eq!((report.lines, report.first_line_at), (4, ms(9500)));
+    assert!(clock.get() < ms(15_000));
+
+    // A single line without a return of the data is still reported.
+    clock.set(Duration::ZERO);
+    let ProbeResult::Recognized(report) = check_device(TestPort::new(&clock).chunk(15, RPM_G))
+    else {
+        panic!("expected a recognized device");
+    };
+    assert_eq!((report.lines, report.first_line_at), (1, ms(15)));
 }
 
 #[test]

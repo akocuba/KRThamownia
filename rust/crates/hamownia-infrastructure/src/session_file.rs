@@ -1,6 +1,7 @@
 //! One recorded session per SQLite file with the `.krt` extension.
 //!
-//! The file holds session inputs in order, never calculated results.
+//! The file holds session inputs in order and, next to them, the results of ended
+//! measurements as calculated during the recording.
 //! SQL and library types stay inside this module.
 
 mod columns;
@@ -8,6 +9,7 @@ mod metadata;
 mod reader;
 mod record;
 mod recovery;
+mod result;
 mod writer;
 
 pub use reader::{RecordedSession, read_session};
@@ -16,11 +18,13 @@ pub use record::{
     StartSettings, UsbId,
 };
 pub use recovery::{RecoveredSession, RecoveryError, recover_session};
+pub use result::{MeasurementResult, ResultSample};
 pub use writer::SessionWriter;
 
 /// "HKRT" in ASCII. Tells a session file from other SQLite databases.
 const APPLICATION_ID: i64 = 0x484B_5254;
-const SCHEMA_VERSION: i64 = 1;
+/// Schema 1 differs only by the missing tables with results.
+const SCHEMA_VERSION: i64 = 2;
 
 #[derive(Debug)]
 pub enum SessionFileError {
@@ -35,6 +39,9 @@ pub enum SessionFileError {
     NeedsRecovery,
     /// The entry violates the order or value rules of a session.
     InvalidEntry { number: u64, problem: EntryProblem },
+    /// The result of the measurement started by this entry cannot be interpreted
+    /// or stored.
+    InvalidResult { start_event: u64 },
     /// The session identifier, versions, start time or port cannot be interpreted.
     InvalidMetadata,
     /// Any other database failure, described by SQLite.

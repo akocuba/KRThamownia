@@ -4,16 +4,17 @@
 mod common;
 
 use common::TestDirectory;
-use hamownia_core::DisconnectReason;
+use hamownia_core::{DisconnectReason, MeasurementStatus, Meters};
 use hamownia_infrastructure::live::{
     BatchWriter, LineFormat, Notice, ProbeResult, RecordingEnd, RecordingOptions, RecordingReport,
     Storage, StorageFailure, TareRequest, probe, record,
 };
-use hamownia_infrastructure::recording::Recording;
+use hamownia_infrastructure::recording::{MemoryStore, Recording};
 use hamownia_infrastructure::replay::replay_session;
 use hamownia_infrastructure::serial::DevicePort;
 use hamownia_infrastructure::session_file::{
-    ApplicationInfo, Entry, Record, SessionFileError, SessionInfo, SessionWriter, read_session,
+    ApplicationInfo, Entry, MeasurementResult, Record, Request, SessionFileError, SessionInfo,
+    SessionWriter, read_session,
 };
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -154,7 +155,7 @@ fn received(entries: &[Entry]) -> Vec<u8> {
 
 fn run(port: &mut TestPort<'_>, options: RecordingOptions) -> Recorded {
     let clock = port.clock;
-    let mut recording = Recording::new(Vec::new());
+    let mut recording = Recording::new(MemoryStore::default());
     let mut notices = Vec::new();
     let report = record(
         port,
@@ -166,7 +167,7 @@ fn run(port: &mut TestPort<'_>, options: RecordingOptions) -> Recorded {
     );
     Recorded {
         report,
-        entries: recording.into_store(),
+        entries: recording.into_store().entries,
         notices,
     }
 }
@@ -214,7 +215,7 @@ fn read_waiting_at_the_deadline_is_kept_and_no_other_begins() {
 fn request_ends_the_recording_before_the_time() {
     let clock = Cell::new(Duration::ZERO);
     let mut port = TestPort::new(&clock);
-    let mut recording = Recording::new(Vec::new());
+    let mut recording = Recording::new(MemoryStore::default());
     let report = record(
         &mut port,
         &mut recording,
@@ -445,7 +446,7 @@ fn create(path: &Path) -> SessionWriter {
 fn save_and_replay(entries: &[Entry]) -> hamownia_infrastructure::replay::Replay {
     let directory = TestDirectory::new();
     let path = directory.file("session.krt");
-    create(&path).append(entries).unwrap();
+    create(&path).append(entries, &[]).unwrap();
     replay_session(&read_session(&path).unwrap())
 }
 
@@ -458,11 +459,15 @@ struct ControlledWriter {
 }
 
 impl BatchWriter for ControlledWriter {
-    fn append(&mut self, entries: &[Entry]) -> Result<(), SessionFileError> {
+    fn append(
+        &mut self,
+        entries: &[Entry],
+        results: &[MeasurementResult],
+    ) -> Result<(), SessionFileError> {
         // A test may not need to know.
         let _ = self.batches.send(entries.len());
         if self.permissions.recv().unwrap_or(true) {
-            self.writer.append(entries)
+            self.writer.append(entries, results)
         } else {
             Err(SessionFileError::Database("disk is full".to_owned()))
         }
@@ -600,6 +605,63 @@ fn first_failed_batch_is_the_last_one() {
     assert_eq!(recorded.entries.last().unwrap().at, outcome.saved.at);
     assert!(outcome.saved.at < report.ended_at && outcome.saved.number > 0);
     assert!(!recorded.is_closed());
+}
+
+#[test]
+fn result_is_stored_with_the_entries_and_is_not_one_of_them() {
+    let directory = TestDirectory::new();
+    let path = directory.file("session.krt");
+    let mut recording = Recording::new(Storage::start(create(&path), 100));
+    let arm = Request::SetArm(Meters::new(0.5).unwrap());
+    recording.request(ms(0), arm).unwrap().unwrap();
+    recording.receive(ms(100), &frame(1, "OK")).unwrap();
+    recording.start(ms(200)).unwrap().unwrap();
+    recording.request(ms(300), Request::Stop).unwrap().unwrap();
+    let outcome = recording.into_store().finish();
+    assert!(outcome.failure.is_none());
+    let recorded = read_session(&path).unwrap();
+    assert_eq!((outcome.saved.number, recorded.entries.len()), (5, 5));
+    assert_eq!(outcome.saved.at, ms(300));
+    let results = recorded.results.iter().map(|result| result.start_event);
+    assert_eq!(results.collect::<Vec<_>>(), [4]);
+}
+
+#[test]
+fn failed_batch_with_a_result_keeps_the_earlier_bytes() {
+    let directory = TestDirectory::new();
+    let path = directory.file("session.krt");
+    let (allow, permissions) = channel();
+    let (batches, taken) = channel();
+    let writer = ControlledWriter {
+        writer: create(&path),
+        batches,
+        permissions,
+    };
+    let mut recording = Recording::new(Storage::start(writer, 100));
+    let arm = Request::SetArm(Meters::new(0.5).unwrap());
+    recording.request(ms(0), arm).unwrap().unwrap();
+    recording.receive(ms(100), &frame(1, "OK")).unwrap();
+    recording.start(ms(200)).unwrap().unwrap();
+    let sampled = b"RPM:3000.0;G:-1000.0;MS:400;SEQ:2;STATE:OK\r\n";
+    recording.receive(ms(300), sampled).unwrap();
+    allow.send(true).unwrap();
+    assert_eq!(taken.recv(), Ok(4));
+
+    // The Stop and the result go to the batch that fails.
+    allow.send(false).unwrap();
+    recording.request(ms(400), Request::Stop).unwrap().unwrap();
+    assert_eq!(recording.session().measurements()[0].samples().len(), 1);
+    let outcome = recording.into_store().finish();
+    assert!(matches!(outcome.failure, Some(StorageFailure::Write(_))));
+    assert_eq!(outcome.saved.number, 5);
+
+    let recorded = read_session(&path).unwrap();
+    assert_eq!((recorded.entries.len(), recorded.is_closed()), (5, false));
+    assert_eq!(recorded.results, []);
+    let replay = replay_session(&recorded);
+    let (measurement, replayed) = replay.results().next().unwrap();
+    assert_eq!(measurement.status(), MeasurementStatus::Active);
+    assert_eq!(replayed.samples.len(), 1);
 }
 
 #[test]

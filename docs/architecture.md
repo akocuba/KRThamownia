@@ -331,6 +331,8 @@ Domyślnie `replay` podaje podsumowanie. `--details` dodaje próbki i ocenę ka�
 | `session` | Pochodzenie i kompletność zapisu. `started_at_unix_ms` to zegar komputera w UTC, a `port` ma `null` dla sesji spoza portu szeregowego. `closed: false` oznacza brak zapisanego końca. `rejected_requests` podaje zapisane odmowy z powodem, `stream` liczniki linii, a `unfinished_line` zakres bajtów po ostatnim LF |
 | `replay` | Bieżąca wersja algorytmu, próg i lista `mismatches`. Każda niezgodność ma `kind`, numer zdarzenia `event`, wartość `recorded` i `replayed` |
 | `measurements` | Status, ramię, granice, powody pominięcia ramek, `stream` pomiaru oraz pełne próbki `max_torque` i `max_power`. Bez próbek oba maksima mają `null` |
+| `measurements[].original` | Wynik pierwotny: `start_event`, `matches`, `status`, `ended_at_us`, `sample_count`, `differing_samples`, `skipped`, `stream`, `max_torque`, `max_power`. `null`, gdy nie ma go w pliku |
+| `unmatched_results` | Zapisane wyniki pomiarów, których Start bieżące reguły odrzucają. Te same pola, a `matches` i `differing_samples` mają `null` |
 | `measurements[].samples`, `lines` | Tylko z `--details`. Linia ma `kind` równe `frame`, `legacy_reading`, `confirmation` albo `invalid`. Ramka ma `decision`, a błędna linia `error`. Pole `error` ma też ramka z decyzją `calculation_failed`, dlatego błędne linie rozpoznajemy po `kind` |
 
 Wartości, na których mogą polegać skrypty:
@@ -348,7 +350,7 @@ Wartości, na których mogą polegać skrypty:
 
 Liczniki w `stream` nie sumują się do liczby strat. Uszkodzona ramka jest liczona w `invalid_lines`, a jej numer także w `missing_sequence_numbers`. Przykładowo uszkodzona SEQ 4 i nieodebrana SEQ 5 dają jedną błędną linię i dwa brakujące numery, choć ubyły dwie ramki. Linie RPM/G są zwykłymi odczytami (`legacy_readings`) tylko w sesji bez ramek rozszerzonych. W pozostałych sesjach liczymy je jako `format_mismatches`, bo stanowisko nie zmienia formatu w czasie połączenia.
 
-Status `interrupted` ma pomiar bez zapisanego końca, bez podawania przyczyny. Zakres bajtów `end` nie obejmuje ostatniej pozycji. Wykonanie polecenia (kod zakończenia), kompletność zapisu (`session`) i zgodność z zapisem (`replay.mismatches`) oceniamy osobno. Niezgodności nie zmieniają kodu 0.
+Status `interrupted` ma pomiar bez zapisanego końca, bez podawania przyczyny. Zakres bajtów `end` nie obejmuje ostatniej pozycji. Wykonanie polecenia (kod zakończenia), kompletność zapisu (`session`) i zgodność z zapisem (`replay.mismatches`, `measurements[].original.matches`) oceniamy osobno. Niezgodności nie zmieniają kodu 0.
 
 W trybie JSON także błąd trafia na `stdout`, z `error.code`, `error.message` i `error.context`. W trybie tekstowym błąd trafia na `stderr`. Jeśli nie uda się zapisać wyniku na `stdout`, np. na pełnym dysku, program w obu trybach podaje przyczynę na `stderr` i kończy pracę kodem 1. Gdy odbiorca zamknął potok, kod też wynosi 1, ale bez komunikatu.
 
@@ -358,7 +360,7 @@ W trybie JSON także błąd trafia na `stdout`, z `error.code`, `error.message` 
 | `file_exists`, `file_not_created`, `write_failed`, `storage_overloaded` | 3 |
 | `port_unavailable`, `port_list_failed`, `no_data`, `unrecognized_data`, `connection_lost` | 4 |
 | `internal_error` | 5 |
-| `file_not_found`, `file_unreadable`, `not_a_session`, `unsupported_schema`, `recovery_required`, `invalid_event`, `invalid_metadata`, `database_error` | 3 |
+| `file_not_found`, `file_unreadable`, `not_a_session`, `unsupported_schema`, `recovery_required`, `invalid_event`, `invalid_result`, `invalid_metadata`, `database_error` | 3 |
 | `output_failed` | 1 |
 
 ### Kody zakończenia CLI
@@ -400,14 +402,16 @@ Pole `PRAGMA application_id` zawiera stały znacznik pliku sesji `0x484B5254` (H
 
 Pole `PRAGMA user_version` zawiera rosnący numer całkowity wersji schematu pliku sesji. Obsługiwaną starszą wersję czytamy bez zmiany zawartości. Jeśli potrzeba migracji, wykonujemy ją na kopii. Dla nieobsługiwanej wersji zgłaszamy jej numer i kończymy odczyt bez zgadywania struktury. Testy obejmują zachowanie oryginału po odczycie, udanej i nieudanej migracji oraz odmowie otwarcia nowszego schematu.
 
-#### Schemat v1
+#### Schemat v2
 
-Schemat jest ustalony przed pierwszą wizytą na stanowisku. Każda zmiana oznacza nowy numer, a czytnik nadal obsługuje schemat 1. Pilnuje tego test na pliku `crates/hamownia-infrastructure/tests/files/schema-1.krt`, nagranym raz przez program z commita f9f9fb0 na porcie testowym. Pliku nie tworzymy ponownie.
+Każda zmiana schematu oznacza nowy numer. Schemat 1 powstał przed pierwszą wizytą na stanowisku i zawiera tylko tabele `session` i `events`. Schemat 2 dodaje do nich tabele `measurements` i `samples`. Czytnik obsługuje oba, a nowe pliki mają schemat 2. Program, który zna tylko schemat 1, odmawia otwarcia nowszego pliku. Odczytu schematu 1 pilnuje test na pliku `crates/hamownia-infrastructure/tests/files/schema-1.krt`, nagranym raz przez program z commita f9f9fb0 na porcie testowym. Pliku nie tworzymy ponownie.
 
 | Tabela | Zawartość |
 |---|---|
 | `session` | Jeden wiersz: `session_id` (UUID jako tekst), `started_at_unix_ms` (zegar komputera na początku sesji, UTC, bez wpływu na wyniki), `application_version`, `application_commit` i `application_dirty` (NULL, gdy nieznane), `application_profile` (`debug` lub `release`), `algorithm_version`, `port_name`, `baud_rate`, `dtr` (ustawienie żądane przy otwarciu), `usb_id` (np. `1A86:7523` dla układu CH340 lub `2341:0043` dla oryginalnego Uno, NULL poza USB). Sesja spoza portu ma NULL we wszystkich czterech polach portu |
 | `events` | Wejścia sesji w kolejności `number` od 1 bez luk, z czasem `at_us` w mikrosekundach od początku sesji i rodzajem `kind` |
+| `measurements` | Jeden wiersz na zakończony pomiar. Klucz `start_event` to numer zdarzenia z przyjętym Startem. Dalej `status` (`stopped`, `connection_lost`, `device_restarted`), `ended_at_us`, liczniki linii (`frames`, `repeated`, `conflicting`, `missing`, `invalid_lines`, `legacy_readings`), liczniki pominiętych ramek (`below_threshold`, `load_unavailable`, `calculation_failed`) oraz numery próbek z maksimami `max_torque_sample` i `max_power_sample` (NULL bez próbek) |
+| `samples` | Próbki pomiaru `start_event` z numerem `number` od 1: `elapsed_us` od Startu, `rpm`, `load_g` ze znakiem, `torque_nm`, `power_km` oraz zakres bajtów ramki od `stream_start` do `stream_end` (bez ostatniej pozycji) |
 
 | `kind` | Dodatkowe kolumny |
 |---|---|
@@ -419,7 +423,9 @@ Schemat jest ustalony przed pierwszą wizytą na stanowisku. Każda zmiana oznac
 | `command_sent` | `device_command`, `succeeded` |
 | `disconnected` | `disconnect_reason`. Zawsze ostatnie zdarzenie i znacznik zamknięcia sesji |
 
-`rejection` zawiera powód odmowy, a NULL oznacza przyjęcie. Kolumny nieużywane przez dany rodzaj mają NULL. Czytnik odrzuca plik z luką w numerach, malejącym czasem, nieciągłą pozycją bajtów albo wartością w niewłaściwej kolumnie i podaje numer zdarzenia. Plik nie ma sum kontrolnych, więc zmiana dowolnego pola na inną poprawną wartość może pozostać niewykryta. Schemat v1 zawiera same wejścia. [Wynik pierwotny](adr/0005-wynik-pierwotny.md) dodamy razem z pomiarem na żywo. Do tego czasu na żywo powstają tylko nagrania bez Startu.
+`rejection` zawiera powód odmowy, a NULL oznacza przyjęcie. Kolumny nieużywane przez dany rodzaj mają NULL. Czytnik odrzuca plik z luką w numerach, malejącym czasem, nieciągłą pozycją bajtów albo wartością w niewłaściwej kolumnie i podaje numer zdarzenia. Plik nie ma sum kontrolnych, więc zmiana dowolnego pola na inną poprawną wartość może pozostać niewykryta.
+
+[Wynik pierwotny](adr/0005-wynik-pierwotny.md) zapisujemy raz, po zdarzeniu, które zakończyło pomiar: Stopie, utracie połączenia lub restarcie urządzenia. Trafia do pliku w całości albo wcale. Gdy program zostanie zabity podczas pomiaru lub zapis się nie powiedzie, w pliku zostają bajty do ostatniej zatwierdzonej porcji, bez wyniku. Ramię i próg są w zdarzeniu Start, a wersja algorytmu w tabeli `session`, więc ich nie powtarzamy. Wynik wiążemy z numerem zdarzenia Start, bo kolejność pomiarów zależy od reguł. Jeśli nowe reguły odrzucą pierwszy Start, drugi pomiar stanie się pierwszym, ale jego Start zachowa numer.
 
 Plik otwieramy tylko do odczytu, bez trybu `immutable`, który pomija dziennik i może pokazać niezatwierdzone zmiany. Jeśli dziennik wymaga wycofania transakcji, zgłaszamy potrzebę odzyskania i nie zmieniamy żadnego z obu plików. Kopię tworzy [`recover`](#odzyskiwanie-przerwanego-nagrania).
 
@@ -431,9 +437,9 @@ Zachowujemy surowe porcje, pierwotne próbki z wartościami wejściowymi (w tym 
 
 Każda porcja ma pozycję w strumieniu bajtów odebranych od początku sesji. Próbka i diagnostyka konkretnej ramki wskazują dokładny zakres jej bajtów w tym strumieniu. Zakres może przecinać granice porcji. Przy luce w SEQ nie przypisujemy bajtów brakującej ramce. Test sprawdza odzyskanie identycznych bajtów dla podzielonej ramki oraz kilku ramek w jednej porcji.
 
-Diagnostyka obejmuje również okresy poza pomiarami. Zachowujemy pierwotne powody pominięcia i oznaczenia odczytu jako podejrzanego. Przyjęcie wynika z istnienia próbki. Ostrzeżenie może dotyczyć także przyjętej próbki.
+Diagnostyka obejmuje również okresy poza pomiarami. Wynik pierwotny zawiera liczbę ramek pominiętych z każdego powodu, bez powodu dla pojedynczej ramki. Powód dla ramki podaje ponowna analiza według bieżących reguł. Przyjęcie wynika z istnienia próbki. Ostrzeżenie może dotyczyć także przyjętej próbki.
 
-CLI udostępni wyjaśnienie pochodzenia wybranej próbki (polecenie `explain`). Pokaże źródłowe bajty, zinterpretowane wartości, ustawienia, walidację, wzory, wartości pośrednie i wynik. Rozróżni dane utrwalone od odtworzonych i wskaże brak źródła lub niedostępność historycznego algorytmu. Test porówna pierwotny powód pominięcia z wynikiem ponownej analizy przy innym progu RPM.
+CLI udostępni wyjaśnienie pochodzenia wybranej próbki (polecenie `explain`). Pokaże źródłowe bajty, zinterpretowane wartości, ustawienia, walidację, wzory, wartości pośrednie i wynik. Rozróżni dane utrwalone od odtworzonych i wskaże brak źródła lub niedostępność historycznego algorytmu. Przy innym progu RPM test sprawdzi, czy polecenie odróżnia zapisaną próbkę od ramki pominiętej w ponownej analizie, a pierwotne liczniki pominięć pokazuje obok nowych.
 
 ### Zakres i trwałość zapisu
 
@@ -453,6 +459,15 @@ Moduł `replay` w `hamownia-infrastructure` podaje zapisane wejścia tym samym r
 - ramię zapisane przy Starcie różne od ustawionego wcześniej w sesji,
 - próg RPM zapisany przy Starcie różny od bieżącego,
 - wynik wysyłki bez pasującego żądania albo, w zamkniętej sesji, żądanie tary lub resetu bez wyniku wysyłki.
+
+Osobno porównujemy wynik pierwotny z odtworzonym: status, koniec, liczniki, maksima i próbki, z [tolerancjami numerycznymi](#tolerancje-numeryczne). Pomiary łączymy po numerze zdarzenia Start:
+
+| Sytuacja | Tekst `replay` |
+|---|---|
+| Wartości zgodne | `Wynik pierwotny: zgodny` |
+| Różnice | `Wynik pierwotny: RÓŻNI SIĘ` i tylko różniące się wartości, dla próbek ich liczba i czas pierwszej |
+| Nagranie bez wyniku, np. schemat 1 lub zabity program | `Wynik pierwotny: brak w pliku` |
+| Bieżące reguły odrzucają Start | Niezgodność decyzji oraz `Zapisany wynik bez odpowiednika w odtworzeniu` z liczbą próbek i maksimami |
 
 Przykładowo po ustawieniu ramienia 0,5 m i zapisie 0,7 m przy Starcie odtworzenie liczy z 0,5 m i zgłasza obie wartości. Plik bez znacznika zamknięcia zachowuje status wcześniejszych pomiarów. Pomiar bez zapisanego końca pozostaje w odtworzeniu aktywny, bo nie znamy czasu ani przyczyny przerwania. Odbiorca wyniku pokazuje go jako przerwany.
 
@@ -646,7 +661,7 @@ Maksima momentu i mocy wyznaczamy niezależnie. Przy dokładnym remisie zachowuj
 
 Katalog `szkice-arduino` zawiera źródła, z których powstały oba pliki `.hex`, razem z biblioteką HX711 obok każdego szkicu. To droga zapasowa: Arduino IDE otworzy je bez dodawania biblioteki. Główną drogą pozostają `.hex` i avrdude, bo dają na miejscu dokładnie sprawdzony program.
 
-`zapis-awaryjny` zapisuje bajty portu bez interpretacji i niezależnie od kodu w Ruście. Służy jako wzorzec dla `record` i narzędzie zapasowe. `podglad-portu` pokazuje linie i wysyła `t` lub `r`.
+`zapis-awaryjny` zapisuje bajty portu bez interpretacji i niezależnie od kodu w Ruście. Służy jako wzorzec dla `record` i narzędzie zapasowe. `podglad-portu` pokazuje linie i wysyła `t`.
 
 `przygotuj-przywracanie` wycina z pełnego odczytu pamięci płytki sam program. Pełnego odczytu nie zapisujemy z powrotem, bo zawiera bootloader, a Optiboot z pakietu Arduino kasuje każdą stronę, której adres dostanie, także własną. Skrypt bierze tylko dane poniżej 0x7000, gdzie zaczyna się największa możliwa sekcja startowa ATmega328P. Odmawia, gdy przed tą granicą nie ma pustej strony, bootloader nie zaczyna się pod jednym z adresów ustawianych bitami BOOTSZ albo wektor startu nie prowadzi do programu. Zasady sprawdza `tests/test_visit_scripts.py`, na Windows także w CI.
 

@@ -6,13 +6,13 @@ mod scenarios;
 
 use common::TestDirectory;
 use hamownia_core::{
-    ALGORITHM_VERSION, DeviceCommand, DisconnectReason, FrameDecision, MIN_SAMPLE_RPM,
+    ALGORITHM_VERSION, ByteRange, DeviceCommand, DisconnectReason, FrameDecision, MIN_SAMPLE_RPM,
     MeasurementStatus, Meters, Rejection, Rpm, SkippedCounts, StreamCounts,
 };
 use hamownia_infrastructure::arduino_protocol::{FrameDecoder, Message};
 use hamownia_infrastructure::replay::{Mismatch, Replay, replay_session};
 use hamownia_infrastructure::session_file::{
-    Record, RecordedSession, Request, StartSettings, read_session,
+    MeasurementResult, Record, RecordedSession, Request, StartSettings, read_session,
 };
 use scenarios::Scenario;
 use std::collections::BTreeSet;
@@ -75,6 +75,21 @@ fn every_scenario_gives_the_live_results_at_any_pace_and_keeps_the_file() {
         assert_eq!(fast, slow, "{name}");
         assert_eq!(*fast.session(), *scenario.live(), "{name}");
         assert_eq!(fast.mismatches(), [], "{name}");
+        assert_eq!(recorded.results, scenario.results(), "{name}");
+        let ended = (scenario.live().measurements().iter())
+            .filter(|measurement| measurement.status() != MeasurementStatus::Active);
+        assert_eq!(recorded.results.len(), ended.count(), "{name}");
+        for (measurement, replayed) in fast.results() {
+            let original = recorded.result_of(&replayed);
+            assert_eq!(
+                original.is_none(),
+                measurement.status() == MeasurementStatus::Active
+            );
+            assert!(
+                original.is_none_or(|original| original.matches(&replayed)),
+                "{name}"
+            );
+        }
         assert_eq!(fs::read(&path).unwrap(), before, "{name}");
     }
     assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 4);
@@ -294,6 +309,116 @@ fn recorded_settings_and_versions_are_compared_with_current_ones() {
                 replayed: Some(meters(0.5)),
             })
     );
+}
+
+#[test]
+fn result_keeps_the_values_and_the_place_of_every_sample() {
+    let recorded = reopen(&scenarios::typical().unwrap());
+    let [result] = recorded.results.as_slice() else {
+        panic!("expected one result");
+    };
+    assert_eq!((result.start_event, result.samples.len()), (4, 2));
+    assert_eq!(result.status, MeasurementStatus::Stopped);
+    assert_eq!(result.ended_at, Some(Duration::from_millis(900)));
+    assert_eq!(
+        (result.counts.frames, result.skipped.below_threshold),
+        (3, 1)
+    );
+    let [first, second] = [result.samples[0], result.samples[1]];
+    assert_eq!((first.rpm, first.load), (300.0, -5000.0));
+    assert_eq!(
+        first.source,
+        ByteRange {
+            start: 82,
+            end: 126
+        }
+    );
+    assert_eq!(first.elapsed, Duration::from_millis(300));
+    assert!((first.torque - 24.516625).abs() <= 1e-9);
+    assert!((second.power - 2.0943938207446426).abs() <= 1e-9);
+    assert_eq!(
+        (result.max_torque, result.max_power),
+        (Some(first), Some(second))
+    );
+}
+
+#[test]
+fn measurement_without_samples_has_a_result() {
+    let mut scenario = Scenario::with_arm("empty", 0.5).unwrap();
+    scenario.receive(100, READY);
+    scenario.start(200);
+    scenario.receive(300, b"RPM:299.0;G:-1000.0;MS:1200;SEQ:5;STATE:OK\r\n");
+    // Rejected during a measurement, so the result belongs to the first Start.
+    scenario.start(350);
+    scenario.request(400, Request::Stop);
+    let recorded = reopen(&scenario);
+    let [result] = recorded.results.as_slice() else {
+        panic!("expected one result");
+    };
+    assert_eq!((result.start_event, result.samples.len()), (4, 0));
+    assert_eq!((result.max_torque, result.max_power), (None, None));
+    let replay = replay_session(&recorded);
+    assert!(result.matches(&replay.results().next().unwrap().1));
+}
+
+/// The position of the second measurement changes, its Start does not.
+#[test]
+fn results_are_paired_by_start_when_the_first_one_is_now_rejected() {
+    let mut scenario = Scenario::with_arm("two", 0.5).unwrap();
+    scenario.receive(100, READY);
+    scenario.start(200);
+    scenario.receive(300, b"RPM:3000.0;G:-1000.0;MS:1200;SEQ:5;STATE:OK\r\n");
+    scenario.request(400, Request::Stop);
+    scenario.start(450);
+    scenario.receive(500, b"RPM:3100.0;G:-1100.0;MS:1400;SEQ:6;STATE:OK\r\n");
+    scenario.request(600, Request::Stop);
+    let mut recorded = reopen(&scenario);
+    let both = replay_session(&recorded);
+    assert_eq!(both.unmatched_results(&recorded).count(), 0);
+
+    // Without the ready frame the current rules reject the first Start.
+    recorded.entries[2].record = Record::BytesReceived(vec![b'\n'; READY.len()]);
+    let replay = replay_session(&recorded);
+    let results: Vec<_> = replay.results().collect();
+    let [(measurement, replayed)] = results.as_slice() else {
+        panic!("expected one measurement");
+    };
+    assert_eq!((measurement.number(), replayed.start_event), (1, 7));
+    assert!(recorded.result_of(replayed).unwrap().matches(replayed));
+    let unmatched: Vec<_> = replay.unmatched_results(&recorded).collect();
+    assert_eq!(unmatched, [&recorded.results[0]]);
+}
+
+#[test]
+fn every_part_of_a_result_is_compared() {
+    let recorded = reopen(&scenarios::typical().unwrap());
+    let original = &recorded.results[0];
+    let changes: [fn(&mut MeasurementResult); 12] = [
+        |result| result.status = MeasurementStatus::ConnectionLost,
+        |result| result.ended_at = Some(Duration::from_millis(901)),
+        |result| result.counts.missing += 1,
+        |result| result.skipped.below_threshold += 1,
+        |result| result.max_torque = result.max_power,
+        |result| result.max_power = None,
+        |result| result.samples[0].elapsed += Duration::from_micros(2),
+        |result| result.samples[0].rpm += 1e-6,
+        |result| result.samples[0].load = -result.samples[0].load,
+        |result| result.samples[1].torque += 1e-6,
+        |result| result.samples[1].power += 1e-6,
+        |result| result.samples.truncate(1),
+    ];
+    for (index, change) in changes.iter().enumerate() {
+        let mut changed = original.clone();
+        change(&mut changed);
+        assert!(!original.matches(&changed), "{index}");
+        let differing = original.differing_samples(&changed).len();
+        assert_eq!(differing, usize::from(index >= 6), "{index}");
+        assert_eq!(changed.differing_samples(original).len(), differing);
+    }
+    // A different order of floating-point operations is not a difference.
+    let mut rounded = original.clone();
+    rounded.samples[0].torque += 1e-12;
+    assert!(original.matches(&rounded));
 }
 
 #[test]

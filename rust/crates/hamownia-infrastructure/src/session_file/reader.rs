@@ -1,5 +1,6 @@
 use super::columns::{Columns, SELECT_EVENTS};
 use super::record::{Entry, EntrySequence, Record, SessionInfo};
+use super::result::{self, MeasurementResult};
 use super::{APPLICATION_ID, SCHEMA_VERSION, SessionFileError, metadata, metadata_number};
 use rusqlite::{Connection, OpenFlags};
 use std::fs::File;
@@ -9,9 +10,16 @@ use std::path::Path;
 pub struct RecordedSession {
     pub info: SessionInfo,
     pub entries: Vec<Entry>,
+    /// Missing for a measurement whose end was not saved. Schema 1 has none.
+    pub results: Vec<MeasurementResult>,
 }
 
 impl RecordedSession {
+    /// The recorded result of the measurement started by the same entry.
+    pub fn result_of(&self, replayed: &MeasurementResult) -> Option<&MeasurementResult> {
+        (self.results.iter()).find(|result| result.start_event == replayed.start_event)
+    }
+
     /// Whether the end of the session was recorded. Otherwise later inputs may
     /// have been lost, and their number is unknown.
     pub fn is_closed(&self) -> bool {
@@ -34,12 +42,21 @@ pub fn read_session(path: &Path) -> Result<RecordedSession, SessionFileError> {
         return Err(SessionFileError::NotASession);
     }
     let found = metadata_number(&transaction, "user_version")?;
-    if found != SCHEMA_VERSION {
+    if !(1..=SCHEMA_VERSION).contains(&found) {
         return Err(SessionFileError::UnsupportedSchema { found });
     }
     let info = metadata::read(&transaction)?;
     let entries = read_entries(&transaction)?;
-    Ok(RecordedSession { info, entries })
+    let results = if found == 1 {
+        Vec::new()
+    } else {
+        result::read(&transaction)?
+    };
+    Ok(RecordedSession {
+        info,
+        entries,
+        results,
+    })
 }
 
 pub fn open_for_reading(path: &Path) -> Result<Connection, SessionFileError> {

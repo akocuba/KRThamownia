@@ -1,12 +1,13 @@
 use super::columns::{CREATE_TABLE, Columns, INSERT_EVENT};
 use super::record::{Entry, EntrySequence, Record, SessionInfo};
+use super::result::{self, MeasurementResult};
 use super::{APPLICATION_ID, SCHEMA_VERSION, SessionFileError, metadata};
 use rusqlite::{Connection, OpenFlags, Transaction};
 use std::fs::OpenOptions;
 use std::path::Path;
 use std::time::Duration;
 
-/// Appends inputs to a new session file.
+/// Appends inputs and results to a new session file.
 #[derive(Debug)]
 pub struct SessionWriter {
     connection: Connection,
@@ -29,6 +30,7 @@ impl SessionWriter {
         let transaction = connection.transaction()?;
         transaction.execute_batch(metadata::CREATE_TABLE)?;
         transaction.execute_batch(CREATE_TABLE)?;
+        transaction.execute_batch(result::CREATE_TABLES)?;
         metadata::insert(&transaction, info)?;
         let connected = Entry {
             at: Duration::ZERO,
@@ -44,11 +46,18 @@ impl SessionWriter {
         })
     }
 
-    /// Stores all entries in one transaction, or none of them after an error.
-    pub fn append(&mut self, entries: &[Entry]) -> Result<(), SessionFileError> {
+    /// Stores everything in one transaction, or nothing after an error.
+    pub fn append(
+        &mut self,
+        entries: &[Entry],
+        results: &[MeasurementResult],
+    ) -> Result<(), SessionFileError> {
         let mut sequence = self.sequence.clone();
         let transaction = self.connection.transaction()?;
         insert_entries(&transaction, &mut sequence, entries)?;
+        for result in results {
+            result::insert(&transaction, result)?;
+        }
         transaction.commit()?;
         self.sequence = sequence;
         Ok(())

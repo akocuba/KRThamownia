@@ -9,8 +9,8 @@ mod scenarios;
 use common::TestDirectory;
 use hamownia_core::{ALGORITHM_VERSION, DeviceCommand, Meters, Rejection, Rpm};
 use hamownia_infrastructure::session_file::{
-    ApplicationInfo, Entry, PortInfo, Record, Request, SessionInfo, SessionWriter, StartSettings,
-    UsbId,
+    ApplicationInfo, Entry, MeasurementResult, PortInfo, Record, Request, SessionId, SessionInfo,
+    SessionWriter, StartSettings, UsbId,
 };
 use scenarios::Scenario;
 use serde_json::{Value, json};
@@ -238,6 +238,99 @@ fn unclosed_session_is_reported_without_guessing() {
     assert_eq!(response["measurements"][1]["sample_count"], 2);
 }
 
+/// Saves the scenario as if the rules had given another result at that time.
+fn save_with_results(
+    directory: &TestDirectory,
+    scenario: &Scenario,
+    entries: &[Entry],
+    change: impl FnOnce(&mut Vec<MeasurementResult>),
+) -> PathBuf {
+    let path = directory.file(&format!("{}.krt", SessionId::new_random()));
+    let mut results = scenario.results().to_vec();
+    change(&mut results);
+    let mut writer = SessionWriter::create(&path, &info()).unwrap();
+    writer.append(entries, &results).unwrap();
+    path
+}
+
+#[test]
+fn original_result_is_compared_with_the_replayed_one() {
+    let directory = TestDirectory::new();
+    let scenario = scenarios::typical().unwrap();
+    let same = save(&directory, &scenario);
+    let text = replay(&same, &[]).stdout;
+    assert!(text.ends_with("  Wynik pierwotny: zgodny\n"), "{text}");
+    let response = replay(&same, &["--json"]).json();
+    let original = &response["measurements"][0]["original"];
+    assert_eq!(original["matches"], true);
+    assert_eq!(original["start_event"], 4);
+    assert_eq!(original["max_power"]["bytes"]["start"], 126);
+    assert_eq!(response["unmatched_results"], json!([]));
+
+    // As if the threshold had been above 300 RPM.
+    let file = save_with_results(&directory, &scenario, scenario.entries(), |results| {
+        let result = &mut results[0];
+        result.samples.remove(0);
+        result.skipped.below_threshold = 2;
+        result.max_torque = result.max_power;
+    });
+    let outcome = replay(&file, &[]);
+    assert_eq!(outcome.code, Some(0));
+    let expected = "  Maks. moc: 2,09 KM przy 3000 RPM
+  Wynik pierwotny: RÓŻNI SIĘ
+    Próbki: zapisano 1, odtworzono 2
+    Poniżej progu: zapisano 2, odtworzono 1
+    Maks. moment: zapisano 4,90 N·m przy 3000 RPM, odtworzono 24,52 N·m przy 300 RPM
+    Różne próbki: 1, pierwsza po 0,300 s
+";
+    assert!(outcome.stdout.ends_with(expected), "{}", outcome.stdout);
+    let response = replay(&file, &["--json"]).json();
+    let original = &response["measurements"][0]["original"];
+    assert_eq!(original["matches"], false);
+    assert_eq!(original["sample_count"], 1);
+    assert_eq!(original["differing_samples"], 1);
+    assert_eq!(original["skipped"]["below_threshold"], 2);
+
+    // A difference hidden by rounding is still visible.
+    let file = save_with_results(&directory, &scenario, scenario.entries(), |results| {
+        let maximum = results[0].samples.last_mut().unwrap();
+        maximum.power = 2.0941;
+        results[0].max_power = Some(*maximum);
+    });
+    let text = replay(&file, &[]).stdout;
+    let expected = "Maks. moc: zapisano 2,0941 KM przy 3000 RPM, odtworzono 2,0943938";
+    assert!(text.contains(expected), "{text}");
+}
+
+#[test]
+fn missing_and_unmatched_results_are_named() {
+    let directory = TestDirectory::new();
+    let scenario = scenarios::unclosed().unwrap();
+    let file = save(&directory, &scenario);
+    let text = replay(&file, &[]).stdout;
+    let (first, second) = text.split_once("Pomiar 2").unwrap();
+    assert!(first.contains("Wynik pierwotny: zgodny"), "{text}");
+    assert!(second.contains("Wynik pierwotny: brak w pliku"), "{text}");
+    let response = replay(&file, &["--json"]).json();
+    assert_eq!(response["measurements"][1]["original"], Value::Null);
+
+    // Without the ready frame the current rules reject the first Start.
+    let mut entries = scenario.entries().to_vec();
+    entries[1].record = Record::BytesReceived(b"\n".to_vec());
+    let file = save_with_results(&directory, &scenario, &entries, |_| {});
+    let text = replay(&file, &[]).stdout;
+    let expected = "Zapisany wynik bez odpowiednika w odtworzeniu, Start w zdarzeniu 4: zakończony
+  Próbki: 1
+  Maks. moment: 4,90 N·m przy 3000 RPM
+  Maks. moc: 2,09 KM przy 3000 RPM
+";
+    assert!(text.ends_with(expected), "{text}");
+    let response = replay(&file, &["--json"]).json();
+    let unmatched = &response["unmatched_results"][0];
+    assert_eq!(unmatched["start_event"], 4);
+    assert_eq!(unmatched["matches"], Value::Null);
+}
+
 #[test]
 fn every_scenario_succeeds_even_without_measurements() {
     let directory = TestDirectory::new();
@@ -268,7 +361,7 @@ fn legacy_session_shows_usual_readings_and_the_rejected_start() {
     entries.push(ended);
     let file = directory.file("session.krt");
     let mut writer = SessionWriter::create(&file, &info()).unwrap();
-    writer.append(&entries).unwrap();
+    writer.append(&entries, &[]).unwrap();
     drop(writer);
 
     let response = replay(&file, &["--json", "--details"]).json();
@@ -326,7 +419,7 @@ fn every_difference_from_the_record_is_shown() {
     let mut info = info();
     info.algorithm_version = 9;
     let mut writer = SessionWriter::create(&file, &info).unwrap();
-    writer.append(&entries).unwrap();
+    writer.append(&entries, &[]).unwrap();
     drop(writer);
 
     let outcome = replay(&file, &["--json"]);
@@ -403,7 +496,7 @@ fn unreadable_files_end_with_code_3_and_a_stable_error_code() {
     let newer = directory.file("newer.krt");
     let mut content = fs::read(&valid).unwrap();
     // The SQLite header stores user_version as a big-endian number at byte 60.
-    content[60..64].copy_from_slice(&2_u32.to_be_bytes());
+    content[60..64].copy_from_slice(&3_u32.to_be_bytes());
     fs::write(&newer, content).unwrap();
 
     // Without application_id, stored at byte 68, it belongs to another application.

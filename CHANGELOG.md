@@ -15,6 +15,7 @@ Zmiany widoczne dla operatora i użytkownika CLI. Wersje aplikacji i firmware nu
 - Podsumowanie wymienia odrzucone polecenia operatora z powodem. Linie RPM/G wśród ramek rozszerzonych zgłasza jako niezgodność formatu.
 - `--details` pokazuje próbki i ocenę każdej odebranej linii. `--json` podaje ten sam wynik dla skryptów.
 - Różnice między zapisanymi a odtworzonymi ustawieniami, decyzjami i wersją algorytmu są jawnie wymienione.
+- Plik sesji (schemat 2) przechowuje wynik każdego zakończonego pomiaru, tak jak policzono go na żywo. `replay` porównuje go z odtworzonym i wymienia różnice. Pliki ze schematem 1 nadal się otwierają, a wcześniejsze wersje programu nie otworzą nowych plików.
 - `replay` podaje datę i godzinę początku sesji (UTC), port oraz wersję programu, który ją zapisał.
 - `--version` podaje także commit, lokalne zmiany źródeł i profil kompilacji.
 - Kod 4 oznacza problem z urządzeniem: niedostępny port, brak danych lub utratę połączenia.

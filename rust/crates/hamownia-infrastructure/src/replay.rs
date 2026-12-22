@@ -1,10 +1,12 @@
 //! Repeats a recorded session with the current rules, without a device.
 
 use crate::arduino_protocol::{DecodedLine, FrameDecoder};
-use crate::session_file::{Entry, Record, RecordedSession, Request, StartSettings};
+use crate::session_file::{
+    Entry, MeasurementResult, Record, RecordedSession, Request, StartSettings,
+};
 use hamownia_core::{
-    ALGORITHM_VERSION, ByteRange, DeviceCommand, Effect, Event, FrameReport, Meters, Rejection,
-    Rpm, Session,
+    ALGORITHM_VERSION, ByteRange, DeviceCommand, Effect, Event, FrameReport, Measurement, Meters,
+    Rejection, Rpm, Session,
 };
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -22,6 +24,8 @@ pub struct Replay {
     mismatches: Vec<Mismatch>,
     applied: u64,
     unsent: VecDeque<(u64, DeviceCommand)>,
+    /// Numbers of the entries that started the measurements, in the same order.
+    starts: Vec<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -139,6 +143,20 @@ impl Replay {
         &self.mismatches
     }
 
+    /// The replayed measurements in a form comparable with the recorded results.
+    pub fn results(&self) -> impl Iterator<Item = (&Measurement, MeasurementResult)> {
+        (self.session.measurements().iter().zip(&self.starts))
+            .map(|(measurement, start)| (measurement, MeasurementResult::new(*start, measurement)))
+    }
+
+    /// Recorded results of measurements that the current rules do not start.
+    pub fn unmatched_results<'r>(
+        &self,
+        recorded: &'r RecordedSession,
+    ) -> impl Iterator<Item = &'r MeasurementResult> {
+        (recorded.results.iter()).filter(|result| !self.starts.contains(&result.start_event))
+    }
+
     /// Bytes received after the last complete line.
     pub fn unfinished_line(&self) -> Option<ByteRange> {
         self.decoder.unfinished_line()
@@ -164,6 +182,9 @@ impl Replay {
         let outcome = self.session.execute(at, request.command());
         if let Ok(Some(Effect::Send(command))) = outcome {
             self.unsent.push_back((entry, command));
+        }
+        if matches!(request, Request::Start(_)) && outcome.is_ok() {
+            self.starts.push(entry);
         }
         let replayed = outcome.err();
         if replayed != recorded {

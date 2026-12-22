@@ -79,6 +79,13 @@ impl Failure {
                     format!("zdarzenie {number} jest nieprawidłowe: {}", describe(*problem)),
                 )
             }
+            SessionFileError::InvalidResult { start_event } => {
+                context["event"] = json!(start_event);
+                (
+                    "invalid_result",
+                    format!("wynik pomiaru rozpoczętego w zdarzeniu {start_event} jest nieprawidłowy"),
+                )
+            }
             SessionFileError::InvalidMetadata => (
                 "invalid_metadata",
                 "nieprawidłowe dane o pochodzeniu sesji".to_owned(),

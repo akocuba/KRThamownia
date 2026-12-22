@@ -6,10 +6,11 @@ mod common;
 use common::TestDirectory;
 use hamownia_core::{ByteRange, DisconnectReason, Meters, Rejection};
 use hamownia_infrastructure::arduino_protocol::{FrameError, Message};
-use hamownia_infrastructure::recording::{EntryStore, Recording};
+use hamownia_infrastructure::recording::{EntryStore, MemoryStore, Recording};
 use hamownia_infrastructure::replay::{Replay, replay_session};
 use hamownia_infrastructure::session_file::{
-    ApplicationInfo, Entry, Record, Request, SessionInfo, SessionWriter, read_session,
+    ApplicationInfo, Entry, MeasurementResult, Record, Request, SessionInfo, SessionWriter,
+    read_session,
 };
 use std::time::{Duration, SystemTime};
 
@@ -19,7 +20,7 @@ fn nanos(value: u64) -> Duration {
     Duration::from_nanos(value)
 }
 
-fn save_and_replay(entries: &[Entry]) -> Replay {
+fn save_and_replay(store: &MemoryStore) -> Replay {
     let directory = TestDirectory::new();
     let path = directory.file("session.krt");
     let application = ApplicationInfo {
@@ -30,7 +31,7 @@ fn save_and_replay(entries: &[Entry]) -> Replay {
     };
     let info = SessionInfo::new(application, SystemTime::now(), None);
     let mut writer = SessionWriter::create(&path, &info).unwrap();
-    writer.append(entries).unwrap();
+    writer.append(&store.entries, &store.results).unwrap();
     drop(writer);
     replay_session(&read_session(&path).unwrap())
 }
@@ -38,7 +39,7 @@ fn save_and_replay(entries: &[Entry]) -> Replay {
 #[test]
 fn live_decision_uses_the_time_kept_in_the_file() {
     // The exact age is 999.9992 ms, but the file can only tell 1000 ms.
-    let mut recording = Recording::new(Vec::new());
+    let mut recording = Recording::new(MemoryStore::default());
     let arm = Request::SetArm(Meters::new(0.5).unwrap());
     recording.request(nanos(0), arm).unwrap().unwrap();
     recording.receive(nanos(100_000_900), READY).unwrap();
@@ -76,7 +77,7 @@ fn check_random_divisions(stream: &[u8]) {
         (state >> 33) % limit
     };
     for _ in 0..200 {
-        let mut recording = Recording::new(Vec::new());
+        let mut recording = Recording::new(MemoryStore::default());
         let arm = Request::SetArm(Meters::new(0.5).unwrap());
         recording.request(nanos(0), arm).unwrap().unwrap();
         let (mut at, mut rest) = (nanos(0), stream);
@@ -91,7 +92,7 @@ fn check_random_divisions(stream: &[u8]) {
             .disconnect(at + nanos(1000), DisconnectReason::Requested)
             .unwrap();
 
-        let saved: Vec<u8> = (recording.store().iter())
+        let saved: Vec<u8> = (recording.store().entries.iter())
             .filter_map(|entry| match &entry.record {
                 Record::BytesReceived(bytes) => Some(bytes.as_slice()),
                 _ => None,
@@ -108,7 +109,7 @@ fn check_random_divisions(stream: &[u8]) {
 
 #[test]
 fn received_lines_come_with_their_assessment() {
-    let mut recording = Recording::new(Vec::new());
+    let mut recording = Recording::new(MemoryStore::default());
     let lines = recording
         .receive(nanos(5), &[b"boot v1\r\n", READY, b"RPM:1"].concat())
         .unwrap();
@@ -132,6 +133,9 @@ fn bytes_are_stored_before_they_are_interpreted() {
     impl EntryStore for Full {
         type Error = &'static str;
         fn store(&mut self, _: Entry) -> Result<(), &'static str> {
+            Err("full")
+        }
+        fn store_result(&mut self, _: MeasurementResult) -> Result<(), &'static str> {
             Err("full")
         }
     }

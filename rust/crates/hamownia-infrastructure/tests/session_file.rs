@@ -7,10 +7,11 @@ use common::TestDirectory;
 use hamownia_core::{
     Command, DeviceCommand, DisconnectReason, MeasurementStatus, Meters, Rejection,
 };
+use hamownia_infrastructure::recording::{MemoryStore, Recording};
 use hamownia_infrastructure::replay::replay_session;
 use hamownia_infrastructure::session_file::{
-    ApplicationInfo, Entry, EntryProblem, PortInfo, Record, RecoveryError, Request,
-    SessionFileError, SessionInfo, SessionWriter, StartSettings, UsbId, read_session,
+    ApplicationInfo, Entry, EntryProblem, MeasurementResult, PortInfo, Record, RecoveryError,
+    Request, SessionFileError, SessionInfo, SessionWriter, StartSettings, UsbId, read_session,
     recover_session,
 };
 use rusqlite::Connection;
@@ -59,7 +60,7 @@ fn disconnected(at_ms: u64) -> Entry {
 fn write(path: &Path, entries: &[Entry]) -> SessionInfo {
     let info = info();
     let mut writer = SessionWriter::create(path, &info).unwrap();
-    writer.append(entries).unwrap();
+    writer.append(entries, &[]).unwrap();
     info
 }
 
@@ -301,6 +302,7 @@ fn recording_from_schema_1_stays_readable() {
     let end = Record::Disconnected(DisconnectReason::Requested);
     assert_eq!(at(35), (8_008_064, end));
 
+    assert_eq!(session.results, []);
     let replay = replay_session(&session);
     assert_eq!(replay.mismatches(), []);
     let counts = replay.session().counts();
@@ -345,11 +347,11 @@ fn recovery_copies_a_file_that_is_still_being_recorded() {
     let directory = TestDirectory::new();
     let [source, target] = ["a.krt", "b.krt"].map(|name| directory.file(name));
     let mut writer = SessionWriter::create(&source, &info()).unwrap();
-    writer.append(&[bytes(1, b"first")]).unwrap();
+    writer.append(&[bytes(1, b"first")], &[]).unwrap();
     let recovered = recover_session(&source, &target).unwrap();
     assert!(!recovered.rolled_back);
     assert_eq!(recovered.session.entries.len(), 2);
-    writer.append(&[bytes(2, b"second")]).unwrap();
+    writer.append(&[bytes(2, b"second")], &[]).unwrap();
     assert_eq!(read_session(&source).unwrap().entries.len(), 3);
     assert_eq!(read_session(&target).unwrap().entries.len(), 2);
 }
@@ -417,11 +419,11 @@ fn unreadable_files_are_told_apart() {
 
     let newer = directory.file("newer.krt");
     write(&newer, &[]);
-    change(&newer, "PRAGMA user_version = 2");
+    change(&newer, "PRAGMA user_version = 3");
     let before = fs::read(&newer).unwrap();
     assert!(matches!(
         read_session(&newer),
-        Err(SessionFileError::UnsupportedSchema { found: 2 })
+        Err(SessionFileError::UnsupportedSchema { found: 3 })
     ));
     assert_eq!(fs::read(&newer).unwrap(), before);
 }
@@ -443,7 +445,7 @@ fn rejected_batch_leaves_no_trace_and_writing_continues() {
     let directory = TestDirectory::new();
     let path = directory.file("session.krt");
     let mut writer = SessionWriter::create(&path, &info()).unwrap();
-    let result = writer.append(&[bytes(20, b"abc"), bytes(10, b"earlier")]);
+    let result = writer.append(&[bytes(20, b"abc"), bytes(10, b"earlier")], &[]);
     assert!(matches!(
         result,
         Err(SessionFileError::InvalidEntry {
@@ -452,9 +454,82 @@ fn rejected_batch_leaves_no_trace_and_writing_continues() {
         })
     ));
     let valid = [bytes(5, b"de"), bytes(5, b"f"), disconnected(5)];
-    writer.append(&valid).unwrap();
+    writer.append(&valid, &[]).unwrap();
     drop(writer);
     assert_eq!(read_session(&path).unwrap().entries[1..], valid);
+}
+
+/// Two measurements with one sample each.
+fn two_results() -> [MeasurementResult; 2] {
+    let mut recording = Recording::new(MemoryStore::default());
+    let at = Duration::from_millis;
+    let set_arm = Request::SetArm(arm(0.5));
+    recording.request(at(0), set_arm).unwrap().unwrap();
+    for (time, sequence) in [(100, 1), (400, 2)] {
+        let frame = format!("RPM:3000.0;G:-1000.0;MS:{time};SEQ:{sequence};STATE:OK\r\n");
+        recording.receive(at(time), frame.as_bytes()).unwrap();
+        recording.start(at(time + 50)).unwrap().unwrap();
+        let next = format!(
+            "RPM:3000.0;G:-1000.0;MS:{};SEQ:{};STATE:OK\r\n",
+            time + 100,
+            sequence + 1
+        );
+        recording.receive(at(time + 100), next.as_bytes()).unwrap();
+        let stop = Request::Stop;
+        recording.request(at(time + 150), stop).unwrap().unwrap();
+    }
+    recording.into_store().results.try_into().unwrap()
+}
+
+#[test]
+fn unsaved_result_takes_its_whole_batch_along() {
+    let directory = TestDirectory::new();
+    let path = directory.file("session.krt");
+    let mut writer = SessionWriter::create(&path, &info()).unwrap();
+    let [first, second] = two_results();
+    writer
+        .append(&[bytes(1, b"a")], std::slice::from_ref(&first))
+        .unwrap();
+    let mut active = second.clone();
+    active.ended_at = None;
+    // The first result is repeated and the other one belongs to no ended measurement.
+    for rejected in [&first, &active] {
+        let result = writer.append(&[bytes(2, b"b")], &[second.clone(), rejected.clone()]);
+        assert!(result.is_err());
+    }
+    let recorded = read_session(&path).unwrap();
+    assert_eq!(recorded.entries[1..], [bytes(1, b"a")]);
+    assert_eq!(recorded.results, [first]);
+}
+
+#[test]
+fn damaged_result_is_reported_with_its_start() {
+    let directory = TestDirectory::new();
+    let results = two_results();
+    let start = results[0].start_event;
+    for (index, sql) in [
+        "UPDATE measurements SET status = 'active'",
+        "UPDATE measurements SET frames = -1",
+        "UPDATE measurements SET max_torque_sample = 3",
+        "UPDATE measurements SET max_power_sample = 0",
+        "UPDATE measurements SET max_power_sample = NULL",
+        "UPDATE samples SET stream_start = -1",
+        "DELETE FROM samples",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = directory.file(&format!("{index}.krt"));
+        let mut writer = SessionWriter::create(&path, &info()).unwrap();
+        writer.append(&[], &results).unwrap();
+        drop(writer);
+        change(&path, sql);
+        let result = read_session(&path);
+        assert!(
+            matches!(result, Err(SessionFileError::InvalidResult { start_event }) if start_event == start),
+            "{sql}: {result:?}"
+        );
+    }
 }
 
 #[test]
@@ -487,7 +562,7 @@ fn writer_rejects_entries_that_break_the_session_order() {
     {
         let path = directory.file(&format!("{index}.krt"));
         let mut writer = SessionWriter::create(&path, &info()).unwrap();
-        let result = writer.append(&entries);
+        let result = writer.append(&entries, &[]);
         assert!(
             matches!(result, Err(SessionFileError::InvalidEntry { problem: found, .. })
                 if found == problem),

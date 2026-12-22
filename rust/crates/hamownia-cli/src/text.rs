@@ -4,7 +4,9 @@ use hamownia_core::{
 };
 use hamownia_infrastructure::arduino_protocol::{Field, FrameError, Message};
 use hamownia_infrastructure::replay::{Mismatch, Replay, ReplayedLine};
-use hamownia_infrastructure::session_file::{ApplicationInfo, Record, RecordedSession, Request};
+use hamownia_infrastructure::session_file::{
+    ApplicationInfo, MeasurementResult, Record, RecordedSession, Request, ResultSample,
+};
 use std::fmt::{self, Write};
 use std::time::Duration;
 
@@ -15,8 +17,12 @@ pub fn render(
 ) -> Result<String, fmt::Error> {
     let mut out = String::new();
     write_session(&mut out, recorded, replay)?;
-    for measurement in replay.session().measurements() {
+    for (measurement, replayed) in replay.results() {
         write_measurement(&mut out, measurement, replay, details)?;
+        write_comparison(&mut out, recorded.result_of(&replayed), &replayed)?;
+    }
+    for original in replay.unmatched_results(recorded) {
+        write_unmatched(&mut out, original)?;
     }
     if details {
         writeln!(out, "\nOdebrane linie")?;
@@ -196,12 +202,7 @@ fn write_measurement(
     replay: &Replay,
     details: bool,
 ) -> fmt::Result {
-    let status = match measurement.status() {
-        MeasurementStatus::Active => "przerwany, przyczyna nieznana",
-        MeasurementStatus::Stopped => "zakończony",
-        MeasurementStatus::ConnectionLost => "przerwany, utrata połączenia",
-        MeasurementStatus::DeviceRestarted => "przerwany, restart urządzenia",
-    };
+    let status = describe_status(measurement.status());
     writeln!(out, "\nPomiar {}: {status}", measurement.number())?;
     let end = match measurement.ended_at() {
         Some(at) => format!("koniec {} s", seconds(at)),
@@ -245,6 +246,127 @@ fn write_measurement(
         }
     }
     Ok(())
+}
+
+/// Compares the result calculated during the recording with the replayed one.
+fn write_comparison(
+    out: &mut String,
+    original: Option<&MeasurementResult>,
+    replayed: &MeasurementResult,
+) -> fmt::Result {
+    let Some(original) = original else {
+        return writeln!(out, "  Wynik pierwotny: brak w pliku");
+    };
+    if original.matches(replayed) {
+        return writeln!(out, "  Wynik pierwotny: zgodny");
+    }
+    writeln!(out, "  Wynik pierwotny: RÓŻNI SIĘ")?;
+    let mut write_pair = |label: &str, original: String, replayed: String| {
+        if original == replayed {
+            return Ok(());
+        }
+        writeln!(
+            out,
+            "    {label}: zapisano {original}, odtworzono {replayed}"
+        )
+    };
+    let status = |result: &MeasurementResult| describe_status(result.status).to_owned();
+    write_pair("Status", status(original), status(replayed))?;
+    let end = |result: &MeasurementResult| {
+        (result.ended_at).map_or("brak".to_owned(), |at| format!("{} s", seconds(at)))
+    };
+    write_pair("Koniec", end(original), end(replayed))?;
+    for ((label, original), (_, replayed)) in totals(original).into_iter().zip(totals(replayed)) {
+        write_pair(label, original.to_string(), replayed.to_string())?;
+    }
+    let torque = |sample: ResultSample| (sample.torque, "N·m");
+    let power = |sample: ResultSample| (sample.power, "KM");
+    let (a, b) = describe_maxima(original.max_torque, replayed.max_torque, torque);
+    write_pair("Maks. moment", a, b)?;
+    let (a, b) = describe_maxima(original.max_power, replayed.max_power, power);
+    write_pair("Maks. moc", a, b)?;
+    let differing = original.differing_samples(replayed);
+    if let Some(first) = differing.first() {
+        writeln!(
+            out,
+            "    Różne próbki: {}, pierwsza po {} s",
+            differing.len(),
+            seconds(first.elapsed)
+        )?;
+    }
+    Ok(())
+}
+
+/// The current rules reject the Start of this measurement.
+fn write_unmatched(out: &mut String, original: &MeasurementResult) -> fmt::Result {
+    writeln!(
+        out,
+        "\nZapisany wynik bez odpowiednika w odtworzeniu, Start w zdarzeniu {}: {}",
+        original.start_event,
+        describe_status(original.status)
+    )?;
+    writeln!(out, "  Próbki: {}", original.samples.len())?;
+    if let (Some(torque), Some(power)) = (original.max_torque, original.max_power) {
+        let torque = describe_maximum(rounded(torque.torque, 2), "N·m", torque);
+        writeln!(out, "  Maks. moment: {torque}")?;
+        let power = describe_maximum(rounded(power.power, 2), "KM", power);
+        writeln!(out, "  Maks. moc: {power}")?;
+    }
+    Ok(())
+}
+
+fn totals(result: &MeasurementResult) -> [(&'static str, u64); 10] {
+    let (counts, skipped) = (&result.counts, &result.skipped);
+    [
+        ("Próbki", result.samples.len() as u64),
+        ("Poniżej progu", skipped.below_threshold),
+        ("Bez świeżego obciążenia", skipped.load_unavailable),
+        ("Błąd obliczeń", skipped.calculation_failed),
+        ("Ramki rozszerzone", counts.frames),
+        ("Powtórzone", counts.repeated),
+        ("Sprzeczne", counts.conflicting),
+        ("Błędne linie", counts.invalid_lines),
+        ("Linie RPM/G", counts.legacy_readings),
+        ("Brakujące numery SEQ", counts.missing),
+    ]
+}
+
+/// Different values never look the same because of rounding.
+fn describe_maxima(
+    original: Option<ResultSample>,
+    replayed: Option<ResultSample>,
+    value: impl Fn(ResultSample) -> (f64, &'static str),
+) -> (String, String) {
+    let describe = |sample: Option<ResultSample>, exact: bool| {
+        sample.map_or("brak".to_owned(), |sample| {
+            let (value, unit) = value(sample);
+            let value = if exact {
+                decimal(value)
+            } else {
+                rounded(value, 2)
+            };
+            describe_maximum(value, unit, sample)
+        })
+    };
+    let short = (describe(original, false), describe(replayed, false));
+    if short.0 == short.1 {
+        (describe(original, true), describe(replayed, true))
+    } else {
+        short
+    }
+}
+
+fn describe_maximum(value: String, unit: &str, sample: ResultSample) -> String {
+    format!("{value} {unit} przy {} RPM", decimal(sample.rpm))
+}
+
+fn describe_status(status: MeasurementStatus) -> &'static str {
+    match status {
+        MeasurementStatus::Active => "przerwany, przyczyna nieznana",
+        MeasurementStatus::Stopped => "zakończony",
+        MeasurementStatus::ConnectionLost => "przerwany, utrata połączenia",
+        MeasurementStatus::DeviceRestarted => "przerwany, restart urządzenia",
+    }
 }
 
 fn write_counts(out: &mut String, counts: &StreamCounts, replay: &Replay) -> fmt::Result {

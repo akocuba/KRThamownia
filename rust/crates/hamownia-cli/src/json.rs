@@ -1,11 +1,13 @@
 use hamownia_core::{
     ALGORITHM_VERSION, ByteRange, DeviceCommand, DisconnectReason, FrameDecision, LoadStatus,
     MIN_SAMPLE_RPM, Measurement, MeasurementError, MeasurementStatus, Rejection, Sample,
-    StreamCounts,
+    SkippedCounts, StreamCounts,
 };
 use hamownia_infrastructure::arduino_protocol::{Field, FrameError, Message};
 use hamownia_infrastructure::replay::{Mismatch, Replay, ReplayedLine};
-use hamownia_infrastructure::session_file::{PortInfo, Record, RecordedSession, Request};
+use hamownia_infrastructure::session_file::{
+    MeasurementResult, PortInfo, Record, RecordedSession, Request, ResultSample,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -20,6 +22,8 @@ struct Response {
     session: Session,
     replay: Comparison,
     measurements: Vec<MeasurementReport>,
+    /// Recorded results of measurements that the current rules do not start.
+    unmatched_results: Vec<Original>,
     #[serde(skip_serializing_if = "Option::is_none")]
     lines: Option<Vec<Line>>,
 }
@@ -119,6 +123,34 @@ struct MeasurementReport {
     max_power: Option<SampleReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     samples: Option<Vec<SampleReport>>,
+    /// `None` when the file has no result of this measurement.
+    original: Option<Original>,
+}
+
+/// A result calculated during the recording.
+#[derive(Serialize)]
+struct Original {
+    start_event: u64,
+    /// `None` when the current rules do not start this measurement.
+    matches: Option<bool>,
+    status: &'static str,
+    ended_at_us: Option<u128>,
+    sample_count: usize,
+    differing_samples: Option<usize>,
+    skipped: Skipped,
+    stream: Stream,
+    max_torque: Option<OriginalSample>,
+    max_power: Option<OriginalSample>,
+}
+
+#[derive(Serialize)]
+struct OriginalSample {
+    elapsed_us: u128,
+    rpm: f64,
+    load_g: f64,
+    torque_nm: f64,
+    power_km: f64,
+    bytes: Bytes,
 }
 
 #[derive(Serialize)]
@@ -216,10 +248,18 @@ pub fn render(
             min_sample_rpm: MIN_SAMPLE_RPM.value(),
             mismatches: replay.mismatches().iter().map(difference).collect(),
         },
-        measurements: session
-            .measurements()
-            .iter()
-            .map(|measurement| measurement_report(measurement, replay, details))
+        measurements: replay
+            .results()
+            .map(|(measurement, replayed)| {
+                let original = recorded
+                    .result_of(&replayed)
+                    .map(|original| original_report(original, Some(&replayed), replay));
+                measurement_report(measurement, original, replay, details)
+            })
+            .collect(),
+        unmatched_results: replay
+            .unmatched_results(recorded)
+            .map(|original| original_report(original, None, replay))
             .collect(),
         lines: details.then(|| {
             let lines = replay.lines().iter();
@@ -230,11 +270,11 @@ pub fn render(
 
 fn measurement_report(
     measurement: &Measurement,
+    original: Option<Original>,
     replay: &Replay,
     details: bool,
 ) -> MeasurementReport {
     let sample = |sample: &Sample| sample_report(sample, replay);
-    let skipped = measurement.skipped();
     MeasurementReport {
         number: measurement.number(),
         status: status_code(measurement.status()),
@@ -242,15 +282,47 @@ fn measurement_report(
         started_at_us: measurement.started_at().as_micros(),
         ended_at_us: measurement.ended_at().as_ref().map(Duration::as_micros),
         sample_count: measurement.samples().len(),
-        skipped: Skipped {
-            below_threshold: skipped.below_threshold,
-            load_unavailable: skipped.load_unavailable,
-            calculation_failed: skipped.calculation_failed,
-        },
+        skipped: skipped(measurement.skipped()),
         stream: stream(measurement.counts(), replay),
         max_torque: measurement.max_torque().map(sample),
         max_power: measurement.max_power().map(sample),
         samples: details.then(|| measurement.samples().iter().map(sample).collect()),
+        original,
+    }
+}
+
+fn original_report(
+    original: &MeasurementResult,
+    replayed: Option<&MeasurementResult>,
+    replay: &Replay,
+) -> Original {
+    let sample = |sample: ResultSample| OriginalSample {
+        elapsed_us: sample.elapsed.as_micros(),
+        rpm: sample.rpm,
+        load_g: sample.load,
+        torque_nm: sample.torque,
+        power_km: sample.power,
+        bytes: bytes(sample.source),
+    };
+    Original {
+        start_event: original.start_event,
+        matches: replayed.map(|replayed| original.matches(replayed)),
+        status: status_code(original.status),
+        ended_at_us: original.ended_at.as_ref().map(Duration::as_micros),
+        sample_count: original.samples.len(),
+        differing_samples: replayed.map(|replayed| original.differing_samples(replayed).len()),
+        skipped: skipped(&original.skipped),
+        stream: stream(&original.counts, replay),
+        max_torque: original.max_torque.map(sample),
+        max_power: original.max_power.map(sample),
+    }
+}
+
+fn skipped(counts: &SkippedCounts) -> Skipped {
+    Skipped {
+        below_threshold: counts.below_threshold,
+        load_unavailable: counts.load_unavailable,
+        calculation_failed: counts.calculation_failed,
     }
 }
 

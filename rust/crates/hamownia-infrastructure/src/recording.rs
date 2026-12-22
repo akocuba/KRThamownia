@@ -1,9 +1,10 @@
 //! Records session inputs while the current rules are applied to them.
 
 use crate::arduino_protocol::{DecodedLine, FrameDecoder};
-use crate::session_file::{Entry, Record, Request, StartSettings};
+use crate::session_file::{Entry, MeasurementResult, Record, Request, StartSettings};
 use hamownia_core::{
-    DeviceCommand, DisconnectReason, Effect, Event, FrameReport, Rejection, Session,
+    DeviceCommand, DisconnectReason, Effect, Event, FrameReport, MeasurementStatus, Rejection,
+    Session,
 };
 use std::convert::Infallible;
 use std::time::Duration;
@@ -15,6 +16,9 @@ pub trait EntryStore {
 
     fn store(&mut self, entry: Entry) -> Result<(), Self::Error>;
 
+    /// Takes the result of a measurement after the entry that ended it.
+    fn store_result(&mut self, result: MeasurementResult) -> Result<(), Self::Error>;
+
     /// Reports an error of entries accepted earlier, also when nothing new is
     /// stored for a long time.
     fn check(&mut self) -> Result<(), Self::Error> {
@@ -22,12 +26,23 @@ pub trait EntryStore {
     }
 }
 
-/// Keeps the entries in memory.
-impl EntryStore for Vec<Entry> {
+/// Keeps everything in memory.
+#[derive(Debug, Default)]
+pub struct MemoryStore {
+    pub entries: Vec<Entry>,
+    pub results: Vec<MeasurementResult>,
+}
+
+impl EntryStore for MemoryStore {
     type Error = Infallible;
 
     fn store(&mut self, entry: Entry) -> Result<(), Infallible> {
-        self.push(entry);
+        self.entries.push(entry);
+        Ok(())
+    }
+
+    fn store_result(&mut self, result: MeasurementResult) -> Result<(), Infallible> {
+        self.results.push(result);
         Ok(())
     }
 }
@@ -36,12 +51,17 @@ impl EntryStore for Vec<Entry> {
 /// same time, so that a replay of the stored entries repeats the decisions.
 ///
 /// Received bytes are stored before they are interpreted. The store therefore
-/// also gets damaged lines and the unfinished end of the stream.
+/// also gets damaged lines and the unfinished end of the stream. The result of
+/// a measurement is stored once, when the measurement ends.
 #[derive(Debug)]
 pub struct Recording<S> {
     store: S,
     session: Session,
     decoder: FrameDecoder,
+    /// Number of the last stored entry.
+    entry: u64,
+    /// Number of the Start of a measurement whose result is not stored yet.
+    started_by: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -58,6 +78,8 @@ impl<S: EntryStore> Recording<S> {
             store,
             session: Session::new(),
             decoder: FrameDecoder::default(),
+            entry: 1,
+            started_by: None,
         }
     }
 
@@ -81,12 +103,14 @@ impl<S: EntryStore> Recording<S> {
     pub fn receive(&mut self, at: Duration, bytes: &[u8]) -> Result<Vec<ReceivedLine>, S::Error> {
         let at = self.save(at, Record::BytesReceived(bytes.to_vec()))?;
         let lines = self.decoder.feed(bytes).into_iter();
-        Ok(lines
+        let lines = lines
             .map(|line| ReceivedLine {
                 line,
                 report: self.session.apply(at, line.event()),
             })
-            .collect())
+            .collect();
+        self.save_result()?;
+        Ok(lines)
     }
 
     /// Stores the request with the decision of the session, which is returned.
@@ -102,6 +126,10 @@ impl<S: EntryStore> Recording<S> {
             .execute(stored_precision(at), request.command());
         let rejection = decision.err();
         self.save(at, Record::Requested { request, rejection })?;
+        if matches!(request, Request::Start(_)) && decision.is_ok() {
+            self.started_by = Some(self.entry);
+        }
+        self.save_result()?;
         Ok(decision)
     }
 
@@ -128,13 +156,26 @@ impl<S: EntryStore> Recording<S> {
     pub fn disconnect(&mut self, at: Duration, reason: DisconnectReason) -> Result<(), S::Error> {
         let at = self.save(at, Record::Disconnected(reason))?;
         self.session.apply(at, Event::Disconnected(reason));
-        Ok(())
+        self.save_result()
     }
 
     fn save(&mut self, at: Duration, record: Record) -> Result<Duration, S::Error> {
         let at = stored_precision(at);
         self.store.store(Entry { at, record })?;
+        self.entry += 1;
         Ok(at)
+    }
+
+    /// Does nothing unless a measurement has just ended.
+    fn save_result(&mut self) -> Result<(), S::Error> {
+        let ended = (self.session.measurements().last())
+            .filter(|measurement| measurement.status() != MeasurementStatus::Active);
+        if let (Some(start_event), Some(measurement)) = (self.started_by, ended) {
+            self.started_by = None;
+            let result = MeasurementResult::new(start_event, measurement);
+            self.store.store_result(result)?;
+        }
+        Ok(())
     }
 }
 

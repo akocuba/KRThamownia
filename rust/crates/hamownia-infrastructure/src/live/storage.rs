@@ -1,5 +1,5 @@
 use crate::recording::EntryStore;
-use crate::session_file::{Entry, SessionFileError, SessionWriter};
+use crate::session_file::{Entry, MeasurementResult, SessionFileError, SessionWriter};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -13,14 +13,22 @@ const COMMIT_INTERVAL: Duration = Duration::from_secs(1);
 const OVERLOAD_WAIT: Duration = Duration::from_secs(10);
 const FINISH_POLL: Duration = Duration::from_millis(10);
 
-/// Commits batches of entries. Each batch is stored as a whole or not at all.
+/// Commits batches. Each one is stored as a whole or not at all.
 pub trait BatchWriter: Send + 'static {
-    fn append(&mut self, entries: &[Entry]) -> Result<(), SessionFileError>;
+    fn append(
+        &mut self,
+        entries: &[Entry],
+        results: &[MeasurementResult],
+    ) -> Result<(), SessionFileError>;
 }
 
 impl BatchWriter for SessionWriter {
-    fn append(&mut self, entries: &[Entry]) -> Result<(), SessionFileError> {
-        Self::append(self, entries)
+    fn append(
+        &mut self,
+        entries: &[Entry],
+        results: &[MeasurementResult],
+    ) -> Result<(), SessionFileError> {
+        Self::append(self, entries, results)
     }
 }
 
@@ -29,9 +37,14 @@ impl BatchWriter for SessionWriter {
 /// a later entry would hide the missing ones.
 #[derive(Debug)]
 pub struct Storage {
-    sender: Option<SyncSender<Entry>>,
+    sender: Option<SyncSender<Item>>,
     thread: Option<JoinHandle<Result<(), SessionFileError>>>,
     saved: Arc<Mutex<Saved>>,
+}
+
+enum Item {
+    Entry(Entry),
+    Result(Box<MeasurementResult>),
 }
 
 /// The last committed entry.
@@ -104,6 +117,16 @@ impl Storage {
         StorageOutcome { saved, failure }
     }
 
+    fn send(&mut self, item: Item) -> Result<(), Rejected> {
+        let sender = self.sender.as_ref().ok_or(Rejected)?;
+        sender.try_send(item).map_err(|error| {
+            if matches!(error, TrySendError::Full(_)) {
+                self.sender = None;
+            }
+            Rejected
+        })
+    }
+
     fn is_thread_finished(&self) -> bool {
         self.thread.as_ref().is_none_or(JoinHandle::is_finished)
     }
@@ -113,13 +136,11 @@ impl EntryStore for Storage {
     type Error = Rejected;
 
     fn store(&mut self, entry: Entry) -> Result<(), Rejected> {
-        let sender = self.sender.as_ref().ok_or(Rejected)?;
-        sender.try_send(entry).map_err(|error| {
-            if matches!(error, TrySendError::Full(_)) {
-                self.sender = None;
-            }
-            Rejected
-        })
+        self.send(Item::Entry(entry))
+    }
+
+    fn store_result(&mut self, result: MeasurementResult) -> Result<(), Rejected> {
+        self.send(Item::Result(Box::new(result)))
     }
 
     fn check(&mut self) -> Result<(), Rejected> {
@@ -133,27 +154,32 @@ impl EntryStore for Storage {
 
 fn write_batches(
     mut writer: impl BatchWriter,
-    receiver: &Receiver<Entry>,
+    receiver: &Receiver<Item>,
     saved: &Mutex<Saved>,
 ) -> Result<(), SessionFileError> {
     while let Ok(first) = receiver.recv() {
         let deadline = Instant::now() + COMMIT_INTERVAL;
-        let mut batch = vec![first];
+        let (mut entries, mut results) = (Vec::new(), Vec::new());
+        let mut add = |item| match item {
+            Item::Entry(entry) => entries.push(entry),
+            Item::Result(result) => results.push(*result),
+        };
+        add(first);
         let ended = loop {
             match receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok(entry) if Instant::now() < deadline => batch.push(entry),
-                Ok(entry) => {
-                    batch.push(entry);
+                Ok(item) if Instant::now() < deadline => add(item),
+                Ok(item) => {
+                    add(item);
                     break false;
                 }
                 Err(RecvTimeoutError::Timeout) => break false,
                 Err(RecvTimeoutError::Disconnected) => break true,
             }
         };
-        writer.append(&batch)?;
+        writer.append(&entries, &results)?;
         let mut saved = saved.lock().unwrap_or_else(PoisonError::into_inner);
-        saved.number += batch.len() as u64;
-        saved.at = batch.last().map_or(saved.at, |entry| entry.at);
+        saved.number += entries.len() as u64;
+        saved.at = entries.last().map_or(saved.at, |entry| entry.at);
         if ended {
             break;
         }

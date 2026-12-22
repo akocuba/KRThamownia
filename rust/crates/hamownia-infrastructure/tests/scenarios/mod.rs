@@ -2,9 +2,10 @@
 //! division into chunks and the disturbances belong to each scenario.
 
 use hamownia_core::{DeviceCommand, DisconnectReason, MeasurementError, Meters, Session};
-use hamownia_infrastructure::recording::Recording;
+use hamownia_infrastructure::recording::{MemoryStore, Recording};
 use hamownia_infrastructure::session_file::{
-    ApplicationInfo, Entry, Request, SessionFileError, SessionInfo, SessionWriter,
+    ApplicationInfo, Entry, MeasurementResult, Request, SessionFileError, SessionInfo,
+    SessionWriter,
 };
 use std::convert::Infallible;
 use std::path::Path;
@@ -13,7 +14,7 @@ use std::time::{Duration, SystemTime};
 /// Inputs passed through the same recording as those from a device.
 pub struct Scenario {
     pub name: &'static str,
-    recording: Recording<Vec<Entry>>,
+    recording: Recording<MemoryStore>,
 }
 
 pub fn all() -> Result<[Scenario; 4], MeasurementError> {
@@ -101,7 +102,7 @@ impl Scenario {
     pub fn with_arm(name: &'static str, arm: f64) -> Result<Self, MeasurementError> {
         let mut scenario = Self {
             name,
-            recording: Recording::new(Vec::new()),
+            recording: Recording::new(MemoryStore::default()),
         };
         scenario.request(10, Request::SetArm(Meters::new(arm)?));
         Ok(scenario)
@@ -109,7 +110,12 @@ impl Scenario {
 
     /// Entries after the connection, with the decisions made by `live`.
     pub fn entries(&self) -> &[Entry] {
-        self.recording.store()
+        &self.recording.store().entries
+    }
+
+    /// Results as calculated by `live`.
+    pub fn results(&self) -> &[MeasurementResult] {
+        &self.recording.store().results
     }
 
     /// The session that received the inputs while they were being recorded.
@@ -145,7 +151,7 @@ impl Scenario {
             profile: "debug".to_owned(),
         };
         let info = SessionInfo::new(application, SystemTime::now(), None);
-        SessionWriter::create(path, &info)?.append(self.entries())
+        SessionWriter::create(path, &info)?.append(self.entries(), self.results())
     }
 }
 

@@ -31,6 +31,12 @@ Dobierz zakres kontroli do skutków zmiany.
 - W tej samej zmianie uaktualnij dokumenty, na które wpływa zmiana zachowania lub pojęć. Sprawdź [słownik](GLOSSARY.md), [protokół](docs/protocol.md), [architekturę](docs/architecture.md) i Rustdoc. Dodaj ADR, gdy decyzja jest trudna do odwrócenia, wymaga wyjaśnienia kontekstu i wiąże się z istotnym kompromisem.
 - Podsumuj efekt, wykonane kontrole i ich wyniki. Wskaż, czego nie udało się sprawdzić, dlaczego i jak to zweryfikować, np. na fizycznym stanowisku. Wyjaśnij nowe mechanizmy Rusta zgodnie z zasadami powyżej.
 
+## Push i CI po każdym commicie
+
+Po każdym commicie na `main` od razu wykonaj `git push origin main`, także w pracy z Supervisorem. To stała zgoda użytkownika tylko dla tego repozytorium. Nie pytaj o nią ponownie. Nie obejmuje tagów, wydań ani `--force`.
+
+Sprawdź wynik [Hamownia CI](.github/workflows/ci.yml) dla wypchniętego commita. W trakcie przebiegu możesz pracować dalej. Błąd CI napraw przed następnym przyrostem, a przy zatrzymaniu lub na koniec zadania podaj wynik CI. CI nie zastępuje lokalnych kontroli przed commitem. Gdy push zostanie odrzucony lub zdalny `main` ma nowe commity, zatrzymaj się i zgłoś stan.
+
 ## Wersjonowanie i zmiany protokołu stanowiska
 
 Przy zmianie zachowania sprawdź wpływ na [wersjonowanie](docs/architecture.md#wersjonowanie). Wskaż, które kontrakty się zmieniają i czy wyniki obliczeń mogą się różnić. Uaktualnij odpowiednie numery protokołu, schematu sesji, algorytmu i schematu JSON CLI wraz z testami. Wydania aplikacji i firmware numeruj niezależnie.

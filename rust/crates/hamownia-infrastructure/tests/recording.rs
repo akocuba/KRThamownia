@@ -52,7 +52,7 @@ fn live_decision_uses_the_time_kept_in_the_file() {
 
 #[test]
 fn any_division_and_time_gives_the_same_session_after_saving() {
-    let stream = [
+    let extended = [
         b"0.0;G:12.0\r\n".as_slice(),
         READY,
         b"RPM:\xff\x00;G\r\nTARE_OK\r\n",
@@ -60,6 +60,13 @@ fn any_division_and_time_gives_the_same_session_after_saving() {
         b"RPM:3100.0;G:-1000.0;MS:1600;SEQ:7;STATE:OK\r\nRPM:31",
     ]
     .concat();
+    let rpm_g = b"3.0;G:0.3\r\nRPM:0.0;G:-0.0\r\nRPM:\xff;G:1.0\r\nRPM:1500.0;G:750.0\r\nRPM:15";
+    for stream in [extended.as_slice(), rpm_g] {
+        check_random_divisions(stream);
+    }
+}
+
+fn check_random_divisions(stream: &[u8]) {
     // A fixed linear congruential sequence keeps every run identical.
     let mut state = 20_261_222_u64;
     let mut random = |limit: u64| {
@@ -72,7 +79,7 @@ fn any_division_and_time_gives_the_same_session_after_saving() {
         let mut recording = Recording::new(Vec::new());
         let arm = Request::SetArm(Meters::new(0.5).unwrap());
         recording.request(nanos(0), arm).unwrap().unwrap();
-        let (mut at, mut rest) = (nanos(0), stream.as_slice());
+        let (mut at, mut rest) = (nanos(0), stream);
         while !rest.is_empty() {
             at += nanos(random(700_000_000));
             let (chunk, next) = rest.split_at((1 + random(40) as usize).min(rest.len()));

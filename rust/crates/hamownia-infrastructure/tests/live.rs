@@ -19,7 +19,7 @@ use std::cell::Cell;
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::path::Path;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, SystemTime};
 
 const RPM_G: &[u8] = b"RPM:0.0;G:0.3\r\n";
@@ -452,11 +452,15 @@ fn save_and_replay(entries: &[Entry]) -> hamownia_infrastructure::replay::Replay
 /// Waits for a permission before each batch. `false` makes the batch fail.
 struct ControlledWriter {
     writer: SessionWriter,
+    /// Told about every batch before it waits for the permission.
+    batches: Sender<usize>,
     permissions: Receiver<bool>,
 }
 
 impl BatchWriter for ControlledWriter {
     fn append(&mut self, entries: &[Entry]) -> Result<(), SessionFileError> {
+        // A test may not need to know.
+        let _ = self.batches.send(entries.len());
         if self.permissions.recv().unwrap_or(true) {
             self.writer.append(entries)
         } else {
@@ -478,14 +482,16 @@ fn full_queue_ends_the_recording_without_a_gap() {
     let directory = TestDirectory::new();
     let path = directory.file("session.krt");
     let (allow, permissions) = channel();
+    let (batches, taken) = channel();
     let writer = ControlledWriter {
         writer: create(&path),
+        batches,
         permissions,
     };
     let mut storage = Storage::start(writer, 4);
     storage.store(bytes_at(1, "a")).unwrap();
     // The first batch is taken from the queue and waits for the permission.
-    std::thread::sleep(ms(1300));
+    assert_eq!(taken.recv(), Ok(1));
     for (at, text) in [(2, "b"), (3, "c"), (4, "d"), (5, "e")] {
         storage.store(bytes_at(at, text)).unwrap();
     }
@@ -506,6 +512,33 @@ fn full_queue_ends_the_recording_without_a_gap() {
 }
 
 #[test]
+fn overloaded_storage_is_awaited_for_ten_seconds() {
+    use hamownia_infrastructure::recording::EntryStore;
+    let directory = TestDirectory::new();
+    let (allow, permissions) = channel::<bool>();
+    let (batches, taken) = channel();
+    let writer = ControlledWriter {
+        writer: create(&directory.file("session.krt")),
+        batches,
+        permissions,
+    };
+    let mut storage = Storage::start(writer, 1);
+    storage.store(bytes_at(1, "a")).unwrap();
+    assert_eq!(taken.recv(), Ok(1));
+    storage.store(bytes_at(2, "b")).unwrap();
+    assert!(storage.store(bytes_at(3, "c")).is_err());
+    let started = std::time::Instant::now();
+    let outcome = storage.finish();
+    assert!(started.elapsed() >= ms(10_000) && started.elapsed() < ms(15_000));
+    assert!(matches!(
+        outcome.failure,
+        Some(StorageFailure::Overloaded { unfinished: true })
+    ));
+    assert_eq!((outcome.saved.number, outcome.saved.at), (1, ms(0)));
+    drop(allow);
+}
+
+#[test]
 fn first_failed_batch_is_the_last_one() {
     let directory = TestDirectory::new();
     let path = directory.file("session.krt");
@@ -515,6 +548,7 @@ fn first_failed_batch_is_the_last_one() {
     }
     let writer = ControlledWriter {
         writer: create(&path),
+        batches: channel().0,
         permissions,
     };
     // A real clock, because the batches depend on it.

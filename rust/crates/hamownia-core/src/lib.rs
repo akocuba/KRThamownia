@@ -12,7 +12,7 @@ pub use evaluation::{CalculatedReading, EvaluatedReading, MIN_SAMPLE_RPM, evalua
 pub use measurement::{Measurement, MeasurementStatus, Sample, SkippedCounts, StreamCounts};
 pub use session::{
     ByteRange, Command, DeviceCommand, DeviceFrame, DisconnectReason, Effect, Event, FrameDecision,
-    FrameReport, LoadStatus, Rejection, Session,
+    FrameReport, LoadStatus, RESTART_STEP, Rejection, Session,
 };
 pub use units::{Grams, Meters, Rpm};
 

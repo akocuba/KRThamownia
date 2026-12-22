@@ -6,8 +6,8 @@ mod common;
 use common::TestDirectory;
 use hamownia_core::DisconnectReason;
 use hamownia_infrastructure::live::{
-    BatchWriter, LineEnding, LineFormat, Notice, ProbeResult, RecordingEnd, RecordingOptions,
-    RecordingReport, Storage, StorageFailure, TareRequest, probe, record,
+    BatchWriter, LineFormat, Notice, ProbeResult, RecordingEnd, RecordingOptions, RecordingReport,
+    Storage, StorageFailure, TareRequest, probe, record,
 };
 use hamownia_infrastructure::recording::Recording;
 use hamownia_infrastructure::replay::replay_session;
@@ -641,7 +641,6 @@ fn probe_recognizes_both_formats() {
     assert_eq!((report.lines, report.invalid_lines), (26, 1));
     assert_eq!(report.first_line_at, ms(4600));
     assert_eq!(report.mean_interval, Some(ms(200)));
-    assert_eq!(report.line_ending, Some(LineEnding::CrLf));
 
     clock.set(Duration::ZERO);
     let mut port = TestPort::new(&clock);
@@ -661,7 +660,7 @@ fn probe_recognizes_both_formats() {
     let ProbeResult::Recognized(report) = check_device(port) else {
         panic!("expected a recognized device");
     };
-    assert_eq!((report.format, report.line_ending), (None, None));
+    assert_eq!((report.format, report.lines), (None, 2));
 }
 
 #[test]

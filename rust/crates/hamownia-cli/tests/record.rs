@@ -404,7 +404,7 @@ fn probe_reports_the_format_without_sending() {
     assert!(outcome.stdout.starts_with(expected), "{}", outcome.stdout);
     // The times have tests with a simulated clock.
     assert!(outcome.stdout.contains(", błędne: 0, pierwsza po "));
-    assert!(outcome.stdout.trim_end().ends_with(" s, CR LF"));
+    assert!(outcome.stdout.trim_end().ends_with(" s"));
     assert_eq!(fs::read(bench.directory.file("port.sent")).unwrap(), b"");
     assert_eq!(fs::read_dir(&bench.directory.0).unwrap().count(), 2);
 }

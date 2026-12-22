@@ -26,14 +26,6 @@ pub struct ProbeReport {
     pub first_line_at: Duration,
     /// Between readings. `None` for a single one.
     pub mean_interval: Option<Duration>,
-    /// Of recognized lines. `None` when they differ.
-    pub line_ending: Option<LineEnding>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LineEnding {
-    CrLf,
-    Lf,
 }
 
 /// Listens to the device without sending or saving anything.
@@ -44,7 +36,7 @@ pub enum LineEnding {
 /// seconds the recognized lines are therefore counted again.
 pub fn probe(port: &mut impl DevicePort, mut now: impl FnMut() -> Duration) -> ProbeResult {
     let mut decoder = FrameDecoder::default();
-    let mut stream = Vec::new();
+    let mut bytes = 0;
     let mut buffer = [0; READ_BUFFER];
     let mut invalid_lines = 0;
     let mut last_data = Duration::ZERO;
@@ -70,12 +62,10 @@ pub fn probe(port: &mut impl DevicePort, mut now: impl FnMut() -> Duration) -> P
             recognized = Recognized::default();
         }
         last_data = at;
-        stream.extend_from_slice(&buffer[..count]);
+        bytes += count as u64;
         for line in decoder.feed(&buffer[..count]) {
             match line.content {
-                Ok(message) => {
-                    recognized.add(at, message, &stream[..line.source.end as usize]);
-                }
+                Ok(message) => recognized.add(at, message),
                 Err(_) => invalid_lines += 1,
             }
         }
@@ -84,14 +74,13 @@ pub fn probe(port: &mut impl DevicePort, mut now: impl FnMut() -> Duration) -> P
         first_line_at,
         lines,
         readings,
-        endings,
     } = recognized;
     let Some(first_line_at) = first_line_at else {
-        return if stream.is_empty() {
+        return if bytes == 0 {
             ProbeResult::NoData
         } else {
             ProbeResult::Unrecognized {
-                bytes: stream.len() as u64,
+                bytes,
                 invalid_lines,
             }
         };
@@ -102,7 +91,6 @@ pub fn probe(port: &mut impl DevicePort, mut now: impl FnMut() -> Duration) -> P
         invalid_lines,
         first_line_at,
         mean_interval: mean_interval(&readings),
-        line_ending: common_value(endings.into_iter()),
     })
 }
 
@@ -111,12 +99,10 @@ struct Recognized {
     first_line_at: Option<Duration>,
     lines: u64,
     readings: Vec<(Duration, LineFormat)>,
-    endings: Vec<LineEnding>,
 }
 
 impl Recognized {
-    /// `received` ends with the line.
-    fn add(&mut self, at: Duration, message: Message, received: &[u8]) {
+    fn add(&mut self, at: Duration, message: Message) {
         self.first_line_at.get_or_insert(at);
         self.lines += 1;
         match message {
@@ -124,11 +110,6 @@ impl Recognized {
             Message::LegacyReading { .. } => self.readings.push((at, LineFormat::RpmG)),
             Message::Confirmation(_) => {}
         }
-        self.endings.push(if received.ends_with(b"\r\n") {
-            LineEnding::CrLf
-        } else {
-            LineEnding::Lf
-        });
     }
 }
 

@@ -1,5 +1,5 @@
 use crate::arduino_protocol::{DecodedLine, Message};
-use hamownia_core::{DeviceCommand, DeviceFrame, Grams, LoadStatus};
+use hamownia_core::{DeviceCommand, DeviceFrame, Grams, LoadStatus, RESTART_STEP};
 use std::time::Duration;
 
 /// The RPM/G format does not tell when a tare ends, so these times must cover it.
@@ -8,8 +8,6 @@ const RPM_G_REQUESTED: Duration = Duration::from_secs(5);
 const CONFIRMATION_LIMIT: Duration = Duration::from_secs(5);
 /// A longer gap may hide a restart, and with it another tare.
 const MAX_GAP: Duration = Duration::from_secs(1);
-/// The same limit as in the session rules: a larger step means going backwards.
-const RESTART_STEP: u32 = 1 << 31;
 
 /// Tells when the load cell may be loaded. A load put on during a tare becomes
 /// part of the zero, and all later readings are wrong by it.

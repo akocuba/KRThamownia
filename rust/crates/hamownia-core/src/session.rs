@@ -5,9 +5,9 @@ use crate::{
 };
 use std::time::Duration;
 
-// Device counters wrap at 2^32. A forward step this large means that the
-// counter went backwards. hamownia.py uses the same limit.
-const RESTART_STEP: u32 = 1 << 31;
+/// Device counters wrap at 2^32. A forward step this large means that the
+/// counter went backwards. hamownia.py uses the same limit.
+pub const RESTART_STEP: u32 = 1 << 31;
 
 /// A request that the session rules may reject.
 #[derive(Debug, Clone, Copy, PartialEq)]

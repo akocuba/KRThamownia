@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use std::time::Duration;
 
 /// Increase it only for changes incompatible with existing readers.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// Units are part of field names. Times are whole microseconds.
 #[derive(Serialize)]

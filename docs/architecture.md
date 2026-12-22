@@ -261,7 +261,7 @@ Operacje na plikach domyślnie pozostawiają źródło i konfigurację bez zmian
 
 CLI działa bez pytań interaktywnych. Przy błędnym wywołaniu wskazuje problem, którego argumentu lub wartości dotyczy i jak poprawić wywołanie. Wynik jest dostępny jako tekst lub JSON. W trybie JSON `stdout` zawiera wyłącznie odpowiedź w JSON. Logi, postęp i dodatkowe komunikaty diagnostyczne trafiają do `stderr`. Odpowiedź o błędzie zawiera stabilny kod tekstowy w `error.code`, zrozumiały opis w `error.message` i kontekst zależny od operacji. Skrypty podejmują decyzje na podstawie kodów. Zmiana treści komunikatu nie zmienia znaczenia kodu.
 
-Wszystkie odpowiedzi JSON mają wspólne pole `schema_version` o wartości początkowej 1. Numer zwiększamy przy zmianie niezgodnej ze starszymi odbiorcami, np. usunięciu pola lub zmianie jednostki. Dodanie opcjonalnego pola zachowuje numer. Odbiorcy pomijają nieznane pola. Wersja dotyczy struktury i znaczenia odpowiedzi CLI niezależnie od wersji aplikacji, algorytmu i pliku sesji. W pilocie CLI emituje jeden aktualny format.
+Wszystkie odpowiedzi JSON mają wspólne pole `schema_version`. Wartość początkowa wynosiła 1, a od usunięcia `probe.line_ending` wynosi 2. Numer zwiększamy przy zmianie niezgodnej ze starszymi odbiorcami, np. usunięciu pola lub zmianie jednostki. Dodanie opcjonalnego pola zachowuje numer. Odbiorcy pomijają nieznane pola. Wersja dotyczy struktury i znaczenia odpowiedzi CLI niezależnie od wersji aplikacji, algorytmu i pliku sesji. W pilocie CLI emituje jeden aktualny format.
 
 ### Nagrywanie i sprawdzanie urządzenia
 
@@ -309,7 +309,6 @@ W JSON odpowiedź `devices` ma pole `ports`, `probe` pole `probe`, a `record` po
 | `recording.format`, `probe.format` | `rpm_g`, `extended`, `null` bez rozpoznanych odczytów. Mieszane formaty: w `recording` `mixed`, w `probe` `null` |
 | `recording.tare` | `not_requested`, `not_reached` (nie wysłano), `sending_failed`, `sent` (bez potwierdzenia), `confirmed` |
 | `recording.load_allowed` | Czy na końcu obowiązywał komunikat „można obciążyć” |
-| `probe.line_ending` | `crlf`, `lf`, `null` przy różnych |
 
 Testy procesu używają programu `examples/test_port.rs`. To te same polecenia, ale z portami opisanymi w plikach tekstowych. Wydawany program nie zawiera portu testowego.
 

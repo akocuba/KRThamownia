@@ -115,7 +115,7 @@ fn disturbed_session_succeeds_and_reports_its_quality() {
     let outcome = replay(&file, &["--json"]);
     assert_eq!(outcome.code, Some(0));
     let response = outcome.json();
-    assert_eq!(response["schema_version"], 1);
+    assert_eq!(response["schema_version"], 2);
     assert_eq!(response["session"]["closed"], true);
     assert_eq!(response["session"]["disconnect_reason"], "connection_lost");
     assert_eq!(
@@ -432,7 +432,7 @@ fn unreadable_files_end_with_code_3_and_a_stable_error_code() {
         let outcome = replay(file, &["--json"]);
         assert_eq!(outcome.code, Some(3), "{code}");
         let response = outcome.json();
-        assert_eq!(response["schema_version"], 1);
+        assert_eq!(response["schema_version"], 2);
         assert_eq!(response["error"]["code"], code);
         assert_eq!(response["error"]["context"]["path"], file.to_str().unwrap());
         let text = replay(file, &[]);

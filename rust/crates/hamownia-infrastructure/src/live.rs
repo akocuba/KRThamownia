@@ -6,7 +6,7 @@ mod silence;
 mod storage;
 mod tare;
 
-pub use probe::{LineEnding, ProbeReport, ProbeResult, probe};
+pub use probe::{ProbeReport, ProbeResult, probe};
 pub use storage::{BatchWriter, QUEUE_CAPACITY, Saved, Storage, StorageFailure, StorageOutcome};
 pub use tare::LineFormat;
 

@@ -4,7 +4,7 @@ use crate::failure::Failure;
 use crate::json::SCHEMA_VERSION;
 use crate::text::seconds;
 use crate::{json, tell};
-use hamownia_infrastructure::live::{self, LineEnding, LineFormat, ProbeReport, ProbeResult};
+use hamownia_infrastructure::live::{self, LineFormat, ProbeReport, ProbeResult};
 use hamownia_infrastructure::serial::{PortDescription, Ports};
 use hamownia_infrastructure::session_file::PortInfo;
 use serde_json::json;
@@ -89,10 +89,6 @@ fn render_json(info: &PortInfo, report: &ProbeReport) -> String {
             "invalid_lines": report.invalid_lines,
             "first_line_at_us": microseconds(report.first_line_at),
             "mean_interval_us": report.mean_interval.map(microseconds),
-            "line_ending": report.line_ending.map(|ending| match ending {
-                LineEnding::CrLf => "crlf",
-                LineEnding::Lf => "lf",
-            }),
         },
     })
     .to_string()
@@ -103,13 +99,8 @@ fn render_text(report: &ProbeReport) -> String {
     let interval = report.mean_interval.map_or_else(String::new, |interval| {
         format!(", co {} s", seconds(interval))
     });
-    let ending = match report.line_ending {
-        Some(LineEnding::CrLf) => "CR LF",
-        Some(LineEnding::Lf) => "LF",
-        None => "różne zakończenia linii",
-    };
     format!(
-        "Format {format}, rozpoznane linie: {}, błędne: {}, pierwsza po {} s{interval}, {ending}",
+        "Format {format}, rozpoznane linie: {}, błędne: {}, pierwsza po {} s{interval}",
         report.lines,
         report.invalid_lines,
         seconds(report.first_line_at)

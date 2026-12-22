@@ -122,7 +122,7 @@ Każda analiza korzysta z niezmienionych danych źródłowych sesji i daje osobn
 
 ## Rdzeń i adaptery
 
-Zgodnie z [ADR-0006](adr/0006-rdzen-i-adaptery.md) oddzielamy odpowiedzialności logiczne. Poniższe nazwy modułów i typów są projektowane.
+Zgodnie z [ADR-0006](adr/0006-rdzen-i-adaptery.md) oddzielamy odpowiedzialności logiczne. Reguły sesji i pomiaru realizuje typ `Session` w `hamownia-core`. Przyjmuje `Command` i `Event` z czasem od początku sesji, a działania zwraca jako `Effect`.
 
 | Obszar | Odpowiedzialność | Kierunek zależności |
 |---|---|---|
@@ -337,8 +337,8 @@ stateDiagram-v2
 
 Diagram przedstawia aktywność pomiaru. Historia zachowuje każdy zakończony lub przerwany pomiar, także bez próbek. Sposób zakończenia i liczba przyjętych próbek to odrębne informacje.
 
-- **Przed Startem.** W protokole z repozytorium wymagamy połączenia, ramki ze stanem OK odebranej mniej niż 1000 ms przed Startem (wartość do weryfikacji na stanowisku) bez późniejszej STALE, TARING, tary ani resetu RPM oraz poprawnej konfiguracji, w tym dodatniej, skończonej długości ramienia. Samo potwierdzenie tary nie wystarcza. Próg RPM nie blokuje Startu. Odbiór starszej ramki RPM/G potwierdza komunikację, ale nie wystarcza do potwierdzenia gotowości.
-- **Start.** Operator rozpoczyna nowy pomiar. Ustalamy na jego czas długość ramienia, próg RPM, regułę znaku, parametry filtrów, współczynniki i wersję algorytmu. Blokujemy tarowanie i reset RPM do zakończenia pomiaru.
+- **Przed Startem.** W protokole z repozytorium wymagamy połączenia, ramki ze stanem OK odebranej mniej niż 1000 ms przed Startem (wartość do weryfikacji na stanowisku) bez późniejszej STALE, TARING, tary ani resetu RPM oraz poprawnej konfiguracji, w tym dodatniej, skończonej długości ramienia. Po żądaniu tary lub resetu RPM potrzebna jest nowa ramka OK, odebrana po potwierdzeniu z urządzenia. Przy obu żądaniach czekamy na oba potwierdzenia. Po błędzie wysyłki wystarcza nowa ramka OK po zgłoszeniu błędu, o ile nie czekamy na potwierdzenie wcześniejszego, wysłanego żądania. Wynik wysyłki trafia do rdzenia przed bajtami odebranymi po niej. Potwierdzenie podane wcześniej traktujemy jako niezamówione. Gdy potwierdzenie zaginie, operator ponawia żądanie. Znane ograniczenie: po dwóch żądaniach tary wystarcza jedno `TARE_OK`, bo szkic po szybkim ponowieniu potwierdza raz. Jeśli drugie żądanie dotrze do urządzenia dopiero po Starcie, tara zmieni zero w trakcie pomiaru. Ramka ujawniająca restart i powtórzony SEQ nie odnawiają gotowości. Próg RPM nie blokuje Startu. Odbiór starszej ramki RPM/G potwierdza komunikację, ale nie wystarcza do potwierdzenia gotowości.
+- **Start.** Operator rozpoczyna nowy pomiar. Ustalamy na jego czas długość ramienia, próg RPM, regułę znaku, parametry filtrów, współczynniki i wersję algorytmu. Do zakończenia pomiaru odrzucamy z podaniem powodu tarowanie, reset RPM i zmianę ramienia. Przykładowo pomiar rozpoczęty z ramieniem 0,5 m zachowuje je po żądaniu 0,6 m.
 - **Dobór próbek.** Wariant zgodny z Pythonem przyjmuje poprawne odczyty od 300 RPM włącznie. Spadek poniżej progu nie kończy pomiaru. Zachowujemy także odczyty poniżej progu, aby porównać wpływ różnych progów na tych samych danych. Docelową wartość zweryfikujemy na stanowisku.
 - **Przerwa w danych.** Przy braku świeżego odczytu HX711 lub sekundzie ciszy portu (wartość do weryfikacji na stanowisku) ostrzegamy operatora i oznaczamy nieaktualne wskazania. Pomiar trwa. Sama cisza nie kończy pomiaru. Nie dodajemy zastępczych próbek ani nie łączymy wykresu przez lukę. Po powrocie poprawnych danych wznawiamy przyjmowanie próbek.
 - **Stop.** Zachowujemy pomiar bez ręcznego eksportu. Kolejny Start nie usuwa poprzedniego pomiaru. Przy zerowej liczbie próbek zachowujemy granice pomiaru i dostępne odczyty bez wyznaczania fikcyjnych maksimów.

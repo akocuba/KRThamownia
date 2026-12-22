@@ -46,6 +46,10 @@ Nagrywanie surowych danych (hamownia-cli, Rust)
   Ctrl+C przerywa je bez zamknięcia pliku. Jeśli replay zgłosi potrzebę
   odzyskania, użyj recover. Nie usuwaj wtedy pliku nagranie.krt-journal.
 
+Wizyta na stanowisku
+  Komplet bez instalacji: python tools\build_visit_folder.py --old-sketch SZKIC.ino
+  Wynik: dist\wizyta. Kroki opisuje INSTRUKCJA.txt w tym folderze.
+
 Testy w katalogu projektu
     python -m unittest discover -s tests -v
   Testy aplikacji używają kontrolowanego portu i zastępników widżetów.

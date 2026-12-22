@@ -639,6 +639,12 @@ Dla skończonych wartości `a` i `b` sprawdzamy `abs(a - b) <= max(abs_tol, rel_
 
 Maksima momentu i mocy wyznaczamy niezależnie. Przy dokładnym remisie zachowujemy pierwszą próbkę w kolejności pomiaru, jak w `Run.append` w Pythonie. Tolerancje testowe nie wpływają na wybór maksimum. Test obejmuje remis i dwa różne wyniki wyglądające identycznie po zaokrągleniu.
 
+### Folder na wizytę
+
+`python tools/build_visit_folder.py --old-sketch SZKIC.ino` tworzy `dist/wizyta`: komplet, który działa na laptopie przy stanowisku bez instalacji i internetu. Zawiera `hamownia-cli.exe`, `hamownia.exe`, avrdude, oba programy płytki jako `.hex`, skrypty z `tools/visit`, nagranie wzorcowe, instrukcję, wersje, licencje i sumy SHA-256. Skrypt niczego nie pobiera. Odmawia przy niezatwierdzonych zmianach, innych wersjach narzędzi Arduino i programie, który wymaga bibliotek spoza Windows, np. `VCRUNTIME140.dll`. Na końcu uruchamia `sprawdz-folder.cmd`, bez okna `hamownia.exe`. Stary szkic podajemy ścieżką, bo nie ma go w repozytorium.
+
+`zapis-awaryjny` zapisuje bajty portu bez interpretacji i niezależnie od kodu w Ruście. Służy jako wzorzec dla `record` i narzędzie zapasowe. `podglad-portu` pokazuje linie i wysyła `t` lub `r`.
+
 ### Wspólna kontrola jakości
 
 Programista, agent i CI uruchamiają `python tools/check.py` z katalogu głównego repozytorium. Skrypt wywołuje istniejące narzędzia bez automatycznych poprawek. Kolejne kontrole dodajemy wraz z funkcjami, których dotyczą. Python jest potrzebny do tej procedury deweloperskiej. Operator korzystający z wydania aplikacji w Ruście nie musi go instalować.

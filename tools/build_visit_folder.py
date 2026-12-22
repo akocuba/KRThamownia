@@ -1,0 +1,256 @@
+"""Build the folder for the visit at the stand. It needs no installation there.
+
+    python tools/build_visit_folder.py --old-sketch SKETCH.ino [--output DIRECTORY]
+
+Uses only tools installed on this Windows computer: Cargo, PyInstaller, the
+Arduino IDE with arduino:avr and the HX711 library. Downloads nothing and opens
+no port. Refuses uncommitted changes and an existing output directory.
+"""
+
+import argparse
+import contextlib
+import hashlib
+import importlib.metadata
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCES = ROOT / "tools" / "visit"
+SAMPLE = ROOT / "rust/crates/hamownia-infrastructure/tests/files/schema-1.krt"
+OLD_SKETCH_SHA256 = "7ab71ffb0042106e1a2e7c93d0c6745a8494c69c21975648b1fa0dbb1c0bc94e"
+ARDUINO_CLI = Path(r"C:\Program Files\Arduino IDE\resources\app\lib\backend\resources\arduino-cli.exe")
+AVR_VERSION = "1.8.8"
+AVRDUDE_VERSION = "8.0.0-arduino1"
+HX711_VERSION = "0.7.5"
+LGPL = Path(r"C:\Program Files\Git\usr\share\licenses\gcc-libs\COPYING.LIB")
+# Libraries of the compiler, absent from a clean Windows.
+MISSING_ON_WINDOWS = re.compile(r"(vcruntime|msvcp|msvcr\d|concrt|libgcc|libstdc|libwinpthread)", re.I)
+
+
+class Refused(Exception):
+    pass
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--old-sketch", type=Path, required=True)
+    parser.add_argument("--output", type=Path, default=ROOT / "dist" / "wizyta")
+    arguments = parser.parse_args()
+    try:
+        build(arguments.old_sketch, arguments.output)
+    except (Refused, OSError, subprocess.CalledProcessError) as error:
+        print(f"Folder nie powstał: {error}", file=sys.stderr)
+        return 1
+    print(f"Gotowe: {arguments.output}")
+    return 0
+
+
+def build(old_sketch, output):
+    if output.exists():
+        raise Refused(f"{output} już istnieje")
+    if run("git", "status", "--porcelain", cwd=ROOT):
+        raise Refused("repozytorium ma niezatwierdzone zmiany")
+    if hashlib.sha256(old_sketch.read_bytes()).hexdigest() != OLD_SKETCH_SHA256:
+        raise Refused(f"{old_sketch} nie jest znanym starym szkicem")
+    # A failed build leaves no folder that looks ready.
+    with tempfile.TemporaryDirectory(prefix="hamownia-wizyta-", ignore_cleanup_errors=True) as temporary:
+        work = Path(temporary)
+        folder = work / "folder"
+        shutil.copytree(SOURCES, folder)
+        (folder / "nagrania").mkdir()
+        shutil.copy2(SAMPLE, folder / "wzorzec.krt")
+        licenses = folder / "LICENCJE"
+        licenses.mkdir()
+        versions = [f"commit {run('git', 'rev-parse', 'HEAD', cwd=ROOT)}"]
+        versions += add_cli(folder, licenses)
+        versions += add_python_application(folder, licenses, work)
+        versions += add_avrdude(folder, licenses)
+        versions += add_firmware(folder, licenses, work, old_sketch)
+        for program in folder.glob("*.exe"):
+            check_libraries(program)
+        write_text(folder / "WERSJE.txt", versions)
+        write_sums(folder)
+        # The window of hamownia.exe is checked by hand.
+        subprocess.run(["cmd", "/c", str(folder / "sprawdz-folder.cmd"), "-BezOkna"],
+                       check=True, stdin=subprocess.DEVNULL)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(folder, output)
+
+
+def add_cli(folder, licenses):
+    rust = ROOT / "rust"
+    subprocess.run(["cargo", "build", "--release", "--locked", "-p", "hamownia-cli"], cwd=rust, check=True)
+    metadata = json.loads(run("cargo", "metadata", "--format-version", "1", "--locked", cwd=rust))
+    shutil.copy2(Path(metadata["target_directory"]) / "release" / "hamownia-cli.exe", folder)
+    version = run(str(folder / "hamownia-cli.exe"), "--version")
+    if "zmianami" in version or not version.endswith("profil release"):
+        raise Refused(f"nieoczekiwana kompilacja: {version}")
+    tree = run("cargo", "tree", "--locked", "-p", "hamownia-cli", "-e", "normal", "--prefix", "none",
+               "--format", "{p}", "--target", "x86_64-pc-windows-msvc", cwd=rust)
+    used = {tuple(line.split()[:2]) for line in tree.splitlines()}
+    listed = []
+    for package in metadata["packages"]:
+        if (package["name"], "v" + package["version"]) not in used or not package["source"]:
+            continue
+        name = f"{package['name']}-{package['version']}"
+        directory = Path(package["manifest_path"]).parent
+        copy_licenses(directory, licenses / "hamownia-cli" / name)
+        listed.append(f"{name}: {package['license']}, źródła: https://crates.io/crates/{package['name']}/{package['version']}")
+    listed.append("SQLite: domena publiczna, https://sqlite.org/copyright.html")
+    write_text(licenses / "hamownia-cli" / "WYKAZ.txt", sorted(listed))
+    return [version]
+
+
+def add_python_application(folder, licenses, work):
+    subprocess.run(
+        [sys.executable, "-m", "PyInstaller", "--noconfirm", "--log-level", "WARN",
+         "--distpath", str(folder), "--workpath", str(work / "pyinstaller"), str(ROOT / "hamownia.spec")],
+        cwd=ROOT, check=True,
+    )
+    target = licenses / "hamownia"
+    target.mkdir()
+    shutil.copy2(Path(sys.base_prefix) / "LICENSE.txt", target / "Python-LICENSE.txt")
+    versions = [f"hamownia.exe: Python {sys.version.split()[0]}"]
+    for name in sorted(find_requirements({"pyserial", "matplotlib", "pyinstaller"})):
+        distribution = importlib.metadata.distribution(name)
+        versions.append(f"  {name} {distribution.version}")
+        (target / name).mkdir()
+        files = [file for file in distribution.files or []
+                 if re.match(r"(licen[cs]e|copying|notice)", file.name, re.I) and file.suffix != ".py"]
+        for file in files:
+            shutil.copy2(file.locate(), target / name)
+        if not files:
+            metadata = distribution.metadata
+            write_text(target / name / "BRAK-TEKSTU.txt", [
+                "Pakiet nie zawiera tekstu licencji.",
+                f"Deklarowana licencja: {metadata['License']}, strona: {metadata['Home-page']}",
+            ])
+    return versions
+
+
+def find_requirements(names):
+    found = set()
+    while names:
+        name = names.pop()
+        try:
+            requirements = importlib.metadata.requires(name) or []
+        except importlib.metadata.PackageNotFoundError:
+            continue  # Needed only on another system.
+        found.add(name)
+        required = {re.match(r"[\w.-]+", item)[0].lower() for item in requirements if "extra ==" not in item}
+        names |= required - found
+    return found
+
+
+def add_avrdude(folder, licenses):
+    tool = arduino_packages() / "tools" / "avrdude" / AVRDUDE_VERSION
+    shutil.copy2(tool / "bin" / "avrdude.exe", folder)
+    shutil.copy2(tool / "etc" / "avrdude.conf", folder)
+    target = licenses / "avrdude"
+    target.mkdir()
+    shutil.copy2(tool / "LICENSE.txt", target)
+    write_text(target / "ZRODLA.txt", [
+        f"avrdude {AVRDUDE_VERSION}, GPL-2.0, kompilacja z pakietu Arduino.",
+        "Kod źródłowy: https://github.com/avrdudes/avrdude/tree/v8.0",
+        "Skrypty budowania: https://github.com/arduino/avrdude-packing",
+    ])
+    return [f"avrdude {AVRDUDE_VERSION}"]
+
+
+def add_firmware(folder, licenses, work, old_sketch):
+    target = licenses / "firmware"
+    target.mkdir()
+    for name, source in [
+        ("nowy-szkic", ROOT / "hamownia_arduino_gotowy" / "hamownia_arduino_gotowy.ino"),
+        ("stary-szkic", old_sketch),
+    ]:
+        # arduino-cli requires a directory named like the sketch.
+        sketch = work / name / f"{name}.ino"
+        sketch.parent.mkdir()
+        shutil.copy2(source, sketch)
+        built = work / f"{name}-build"
+        # Exact versions, so that the memory of the board can be compared later.
+        report = run(str(ARDUINO_CLI), "compile", "--fqbn", "arduino:avr:uno", "--json",
+                     "--output-dir", str(built), str(sketch.parent))
+        check_firmware_versions(json.loads(report))
+        shutil.copy2(built / f"{name}.ino.hex", folder / f"{name}.hex")
+        shutil.copy2(sketch, target)
+    core = arduino_packages() / "hardware" / "avr" / AVR_VERSION
+    shutil.copy2(LGPL, target / "Arduino-LGPL-2.1.txt")
+    library = Path.home() / "Documents" / "Arduino" / "libraries" / "HX711_Arduino_Library"
+    shutil.copy2(library / "LICENSE", target / "HX711-LICENSE.txt")
+    # LGPL: whoever gets the program can rebuild it with a changed core.
+    shutil.copytree(core / "cores" / "arduino", target / "rdzen-arduino")
+    write_text(target / "ZRODLA.txt", [
+        "Źródła obu szkiców leżą obok. Kompilacja: arduino-cli compile --fqbn arduino:avr:uno.",
+        f"Rdzeń Arduino AVR {AVR_VERSION}, LGPL-2.1: https://github.com/arduino/ArduinoCore-avr/tree/{AVR_VERSION}",
+        f"HX711 Arduino Library {HX711_VERSION}, MIT: https://github.com/bogde/HX711/tree/{HX711_VERSION}",
+    ])
+    return [f"szkice: arduino:avr {AVR_VERSION}, HX711 {HX711_VERSION}, stary szkic SHA-256 {OLD_SKETCH_SHA256}"]
+
+
+def check_firmware_versions(report):
+    result = report["builder_result"]
+    platform = result["build_platform"]["version"]
+    libraries = {library["name"]: library["version"] for library in result["used_libraries"]}
+    if platform != AVR_VERSION or libraries != {"HX711 Arduino Library": HX711_VERSION}:
+        raise Refused(f"nieoczekiwane wersje: arduino:avr {platform}, biblioteki {libraries}")
+
+
+def check_libraries(program):
+    """Refuse a program that needs a library missing on a clean Windows."""
+    # Installed with PyInstaller.
+    import pefile
+
+    with contextlib.closing(pefile.PE(str(program), fast_load=True)) as image:
+        image.parse_data_directories([
+            pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_IMPORT"],
+            pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT"],
+        ])
+        imports = getattr(image, "DIRECTORY_ENTRY_IMPORT", []) + getattr(image, "DIRECTORY_ENTRY_DELAY_IMPORT", [])
+        names = {entry.dll.decode() for entry in imports}
+    missing = sorted(filter(MISSING_ON_WINDOWS.match, names))
+    if missing:
+        raise Refused(f"{program.name} wymaga bibliotek spoza Windows: {', '.join(missing)}")
+
+
+def copy_licenses(source, target):
+    files = [file for file in source.iterdir() if re.match(r"(licen[cs]e|copying|notice)", file.name, re.I) and file.is_file()]
+    if not files:
+        print(f"Bez pliku licencji: {source.name}", file=sys.stderr)
+        return
+    target.mkdir(parents=True)
+    for file in files:
+        shutil.copy2(file, target)
+
+
+def write_sums(folder):
+    files = sorted(path for path in folder.rglob("*") if path.is_file())
+    write_text(folder / "SUMY.txt", [
+        f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.relative_to(folder)}" for path in files
+    ])
+
+
+def write_text(path, lines):
+    # Notepad and PowerShell 5.1 recognize UTF-8 by the BOM.
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8-sig", newline="\r\n")
+
+
+def arduino_packages():
+    return Path(os.environ["LOCALAPPDATA"]) / "Arduino15" / "packages" / "arduino"
+
+
+def run(*command, cwd=None):
+    return subprocess.run(command, cwd=cwd, check=True, stdout=subprocess.PIPE, encoding="utf-8").stdout.strip()
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
+    sys.exit(main())

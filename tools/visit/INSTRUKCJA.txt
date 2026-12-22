@@ -1,0 +1,133 @@
+﻿WIZYTA NA STANOWISKU
+
+Cel: nagrać dane starej płytki, zrobić kopię jej programu i dopiero potem,
+po osobnej decyzji, sprawdzić nowy program.
+
+Dopóki stary program jest na płytce, każde nieudane nagranie można powtórzyć.
+Po jego nadpisaniu już nie. Dlatego krok 7 zaczynamy tylko po spełnieniu
+wszystkich warunków z kroku 6.
+
+ZASADY
+  * Każde połączenie restartuje płytkę i uruchamia tarę. Przed każdym
+    nagraniem odciąż tensometr i wyłącz silnik.
+  * Ciężar połóż lub silnik włącz dopiero po komunikacie "Można obciążyć".
+    Bez komunikatu nie obciążaj.
+  * Port obsługuje jeden program naraz.
+  * Pliku .krt nie otwieraj w podglądzie bazy podczas nagrywania, bo może
+    zablokować zapis. Później oglądaj kopię, nie oryginał.
+  * Nie usuwaj plików z końcówką -journal.
+  * Każde nagranie dostaje nową nazwę. Warunki i kolejność zapisz na kartce.
+  * Na miejscu niczego nie instalujemy, nie kompilujemy i nie poprawiamy.
+
+Przykłady używają portu COM3. Wpisz numer, który pokaże devices.
+
+1. PRZED PODŁĄCZENIEM PŁYTKI
+   Skopiuj cały folder z pendrive'a na dysk. Wyłącz usypianie laptopa.
+   Uruchom sprawdz-folder.cmd. Przy jakimkolwiek [BŁĄD] nie podłączaj płytki.
+   Otwórz wiersz poleceń w tym folderze: w pasku adresu Eksploratora wpisz
+   cmd i naciśnij Enter.
+
+2. PORT
+   Zrób zdjęcie płytki i przewodów. Porównaj piny: DOUT 6, SCK 5, Hall 2.
+   Podłącz płytkę, silnik wyłączony.
+     .\hamownia-cli devices
+   Oczekiwany wynik: port z "USB 1A86:7523", np. COM3.
+   Gdy portu nie ma: inny kabel z liniami danych, inne gniazdo, ponowne
+   podłączenie, na końcu inny laptop z działającym sterownikiem CH340.
+   Bez portu kończymy, płytki nie ruszamy.
+
+3. CZY NARZĘDZIA DZIAŁAJĄ
+   Najpierw zapis awaryjny, bo oddziela kłopot z portem od błędu nagrywarki.
+     .\zapis-awaryjny.cmd -Port COM3 -Plik nagrania\wzorzec.txt -Sekundy 60
+     .\hamownia-cli probe COM3
+     .\hamownia-cli record COM3 nagrania\proba.krt --duration 60
+     .\hamownia-cli replay nagrania\proba.krt
+   Oczekiwany wynik: format RPM/G, pierwsza linia po około 4-5 s,
+   potem co 0,2 s.
+   RPM płynące od 0 do 15500 przy wyłączonym silniku oznacza program
+   próbny (mock), a nie stanowiskowy. Zapisz to i przerwij.
+
+   Potem sprawdź:
+     a) nagranie bez --duration, zakończone klawiszem Enter: zapis zamknięty,
+     b) nagranie przerwane Ctrl+C: replay mówi "niezamknięty". Jeśli zgłosi
+        potrzebę odzyskania:
+          .\hamownia-cli recover nagrania\przerwane.krt nagrania\odzyskane.krt
+     c) probe w drugim oknie podczas nagrywania: port niedostępny,
+        nagranie trwa,
+     d) drugie record z tą samą nazwą pliku: odmowa,
+     e) wyjęcie kabla podczas nagrania: utrata połączenia, dane zostają,
+     f) nagranie 10 minut, --duration 600.
+
+   Nagrywarka jest głównym narzędziem, gdy:
+     * replay kończy się bez błędu,
+     * liczba linii w proba.krt różni się od wzorzec.txt najwyżej o 10%,
+       np. przy 280 liniach mieści się w 252-308. Linie wzorca policzy:
+         %SystemRoot%\System32\find /c "RPM" nagrania\wzorzec.txt
+     * błędne linie są tylko na początku i końcu albo tak samo we wzorcu,
+     * nie ma ostrzeżeń o ciszy, których nie tłumaczy wzorzec,
+     * punkty a-e dały opisany wynik.
+   Inaczej wszystkie nagrania z kroku 4 zrób przez zapis-awaryjny. Nie
+   rozpoznaje on tary, więc przed obciążeniem odczekaj 15 s od startu.
+   Gdy zawiedzie też zapis awaryjny, sprawdź sam port (nic nie zapisuje
+   na płytce):
+     .\avrdude -C avrdude.conf -p atmega328p -c arduino -P COM3 -b 115200 -n
+
+4. NAGRANIA STAREGO PROGRAMU
+   Każde do osobnego pliku, po 60 s:
+     spoczynek, każdy ciężar osobno, obrót ręką, praca silnika według
+     zwykłej procedury, a bez obciążenia także:
+       .\hamownia-cli record COM3 nagrania\stary-tara.krt --duration 60 --tare
+   Pracę silnika nagraj drugi raz przez zapis-awaryjny.
+   Po każdym nagraniu uruchom replay. Potem skopiuj katalog nagrania na
+   drugi nośnik i uruchom replay także na kopii.
+
+   Tara pod ciężarem, ręcznie:
+     .\podglad-portu.cmd -Port COM3
+   Połącz bez obciążenia, odczekaj 15 s, połóż 750 g, odczytaj G, naciśnij t.
+   G nadal około 750: płytka pominęła polecenie. Cisza i G bliskie 0: tara
+   zadziałała. Powtórz 10 razy i zapisz, ile razy zadziałała. q kończy.
+
+5. KOPIA STAREGO PROGRAMU (tylko odczyt)
+     .\avrdude -C avrdude.conf -p atmega328p -c arduino -P COM3 -b 115200 -U flash:r:nagrania\stary-1.hex:i
+     .\avrdude -C avrdude.conf -p atmega328p -c arduino -P COM3 -b 115200 -U flash:r:nagrania\stary-2.hex:i
+     fc nagrania\stary-1.hex nagrania\stary-2.hex
+     .\avrdude -C avrdude.conf -p atmega328p -c arduino -P COM3 -b 115200 -U flash:v:nagrania\stary-1.hex:i
+   Oba odczyty mają być identyczne, a weryfikacja bez błędu.
+   Czy na płytce jest znany nam stary szkic:
+     .\avrdude -C avrdude.conf -p atmega328p -c arduino -P COM3 -b 115200 -U flash:v:stary-szkic.hex:i
+   Brak błędu to potwierdzenie. Różnica go nie wyklucza, bo inna wersja
+   kompilatora daje inne bajty. Zachowaj oba odczyty.
+   Inna sygnatura procesora niż ATmega328P: zapisz ją i zakończ na krokach 1-4.
+   Skopiuj odczyty na drugi nośnik.
+
+6. WARUNKI ZMIANY PROGRAMU
+   [ ] komplet nagrań z kroku 4 w dwóch miejscach, replay bez błędów
+   [ ] dwa identyczne odczyty programu w dwóch miejscach, weryfikacja bez błędu
+   [ ] znany wynik porównania ze stary-szkic.hex. Przy różnicy stary program
+       zostaje, chyba że właściciel zdecyduje inaczej
+   [ ] OSOBNA DECYZJA WŁAŚCICIELA o nadpisaniu jedynej płytki
+   Gdy brakuje choć jednego punktu, wizyta kończy się tutaj.
+
+7. NOWY PROGRAM
+   Najpierw próba przywracania, czyli zapis tej samej kopii. To już jest
+   pierwsze nadpisanie:
+     .\avrdude -C avrdude.conf -p atmega328p -c arduino -P COM3 -b 115200 -D -U flash:w:nagrania\stary-1.hex:i
+     .\hamownia-cli probe COM3
+   Ma pokazać format RPM/G. Potem przy odciążonym tensometrze:
+     .\avrdude -C avrdude.conf -p atmega328p -c arduino -P COM3 -b 115200 -D -U flash:w:nowy-szkic.hex:i
+     .\hamownia-cli probe COM3
+   Ma pokazać format rozszerzony.
+   Powtórz nagrania z kroku 4 z tymi samymi ciężarami i w tej samej kolejności.
+   Dodaj nagranie 10 minut (replay: brakujące numery SEQ 0) i nagranie
+   z --tare: po "Tara zakończona" połóż 750 g, G około 750.
+   Zapisz G dla każdego ciężaru. Współczynnika na miejscu nie zmieniamy.
+   Uruchom hamownia.exe i sprawdź, czy odbiera dane.
+
+8. CO ZOSTAJE NA PŁYTCE
+   Propozycja, do decyzji właściciela przed wizytą: nowy program zostaje, gdy
+   oba ciężary różnią się od masy najwyżej o 2%, RPM reaguje na obrót
+   i hamownia.exe odbiera dane. Przykład: przy 750 g dozwolone 735-765 g.
+   Inaczej przywróć stary program pierwszym poleceniem z kroku 7.
+
+NA KONIEC
+   Skopiuj katalog nagrania i zdjęcie kartki na drugi nośnik.

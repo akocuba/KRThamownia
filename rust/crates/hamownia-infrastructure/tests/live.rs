@@ -366,6 +366,43 @@ fn start_waits_for_a_fresh_reading_after_the_permission() {
 }
 
 #[test]
+fn rejected_start_is_repeated_only_after_another_line() {
+    let clock = Cell::new(Duration::ZERO);
+    let line = |ms: u32, sequence: u32| {
+        format!("RPM:3000.0;G:-1000.0;MS:{ms};SEQ:{sequence};STATE:OK\r\n")
+    };
+    // The second frame lost a digit of its time, so the session sees a restart.
+    let damaged = || {
+        TestPort::new(&clock)
+            .chunk(100, line(2000, 10))
+            .chunk(300, line(220, 11))
+    };
+    let (beginning, rest) = ("RPM:3000.0;G:-1", "000.0;MS:2400;SEQ:12;STATE:OK\r\n");
+    let mut port = damaged()
+        .chunk(480, beginning)
+        .chunk(500, rest)
+        .chunk(700, line(2600, 13));
+    let recorded = run(&mut port, measuring(1));
+    let expected = [
+        (0, "arm"),
+        (300, "rejected"),
+        (500, "start"),
+        (1500, "stop"),
+        (1500, "end"),
+    ];
+    assert_eq!(requests(&recorded.entries), expected);
+    assert_eq!(recorded.results[0].samples.len(), 1);
+    assert_eq!(save_and_replay(&recorded.entries).mismatches(), []);
+
+    // Silence after the damaged frame.
+    clock.set(Duration::ZERO);
+    let recorded = run(&mut damaged(), measuring(1));
+    let expected = [(0, "arm"), (300, "rejected"), (30_000, "end")];
+    assert_eq!(requests(&recorded.entries), expected);
+    assert_eq!(recorded.report.end, RecordingEnd::NotReady);
+}
+
+#[test]
 fn measurement_with_a_tare_starts_after_its_confirmation() {
     let clock = Cell::new(Duration::ZERO);
     let mut port = TestPort::new(&clock)
@@ -768,7 +805,11 @@ fn full_queue_ends_the_recording_without_a_gap() {
     assert!(storage.store(bytes_at(6, "f")).is_err());
     drop(allow);
     // The queue is empty again, but a later entry would hide the missing one.
-    assert_eq!(taken.recv(), Ok(4));
+    // A busy computer may divide its entries into more batches.
+    let mut committed = 0;
+    while committed < 4 {
+        committed += taken.recv().unwrap();
+    }
     assert!(storage.store(bytes_at(7, "g")).is_err());
     let outcome = storage.finish();
     assert!(matches!(
@@ -926,6 +967,40 @@ fn failed_batch_with_a_result_keeps_the_earlier_bytes() {
     let (measurement, replayed) = replay.results().next().unwrap();
     assert_eq!(measurement.status(), MeasurementStatus::Active);
     assert_eq!(replayed.samples.len(), 1);
+}
+
+#[test]
+fn result_and_end_of_the_session_are_reported_as_saved_separately() {
+    let directory = TestDirectory::new();
+    // The queue has room for the entries before the Stop and for the given
+    // number of the last items: the Stop, the result and the end.
+    for (last_items, results, closed) in [(1, 0, false), (2, 1, false), (3, 1, true)] {
+        let path = directory.file(&format!("{last_items}.krt"));
+        let (allow, permissions) = channel();
+        let (batches, taken) = channel();
+        let writer = ControlledWriter {
+            writer: create(&path),
+            batches,
+            permissions,
+        };
+        let mut recording = Recording::new(Storage::start(writer, 3 + last_items));
+        let arm = Request::SetArm(Meters::new(0.5).unwrap());
+        recording.request(ms(0), arm).unwrap().unwrap();
+        // The first batch is taken from the queue and waits for the permission.
+        assert_eq!(taken.recv(), Ok(1));
+        recording.receive(ms(100), &frame(1, "OK")).unwrap();
+        recording.start(ms(200)).unwrap().unwrap();
+        recording.receive(ms(300), &loaded_frame(2)).unwrap();
+        // Some of these do not fit.
+        let _ = recording.request(ms(400), Request::Stop);
+        let _ = recording.disconnect(ms(400), DisconnectReason::Requested);
+        drop(allow);
+        let saved = recording.into_store().finish().saved;
+        assert_eq!((saved.results, saved.closed), (results, closed));
+        let recorded = read_session(&path).unwrap();
+        assert_eq!(recorded.results.len() as u64, results);
+        assert_eq!(recorded.is_closed(), closed);
+    }
 }
 
 #[test]

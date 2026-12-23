@@ -277,10 +277,15 @@ fn write_comparison(
     };
     let status = |result: &MeasurementResult| describe_status(result.status).to_owned();
     write_pair("Status", status(original), status(replayed))?;
-    let end = |result: &MeasurementResult| {
-        (result.ended_at).map_or("brak".to_owned(), |at| format!("{} s", seconds(at)))
+    let end = |result: &MeasurementResult, exact: bool| match result.ended_at {
+        None => "brak".to_owned(),
+        Some(at) if exact => format!("{} s", decimal(at.as_secs_f64())),
+        Some(at) => format!("{} s", seconds(at)),
     };
-    write_pair("Koniec", end(original), end(replayed))?;
+    let (a, b) = describe_apart(|exact| (end(original, exact), end(replayed, exact)));
+    if original.ended_at != replayed.ended_at {
+        write_pair("Koniec", a, b)?;
+    }
     for ((label, original), (_, replayed)) in totals(original).into_iter().zip(totals(replayed)) {
         write_pair(label, original.to_string(), replayed.to_string())?;
     }
@@ -336,7 +341,16 @@ fn totals(result: &MeasurementResult) -> [(&'static str, u64); 10] {
     ]
 }
 
-/// Different values never look the same because of rounding.
+/// Different values do not look the same because of rounding.
+fn describe_apart(describe: impl Fn(bool) -> (String, String)) -> (String, String) {
+    let short = describe(false);
+    if short.0 == short.1 {
+        describe(true)
+    } else {
+        short
+    }
+}
+
 fn describe_maxima(
     original: Option<ResultSample>,
     replayed: Option<ResultSample>,
@@ -353,11 +367,14 @@ fn describe_maxima(
             describe_maximum(value, unit, sample)
         })
     };
-    let short = (describe(original, false), describe(replayed, false));
-    if short.0 == short.1 {
-        (describe(original, true), describe(replayed, true))
-    } else {
-        short
+    let (a, b) = describe_apart(|exact| (describe(original, exact), describe(replayed, exact)));
+    match (original, replayed) {
+        // The same value in another frame.
+        (Some(first), Some(second)) if a == b && first.source != second.source => (
+            format!("{a}, bajty {}-{}", first.source.start, first.source.end),
+            format!("{b}, bajty {}-{}", second.source.start, second.source.end),
+        ),
+        _ => (a, b),
     }
 }
 

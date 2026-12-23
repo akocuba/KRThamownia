@@ -302,15 +302,15 @@ Po komunikacie sekunda ciszy, cofnięcie SEQ lub ramka TARING może oznaczać re
 
 | Sytuacja z `--arm` | Zachowanie |
 |---|---|
-| Start | Sam, razem z „można obciążyć”, gdy ostatnia linia jest ramką `STATE:OK`. Z `--tare` dopiero po potwierdzeniu wysłanej tary. `--duration` liczy się od Startu |
-| Brak gotowości przez 30 s od połączenia | Koniec nagrania, `not_ready` i kod 4. Dotyczy też RPM/G, które nie ma stanu. Plik jest zamknięty, bez pomiaru |
+| Start | Sam, razem z „można obciążyć”, gdy ostatnia linia jest ramką `STATE:OK`. Po odmowie program ponawia próbę dopiero z następną linią. Z `--tare` dopiero po potwierdzeniu wysłanej tary. `--duration` liczy się od Startu |
+| Brak gotowości przez 30 s od połączenia | Koniec nagrania, `not_ready` i kod 4, a gdy nie przyszedł żaden bajt, `no_data` i kod 4. Dotyczy też RPM/G, które nie ma stanu. Plik jest zamknięty, bez pomiaru |
 | Przerwa w danych po Starcie | Po 1 s ostrzeżenie, że urządzenie nie przysyła danych, a pomiar trwa. Od Startu program nie pisze „odciąż” ani „można obciążyć”, bo pomiar wymaga obciążenia |
-| Upływ czasu lub Enter | Stop, zapis wyniku, rozłączenie, kod 0. Enter przed Startem kończy nagranie bez pomiaru, także z kodem 0 |
+| Upływ czasu lub Enter | Stop, zapis wyniku, rozłączenie, kod 0. Enter przed Startem kończy nagranie bez pomiaru, także z kodem 0, chyba że nie przyszedł żaden bajt (`no_data`, kod 4) |
 | Utrata połączenia lub restart płytki | Pomiar kończy się z wynikiem do tej chwili, a z nim nagranie. Kod 4 |
-| Błąd zapisu | Koniec od razu, kod 3. Podsumowanie pokazuje wynik policzony do tej chwili z dopiskiem „wynik niezapisany” |
+| Błąd zapisu | Koniec od razu, kod 3. Podsumowanie pokazuje wynik policzony do tej chwili z dopiskiem „wynik niezapisany”. Gdy błąd dotyczy tylko końca sesji, wynik jest w pliku i dopisku nie ma |
 | Zero, liczba ujemna lub tekst zamiast ramienia | `invalid_arguments` i kod 2, przed otwarciem portu i utworzeniem pliku |
 
-Pomiar w CLI można powtórzyć, dlatego błąd zapisu kończy go od razu. W GUI obowiązuje reguła z [Zakresu i trwałości zapisu](#zakres-i-trwałość-zapisu): pomiar i podgląd trwają mimo błędu.
+Pomiar w CLI można powtórzyć, dlatego błąd zapisu i restart płytki kończą od razu całe nagranie. W GUI pomiar i podgląd trwają mimo błędu zapisu ([Zakres i trwałość zapisu](#zakres-i-trwałość-zapisu)), a po restarcie rejestracja trwa dalej ([Cykl życia pomiaru](#cykl-życia-pomiaru)).
 
 Plik zawiera wszystko, co system przekazał programowi. Biblioteka portu nie zgłasza przepełnienia bufora sterownika ani błędów transmisji, więc takiej straty program nie wykryje. W formacie rozszerzonym widać ją jako brakujące SEQ, a w RPM/G najwyżej jako błędną linię.
 
@@ -323,7 +323,7 @@ W JSON odpowiedź `devices` ma pole `ports`, `probe` pole `probe`, a `record` po
 | `recording.format`, `probe.format` | `rpm_g`, `extended`, `null` bez rozpoznanych odczytów. Mieszane formaty: w `recording` `mixed`, w `probe` `null` |
 | `recording.tare` | `not_requested`, `not_reached` (nie wysłano), `sending_failed`, `sent` (bez potwierdzenia), `confirmed` |
 | `recording.load_allowed` | Czy na końcu był spełniony warunek „można obciążyć”. Po Starcie liczony tak samo, choć komunikatów nie widać |
-| `recording.measurement` | Tylko z `--arm`. `null`, gdy pomiar się nie rozpoczął. `status`, `arm_m`, `started_at_us`, `ended_at_us`, `sample_count`, `skipped`, `max_torque` i `max_power` mają nazwy i jednostki jak w `replay`. `result_saved` mówi, czy wynik jest w pliku |
+| `recording.measurement` | Tylko z `--arm`. `null`, gdy pomiar się nie rozpoczął. `status`, `arm_m`, `started_at_us`, `ended_at_us`, `sample_count`, `skipped`, `max_torque` i `max_power` mają nazwy i jednostki jak w `replay`. `result_saved` mówi, czy wynik jest w pliku. `null` oznacza, że zapis nie skończył się w 10 s i nie wiadomo |
 
 Testy procesu używają programu `examples/test_port.rs`. To te same polecenia, ale z portami opisanymi w plikach tekstowych. Wydawany program nie zawiera portu testowego. O wyniku testu z prawdziwym programem lub wątkiem decyduje stan albo kolejność, np. dane zatwierdzone w pliku, a nie szybkość komputera. Reguły czasu, np. zatwierdzanie co sekundę, sprawdzamy na symulowanym zegarze. Limit czasu służy w takim teście tylko do przerwania zawieszonego programu.
 
@@ -488,7 +488,7 @@ Przykładowo po ustawieniu ramienia 0,5 m i zapisie 0,7 m przy Starcie odtworzen
 
 ## Cykl życia pomiaru
 
-Stan połączenia, gotowość urządzenia, aktywność pomiaru i stan zapisu opisujemy oddzielnie. Przykładowo błąd zapisu podczas pomiaru zmienia stan zapisu, a pomiar trwa dalej.
+Stan połączenia, gotowość urządzenia, aktywność pomiaru i stan zapisu opisujemy oddzielnie. Przykładowo błąd zapisu podczas pomiaru zmienia stan zapisu, a pomiar trwa dalej. Wyjątkiem jest [`record --arm`](#nagrywanie-i-sprawdzanie-urządzenia).
 
 ```mermaid
 stateDiagram-v2

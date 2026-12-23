@@ -300,6 +300,20 @@ fn original_result_is_compared_with_the_replayed_one() {
     let text = replay(&file, &[]).stdout;
     let expected = "Maks. moc: zapisano 2,0941 KM przy 3000 RPM, odtworzono 2,0943938";
     assert!(text.contains(expected), "{text}");
+    let file = save_with_results(&directory, &scenario, scenario.entries(), |results| {
+        results[0].ended_at = Some(Duration::from_micros(900_300));
+        let mut maximum = results[0].max_torque.unwrap();
+        maximum.source.start += 1;
+        results[0].samples[0] = maximum;
+        results[0].max_torque = Some(maximum);
+    });
+    let text = replay(&file, &[]).stdout;
+    for expected in [
+        "    Koniec: zapisano 0,9003 s, odtworzono 0,9 s\n",
+        "przy 300 RPM, bajty 83-126, odtworzono",
+    ] {
+        assert!(text.contains(expected), "{text}");
+    }
 }
 
 #[test]

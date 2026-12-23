@@ -19,5 +19,6 @@ Zmiany widoczne dla operatora i użytkownika CLI. Wersje aplikacji i firmware nu
 - Plik sesji (schemat 2) przechowuje wynik każdego zakończonego pomiaru, tak jak policzono go na żywo. `replay` porównuje go z odtworzonym i wymienia różnice. Pliki ze schematem 1 nadal się otwierają, a wcześniejsze wersje programu nie otworzą nowych plików.
 - `replay` podaje datę i godzinę początku sesji (UTC), port oraz wersję programu, który ją zapisał.
 - `--version` podaje także commit, lokalne zmiany źródeł i profil kompilacji.
-- Kod 4 oznacza problem z urządzeniem: niedostępny port, brak danych lub utratę połączenia.
+- Kod 4 oznacza problem z urządzeniem: niedostępny port, brak danych, brak gotowości do pomiaru, restart płytki podczas pomiaru lub utratę połączenia.
+- Odpowiedzi `--json` mają `schema_version` 2. `probe` nie podaje już zakończenia linii (`probe.line_ending`).
 - Kod 2 oznacza błędne argumenty, a 3 problem z plikiem, np. brak pliku, nowszy schemat lub zapis wymagający odzyskania.

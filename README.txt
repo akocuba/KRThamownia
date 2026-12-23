@@ -39,10 +39,13 @@ Nagrywanie surowych danych (hamownia-cli, Rust)
     hamownia-cli devices
     hamownia-cli probe COM3
     hamownia-cli record COM3 nagranie.krt --duration 60
+    hamownia-cli record COM3 pomiar.krt --arm 0.5 --duration 60
     hamownia-cli replay nagranie.krt
     hamownia-cli recover nagranie.krt kopia.krt
   Odciąż tensometr przed probe i record, bo połączenie zwykle uruchamia tarę.
   Obciąż dopiero po komunikacie "Można obciążyć". Enter kończy nagranie.
+  --arm wykonuje jeden pomiar z ramieniem w metrach. Start następuje sam po
+  tarze, a czas liczy się od Startu. Wymaga formatu z polem STATE.
   Ctrl+C przerywa je bez zamknięcia pliku. Jeśli replay zgłosi potrzebę
   odzyskania, użyj recover. Nie usuwaj wtedy pliku nagranie.krt-journal.
 

@@ -56,7 +56,7 @@ Podczas próby na hamowni mierzymy prędkość obrotową i obciążenie, aby wyz
 
 **Pomiar bez próbek** — **pomiar**, w którym nie przyjęto żadnej **próbki pomiaru**, nawet jeśli dotarły **odczyty surowe**. Nie ma dla niego przebiegu ani wartości maksymalnych.
 
-**Wynik pierwotny** — przebieg momentu obrotowego i mocy wraz z wartościami maksymalnymi wyznaczonymi podczas **pomiaru**. Późniejsza **analiza sesji** daje osobny wynik.
+**Wynik pierwotny** — przebieg momentu obrotowego i mocy wraz z wartościami maksymalnymi wyznaczonymi podczas **pomiaru**, a także jego status, koniec i liczniki ramek. Późniejsza **analiza sesji** daje osobny wynik.
 
 **Analiza sesji** — przetworzenie danych **sesji** według wybranych reguł i ustawień. Jedna sesja może być podstawą wielu analiz.
 

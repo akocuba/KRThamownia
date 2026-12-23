@@ -107,7 +107,8 @@ pub struct RecordingReport {
     pub ended_at: Duration,
     pub progress: Progress,
     pub silences: u64,
-    /// Whether the last advice to the operator was that the load is allowed.
+    /// Whether the condition for loading was met at the end. During a measurement
+    /// it still changes, although the operator gets no advice about the load.
     pub load_allowed: bool,
     pub tare: TareRequest,
 }
@@ -171,12 +172,11 @@ pub fn record<P: DevicePort, S: EntryStore>(
             // A pause of the program does not cause a series of overdue messages.
             next_progress = at + PROGRESS_INTERVAL;
         }
-        if let Err(end) = live.step(&mut buffer, &mut now, &mut notify) {
-            break end;
-        }
-        if options.arm.is_some()
-            && let Err(end) = live.follow_measurement(&mut now, &mut notify)
-        {
+        let followed = match live.step(&mut buffer, &mut now, &mut notify) {
+            Ok(true) if options.arm.is_some() => live.follow_measurement(&mut now, &mut notify),
+            other => other.map(|_| ()),
+        };
+        if let Err(end) = followed {
             break end;
         }
     };
@@ -198,13 +198,14 @@ struct Live<'a, P, S> {
 }
 
 impl<P: DevicePort, S: EntryStore> Live<'_, P, S> {
-    /// Handles one read. An error ends the recording.
+    /// Handles one read and returns whether it completed a line. An error ends
+    /// the recording.
     fn step(
         &mut self,
         buffer: &mut [u8],
         now: &mut impl FnMut() -> Duration,
         notify: &mut impl FnMut(Notice),
-    ) -> Result<(), RecordingEnd> {
+    ) -> Result<bool, RecordingEnd> {
         let count = read_available(self.port, buffer).map_err(|_| RecordingEnd::ConnectionLost)?;
         let at = now();
         if self.silence.check(at) == Some(SilenceChange::Began) {
@@ -225,7 +226,7 @@ impl<P: DevicePort, S: EntryStore> Live<'_, P, S> {
                 return Err(RecordingEnd::ConnectionLost);
             }
         }
-        Ok(())
+        Ok(false)
     }
 
     /// Starts the only measurement, also after a requested tare, because sending
@@ -239,7 +240,7 @@ impl<P: DevicePort, S: EntryStore> Live<'_, P, S> {
             None if self.tare_monitor.is_ready() => {
                 let decision =
                     (self.recording.start(now())).map_err(|_| RecordingEnd::StorageStopped)?;
-                // After a rejection the next frame gives another chance.
+                // After a rejection the next line gives another chance.
                 if decision.is_ok() {
                     self.silence.measurement_started();
                     notify(Notice::MeasurementStarted);
@@ -261,7 +262,7 @@ impl<P: DevicePort, S: EntryStore> Live<'_, P, S> {
         bytes: &[u8],
         now: &mut impl FnMut() -> Duration,
         notify: &mut impl FnMut(Notice),
-    ) -> Result<(), RecordingEnd> {
+    ) -> Result<bool, RecordingEnd> {
         let lines = self
             .recording
             .receive(at, bytes)
@@ -283,7 +284,7 @@ impl<P: DevicePort, S: EntryStore> Live<'_, P, S> {
         if self.tare == TareRequest::NotReached && self.tare_monitor.is_finished() {
             self.send_tare(now, notify)?;
         }
-        Ok(())
+        Ok(!lines.is_empty())
     }
 
     fn count<'l, E: 'l>(

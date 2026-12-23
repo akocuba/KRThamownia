@@ -293,7 +293,8 @@ fn measurement_report(
 }
 
 /// The measurement of `record`, in the units and names used by `replay`.
-pub fn recorded_measurement(measurement: &Measurement, saved: bool) -> Value {
+/// `saved` is `None` when the program does not know.
+pub fn recorded_measurement(measurement: &Measurement, saved: Option<bool>) -> Value {
     let sample = |sample: Option<&Sample>| sample.map(|sample| original_sample(sample.into()));
     json!({
         "status": status_code(measurement.status()),

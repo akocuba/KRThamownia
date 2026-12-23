@@ -1,5 +1,5 @@
 use crate::recording::EntryStore;
-use crate::session_file::{Entry, MeasurementResult, SessionFileError, SessionWriter};
+use crate::session_file::{Entry, MeasurementResult, Record, SessionFileError, SessionWriter};
 use std::sync::mpsc::{RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -47,11 +47,14 @@ enum Item {
     Result(Box<MeasurementResult>),
 }
 
-/// The last committed entry.
+/// The committed part of the file, described by its last entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Saved {
     pub number: u64,
     pub at: Duration,
+    pub results: u64,
+    /// Whether the last entry is the end of the session.
+    pub closed: bool,
 }
 
 /// The entry was not accepted. [`Storage::finish`] explains why.
@@ -84,6 +87,8 @@ impl Storage {
         let saved = Arc::new(Mutex::new(Saved {
             number: 1,
             at: Duration::ZERO,
+            results: 0,
+            closed: false,
         }));
         let progress = Arc::clone(&saved);
         Self {
@@ -198,7 +203,11 @@ fn write_batches(
         writer.append(&entries, &results)?;
         let mut saved = saved.lock().unwrap_or_else(PoisonError::into_inner);
         saved.number += entries.len() as u64;
-        saved.at = entries.last().map_or(saved.at, |entry| entry.at);
+        saved.results += results.len() as u64;
+        if let Some(last) = entries.last() {
+            saved.at = last.at;
+            saved.closed = matches!(last.record, Record::Disconnected(_));
+        }
         if ended {
             break;
         }
@@ -209,7 +218,6 @@ fn write_batches(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session_file::Record;
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
     use std::sync::mpsc::{Sender, channel};
@@ -263,6 +271,8 @@ mod tests {
         let saved = Mutex::new(Saved {
             number: 1,
             at: Duration::ZERO,
+            results: 0,
+            closed: false,
         });
         write_batches(Batches(sender), next, || start + clock.get(), &saved).unwrap();
         note_written();

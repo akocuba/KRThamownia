@@ -8,7 +8,7 @@ use crate::{build, tell};
 use hamownia_core::{Grams, Measurement, MeasurementStatus, Meters, StreamCounts};
 use hamownia_infrastructure::live::{
     self, LineFormat, Notice, Progress, QUEUE_CAPACITY, READINESS_LIMIT, RecordingEnd,
-    RecordingOptions, RecordingReport, Saved, Storage, StorageFailure, TareRequest,
+    RecordingOptions, RecordingReport, Saved, Storage, StorageFailure, StorageOutcome, TareRequest,
 };
 use hamownia_infrastructure::recording::Recording;
 use hamownia_infrastructure::serial::Ports;
@@ -78,6 +78,8 @@ pub fn record(ports: &impl Ports, request: &Request, json: bool) -> Result<Strin
     let counts = *recording.session().counts();
     let measurement = recording.session().measurements().last().cloned();
     let outcome = recording.into_store().finish();
+    let result_saved =
+        (measurement.as_ref()).and_then(|measurement| is_result_saved(measurement, &outcome));
     // The file is complete, so now the display may take as long as it needs.
     drop(messages);
     let _ = display.join();
@@ -87,8 +89,8 @@ pub fn record(ports: &impl Ports, request: &Request, json: bool) -> Result<Strin
         report,
         counts,
         measurement: request.arm.map(|_| measurement),
+        result_saved,
         saved: outcome.saved,
-        closed: outcome.failure.is_none(),
     };
     let text = result
         .to_text()
@@ -227,6 +229,20 @@ fn tenths(time: Duration) -> String {
     format!("{:.1}", time.as_secs_f64()).replace('.', ",")
 }
 
+/// `None` when the storage thread was still writing at the end of the program.
+fn is_result_saved(measurement: &Measurement, storage: &StorageOutcome) -> Option<bool> {
+    let unfinished = matches!(
+        storage.failure,
+        Some(StorageFailure::Overloaded { unfinished: true })
+    );
+    // An active measurement has no result yet.
+    let may_be_saved_later = unfinished && measurement.ended_at().is_some();
+    match storage.saved.results {
+        0 if may_be_saved_later => None,
+        results => Some(results > 0),
+    }
+}
+
 struct Outcome<'a> {
     file: &'a Path,
     info: &'a SessionInfo,
@@ -234,9 +250,9 @@ struct Outcome<'a> {
     counts: StreamCounts,
     /// `None` when no measurement was requested, `Some(None)` when it did not start.
     measurement: Option<Option<Measurement>>,
+    /// `None` when unknown or without a measurement.
+    result_saved: Option<bool>,
     saved: Saved,
-    /// Whether the end of the session was saved.
-    closed: bool,
 }
 
 impl Outcome<'_> {
@@ -296,8 +312,17 @@ impl Outcome<'_> {
                     Failure::device("device_restarted", message, Value::Null)
                 }
                 RecordingEnd::NotReady => {
+                    let reason = match (self.report.tare, self.format()) {
+                        (TareRequest::SendingFailed, _) => "Nie udało się wysłać tary",
+                        (TareRequest::Sent, Some(LineFormat::Extended)) => {
+                            "Urządzenie nie potwierdziło tary (TARE_OK)"
+                        }
+                        _ => {
+                            "Potrzebne są dwie kolejne ramki STATE:OK po tarze, a format RPM/G ich nie ma"
+                        }
+                    };
                     let message = format!(
-                        "przez {} s nie było warunków do Startu. Potrzebne są dwie kolejne ramki STATE:OK po tarze, a format RPM/G ich nie ma. Odebrane dane są w pliku",
+                        "przez {} s nie było warunków do Startu. {reason}. Odebrane dane są w pliku",
                         READINESS_LIMIT.as_secs()
                     );
                     Failure::device("not_ready", message, Value::Null)
@@ -314,7 +339,7 @@ impl Outcome<'_> {
             "path": self.file.to_string_lossy(),
             "session_id": self.info.id.to_string(),
             "port": self.info.port.as_ref().map(json::Port::from),
-            "closed": self.closed,
+            "closed": self.saved.closed,
             "end": match report.end {
                 RecordingEnd::DurationReached => "duration_reached",
                 RecordingEnd::Requested => "requested",
@@ -346,7 +371,7 @@ impl Outcome<'_> {
         });
         if let Some(measurement) = &self.measurement {
             recording["measurement"] = measurement.as_ref().map_or(Value::Null, |measurement| {
-                json::recorded_measurement(measurement, self.closed)
+                json::recorded_measurement(measurement, self.result_saved)
             });
         }
         recording
@@ -366,7 +391,7 @@ impl Outcome<'_> {
             RecordingEnd::StorageStopped => "błąd zapisu",
         };
         writeln!(out, "  Koniec: {end}, po {} s", seconds(report.ended_at))?;
-        let state = if self.closed {
+        let state = if self.saved.closed {
             "zamknięty"
         } else {
             "niezamknięty"
@@ -417,8 +442,13 @@ impl Outcome<'_> {
             decimal(measurement.arm().value())
         )?;
         write_result(out, measurement)?;
-        if !self.closed {
-            writeln!(out, "  Uwaga: wynik niezapisany")?;
+        match self.result_saved {
+            Some(true) => {}
+            Some(false) => writeln!(out, "  Uwaga: wynik niezapisany")?,
+            None => writeln!(
+                out,
+                "  Uwaga: nie wiadomo, czy wynik jest zapisany. Sprawdź plik przez replay"
+            )?,
         }
         Ok(())
     }
@@ -449,6 +479,8 @@ impl Outcome<'_> {
 mod tests {
     use super::*;
     use hamownia_infrastructure::live::{Progress, TareRequest};
+    use hamownia_infrastructure::recording::MemoryStore;
+    use hamownia_infrastructure::session_file::Request as Command;
 
     #[test]
     fn incomplete_file_is_reported_with_the_last_saved_event() {
@@ -495,11 +527,13 @@ mod tests {
                     },
                     counts: StreamCounts::default(),
                     measurement: None,
+                    result_saved: None,
                     saved: Saved {
                         number: 57,
                         at: Duration::from_secs(12),
+                        results: 0,
+                        closed: false,
                     },
-                    closed: false,
                 };
                 let failure = outcome.failure(Some(&storage)).unwrap();
                 assert_eq!(failure.exit_code, exit_code);
@@ -509,6 +543,81 @@ mod tests {
                 }
                 assert_eq!(outcome.to_json()["closed"], false);
                 assert!(outcome.to_text().unwrap().contains("Zapis: niezamknięty"));
+            }
+        }
+    }
+
+    /// One sample after the Start, optionally with the Stop.
+    fn measurement(stopped: bool) -> Measurement {
+        let mut recording = Recording::new(MemoryStore::default());
+        let at = Duration::from_millis;
+        let frame = |ms: u32, sequence: u32| {
+            format!("RPM:3000.0;G:-1000.0;MS:{ms};SEQ:{sequence};STATE:OK\r\n")
+        };
+        let arm = Command::SetArm(Meters::new(0.5).unwrap());
+        recording.request(at(0), arm).unwrap().unwrap();
+        recording
+            .receive(at(100), frame(1000, 1).as_bytes())
+            .unwrap();
+        recording.start(at(200)).unwrap().unwrap();
+        recording
+            .receive(at(300), frame(1200, 2).as_bytes())
+            .unwrap();
+        if stopped {
+            recording.request(at(400), Command::Stop).unwrap().unwrap();
+        }
+        recording.session().measurements()[0].clone()
+    }
+
+    #[test]
+    fn saved_result_is_reported_apart_from_the_end_of_the_file() {
+        let info = SessionInfo::new(build::application(), SystemTime::UNIX_EPOCH, None);
+        let overloaded = |unfinished| StorageFailure::Overloaded { unfinished };
+        let unsaved = "Uwaga: wynik niezapisany";
+        let unknown = "Uwaga: nie wiadomo, czy wynik jest zapisany";
+        for (stopped, results, unfinished, expected, warning) in [
+            // Only the end of the session did not fit in the queue.
+            (true, 1, false, Some(true), None),
+            (true, 1, true, Some(true), None),
+            (true, 0, false, Some(false), Some(unsaved)),
+            (true, 0, true, None, Some(unknown)),
+            (false, 0, true, Some(false), Some(unsaved)),
+        ] {
+            let measurement = measurement(stopped);
+            let storage = StorageOutcome {
+                saved: Saved {
+                    number: 6,
+                    at: Duration::from_millis(400),
+                    results,
+                    closed: false,
+                },
+                failure: Some(overloaded(unfinished)),
+            };
+            let outcome = Outcome {
+                file: Path::new("a.krt"),
+                info: &info,
+                report: RecordingReport {
+                    end: RecordingEnd::StorageStopped,
+                    ended_at: Duration::from_millis(400),
+                    progress: Progress::default(),
+                    silences: 0,
+                    tare: TareRequest::NotRequested,
+                    load_allowed: true,
+                },
+                counts: StreamCounts::default(),
+                result_saved: is_result_saved(&measurement, &storage),
+                measurement: Some(Some(measurement)),
+                saved: storage.saved,
+            };
+            let json = outcome.to_json();
+            assert_eq!(json["measurement"]["result_saved"], json!(expected));
+            let text = outcome.to_text().unwrap();
+            for text_of_warning in [unsaved, unknown] {
+                assert_eq!(
+                    text.contains(text_of_warning),
+                    warning == Some(text_of_warning),
+                    "{text}"
+                );
             }
         }
     }
@@ -537,7 +646,7 @@ mod tests {
                 "po 13,0 s",
             ),
         ] {
-            let outcome = Outcome {
+            let mut outcome = Outcome {
                 file: Path::new("a.krt"),
                 info: &info,
                 report: RecordingReport {
@@ -553,11 +662,13 @@ mod tests {
                 },
                 counts: StreamCounts::default(),
                 measurement: Some(None),
+                result_saved: None,
                 saved: Saved {
                     number: 57,
                     at: Duration::from_secs(13),
+                    results: 0,
+                    closed: true,
                 },
-                closed: true,
             };
             let failure = outcome.failure(None).unwrap();
             assert_eq!(failure.exit_code, 4);
@@ -566,6 +677,18 @@ mod tests {
             assert_eq!(outcome.to_json()["measurement"], Value::Null);
             let text = outcome.to_text().unwrap();
             assert!(text.contains("Pomiar: nie rozpoczął się"), "{text}");
+            if end == RecordingEnd::NotReady {
+                outcome.counts.frames = 1;
+                for (tare, reason) in [
+                    (TareRequest::Sent, "nie potwierdziło tary (TARE_OK)"),
+                    (TareRequest::SendingFailed, "Nie udało się wysłać tary"),
+                    (TareRequest::Confirmed, "dwie kolejne ramki"),
+                ] {
+                    outcome.report.tare = tare;
+                    let message = outcome.failure(None).unwrap().message;
+                    assert!(message.contains(reason), "{message}");
+                }
+            }
         }
     }
 }

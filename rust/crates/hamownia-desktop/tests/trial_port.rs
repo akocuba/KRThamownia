@@ -6,9 +6,13 @@ mod faults;
 #[path = "../examples/test_window/port.rs"]
 mod port;
 
+use eframe::egui::accesskit::Role;
+use eframe::egui::{Ui, vec2};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use faults::Fault;
 use hamownia_core::{MeasurementStatus, Meters};
-use hamownia_desktop::NewFile;
+use hamownia_desktop::{App, NewFile, Setup};
 use hamownia_infrastructure::live::{
     BatchWriter, OperatorRequest, QUEUE_CAPACITY, SessionState, SharedState, Storage, control,
 };
@@ -164,6 +168,31 @@ fn old_firmware_allows_no_measurement() {
         assert!(state.readiness.is_err());
     });
     assert!(state.old_firmware && state.measurements.is_empty());
+}
+
+#[test]
+fn every_trial_port_can_be_chosen_without_scrolling() {
+    let app = App::new(Setup {
+        ports: port::TrialPorts,
+        create_file: Box::new(|_| NewFile {
+            path: PathBuf::new(),
+            writer: Ok(Box::new(Nowhere)),
+        }),
+        banner: None,
+        session_ended: Box::new(|_| {}),
+    });
+    let draw = |ui: &mut Ui, app: &mut App<port::TrialPorts>| app.draw(ui);
+    let builder = Harness::builder().with_size(vec2(1280.0, 720.0));
+    let mut window = builder.build_ui_state(draw, app);
+    for fault in Fault::ALL {
+        window.get_by_role(Role::ComboBox).click();
+        window.run();
+        let name = fault.port_name();
+        window.get_by_role_and_label(Role::Button, &name).click();
+        window.run();
+        let chosen = window.get_by_role(Role::ComboBox).value();
+        assert_eq!(chosen.as_deref(), Some(name.as_str()));
+    }
 }
 
 /// The real clock, but only until the first line.

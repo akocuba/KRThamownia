@@ -307,6 +307,8 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
             let selected = self.port.as_deref().unwrap_or("Wybierz port");
             let label = ui.label("Port").id;
             let ports = ComboBox::from_id_salt("port")
+                // No port may hide below the edge of the list.
+                .height(400.0)
                 .selected_text(selected.to_owned())
                 .show_ui(ui, |ui| {
                     for port in self.listed.iter().flatten() {

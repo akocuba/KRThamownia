@@ -751,7 +751,12 @@ fn missing_load_is_shown_in_the_measurement_and_does_not_end_it() {
 #[test]
 fn second_click_of_a_double_one_does_not_reverse_the_first() {
     let mut window = Window::connected("double-click");
-    window.click("Rozłącz");
+    for _ in 0..40 {
+        window.pass();
+    }
+    // A quick click elsewhere just before must not matter.
+    window.harness.get_by_role(Role::TextInput).click();
+    window.click_at_once("Rozłącz");
     let started = Instant::now();
     // Few passes, so that little time of the window goes by.
     while !window.shows("Rozłączono") {

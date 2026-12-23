@@ -9,8 +9,8 @@ use crate::theme::{
 };
 use crate::view::{draw_maxima, draw_numbers, draw_rows, draw_status, draw_storage};
 use eframe::egui::{
-    self, Align, Align2, Color32, ComboBox, Context, Frame, Id, Key, Layout, Modal, PointerButton,
-    Rect, RichText, Stroke, TextEdit, Ui, UiBuilder, ViewportCommand, pos2, vec2,
+    self, Align, Align2, Color32, ComboBox, Context, Frame, Id, Key, Layout, Modal, Rect, RichText,
+    Stroke, TextEdit, Ui, UiBuilder, ViewportCommand, pos2, vec2,
 };
 use hamownia_core::Meters;
 use hamownia_infrastructure::live::OperatorRequest;
@@ -24,6 +24,8 @@ const REFRESH: Duration = Duration::from_millis(33);
 /// How long the operator waits for the disk before the window may close anyway,
 /// in seconds.
 const CLOSING_WAIT: f64 = 5.0;
+/// The longest time between the clicks of a double one, in seconds.
+const DOUBLE_CLICK: f64 = 0.3;
 const START_KEY: Key = Key::F5;
 const STOP_KEY: Key = Key::F8;
 
@@ -60,6 +62,8 @@ pub struct App<P> {
     problem: Option<String>,
     /// The operator asked for a new session, which would remove unsaved results.
     confirms_reconnection: bool,
+    /// When Connect or Disconnect was last used, in the time of the window.
+    connection_clicked_at: f64,
     closing: Closing,
 }
 
@@ -96,6 +100,7 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
             end_reported: false,
             problem: None,
             confirms_reconnection: false,
+            connection_clicked_at: f64::NEG_INFINITY,
             closing: Closing::NotRequested,
         };
         app.list_ports();
@@ -409,9 +414,6 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
                 });
             ports.response.labelled_by(label);
         });
-        // The second click of a double one must not reverse the first.
-        let double =
-            ui.input(|input| (input.pointer).button_double_clicked(PointerButton::Primary));
         let mut button = |label, enabled| {
             let (_, place) = ui.allocate_space(vec2(7.4, 2.6) * u);
             let button = Button {
@@ -427,12 +429,18 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
             self.list_ports();
         }
         // Only one of the two is ever possible, so they share one place.
-        if screen.can_disconnect {
-            if button("Rozłącz", true) && !double {
+        let clicked = if screen.can_disconnect {
+            button("Rozłącz", true)
+        } else {
+            button("Połącz", screen.can_connect && self.port.is_some())
+        };
+        // The second click of a double one must not reverse the first.
+        let now = ui.input(|input| input.time);
+        if clicked && now - self.connection_clicked_at >= DOUBLE_CLICK {
+            self.connection_clicked_at = now;
+            if screen.can_disconnect {
                 self.send(OperatorRequest::Disconnect);
-            }
-        } else if button("Połącz", screen.can_connect && self.port.is_some()) && !double {
-            if self.describe_unsaved().is_some() {
+            } else if self.describe_unsaved().is_some() {
                 self.confirms_reconnection = true;
             } else {
                 self.connect();

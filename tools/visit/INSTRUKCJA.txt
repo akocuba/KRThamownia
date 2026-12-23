@@ -1,7 +1,7 @@
 ﻿WIZYTA NA STANOWISKU
 
 Cel: nagrać dane starej płytki, zrobić kopię jej programu i dopiero potem,
-po osobnej decyzji, sprawdzić nowy program. Próbny pomiar z kroku 9 jest
+po spełnieniu warunków z kroku 6, sprawdzić nowy program. Próbny pomiar z kroku 9 jest
 dodatkowy.
 
 Dopóki stary program jest na płytce, każde nieudane nagranie można powtórzyć.
@@ -246,8 +246,9 @@ GDY TARA SIĘ NIE UDA
        jak opisuje krok 4 dla .krt lub .txt
    [ ] dwa identyczne odczyty i stary-program.hex w dwóch miejscach
    [ ] wynik porównania ze stary-szkic.hex zapisany. Przy "mismatch" stary
-       program zostaje, chyba że właściciel zdecyduje inaczej
-   [ ] OSOBNA DECYZJA WŁAŚCICIELA o nadpisaniu jedynej płytki
+       program zostaje, chyba że właściciel osobno zdecyduje inaczej
+   Właściciel zgodził się wgrać nowy program, gdy wszystkie punkty są
+   spełnione, a na płytce jest znany stary szkic.
    Gdy brakuje choć jednego punktu, na tym kończymy. Przejdź do "NA KONIEC".
 
 7. NOWY PROGRAM
@@ -297,7 +298,7 @@ GDY TARA SIĘ NIE UDA
      z właścicielem.
 
 8. CO ZOSTAJE NA PŁYTCE
-   Propozycja, do decyzji właściciela przed wizytą: nowy program zostaje, gdy
+   Zasada zatwierdzona przez właściciela: nowy program zostaje, gdy
    każdy ciężar z kroku 4 różni się od masy najwyżej o 2%, RPM reaguje na
    obrót i hamownia.exe odbiera dane. Przykład: przy 750 g dozwolone 735-765 g.
    Inaczej przywróć stary program:

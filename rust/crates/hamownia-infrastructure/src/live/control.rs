@@ -23,7 +23,8 @@ use store::TolerantStore;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum OperatorRequest {
-    /// Applies to the next measurements. Ignored during a measurement.
+    /// Applies to the next measurements. A different length is rejected during
+    /// a measurement. The length already in force is not recorded again.
     SetArm(Meters),
     Start,
     Stop,
@@ -108,8 +109,12 @@ impl Control<'_> {
     }
 
     fn set_arm(&mut self, at: Duration, arm: Meters) {
-        let changed = self.recording.session().arm() != Some(arm);
-        if stored(self.recording.request(at, Request::SetArm(arm))).is_ok() && changed {
+        // The window may repeat the length before it sees this one in the state.
+        // Recording that during a measurement would look like a rejected change.
+        if self.recording.session().arm() == Some(arm) {
+            return;
+        }
+        if stored(self.recording.request(at, Request::SetArm(arm))).is_ok() {
             self.indicators.forget_load();
         }
     }

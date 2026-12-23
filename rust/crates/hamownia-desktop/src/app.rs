@@ -5,7 +5,7 @@ use eframe::egui::{
     self, Align, Button, Color32, ComboBox, Context, Key, Layout, Panel, RichText, Stroke,
     TextEdit, Ui,
 };
-use egui_plot::{Legend, Line, Plot, PlotPoints};
+use egui_plot::{Corner, Legend, Line, Plot, PlotPoints};
 use hamownia_core::Meters;
 use hamownia_infrastructure::live::{CurvePoint, OperatorRequest};
 use hamownia_infrastructure::serial::{PortDescription, Ports};
@@ -385,7 +385,8 @@ fn draw_curve(ui: &mut Ui, curve: &[CurvePoint]) {
         Line::new("Moc [KM]", points(|point| point.power)).color(POWER_COLOR),
     ];
     Plot::new("curve")
-        .legend(Legend::default())
+        // Both curves are high at the end of a run, so their names are on the left.
+        .legend(Legend::default().position(Corner::LeftTop))
         .x_axis_label("RPM")
         .include_x(0.0)
         .include_y(0.0)

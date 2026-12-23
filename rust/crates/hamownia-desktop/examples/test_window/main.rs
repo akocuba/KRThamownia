@@ -21,9 +21,11 @@ fn main() -> eframe::Result {
         next_file: Box::new(move || next_file(&files)),
         banner: Some(" DANE PRÓBNE, nie ze stanowiska ".to_owned()),
         session_ended: Box::new(move |file| {
-            println!("\nPlik: {}\nSprawdzenie w tym terminalu:", file.display());
+            println!("\nSESJA ZAPISANA W PLIKU {}", file.display());
+            println!("Aby ją sprawdzić, zamknij okno, a potem skopiuj całą następną linię,");
+            println!("wklej ją w tym terminalu i naciśnij Enter:\n");
             println!(
-                "cargo run --locked --manifest-path \"{}\" -p hamownia-cli -- replay \"{}\"",
+                "cargo run --locked --manifest-path \"{}\" -p hamownia-cli -- replay \"{}\"\n",
                 workspace.join("Cargo.toml").display(),
                 file.display()
             );

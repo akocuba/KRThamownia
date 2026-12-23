@@ -8,7 +8,7 @@ use eframe::egui::{
 use hamownia_desktop::{App, Setup};
 use hamownia_infrastructure::replay::replay_session;
 use hamownia_infrastructure::serial::{DevicePort, PortDescription, PortError, Ports};
-use hamownia_infrastructure::session_file::{PortInfo, read_session};
+use hamownia_infrastructure::session_file::{PortInfo, Record, read_session};
 use std::cell::RefCell;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -275,6 +275,45 @@ fn two_measurements_are_made_with_buttons_and_keys() {
     let recorded = read_session(&window.directory.join("2.krt")).unwrap();
     assert_eq!(recorded.results.len(), 1);
     assert_eq!(window.ended.borrow().len(), 2);
+}
+
+/// The field gives up the focus only in the pass after the click on Start, when
+/// the measurement thread may not have shown the new measurement yet.
+#[test]
+fn start_right_after_typing_the_arm_records_no_rejected_request() {
+    for by_key in [false, true] {
+        let name = if by_key { "key" } else { "mouse" };
+        let mut window = Window::new(name, [1280.0, 720.0], false);
+        window.click("Połącz");
+        window.wait_for("Gotowy");
+        for (number, arm) in [(1, "0,5"), (2, "5")] {
+            // The second length is 0,55 or 5,05, depending on the cursor.
+            window.type_arm(arm);
+            if by_key {
+                window.press(Key::F5);
+            } else {
+                window.click("Start (F5)");
+            }
+            window.wait_for(&format!("Pomiar {number} trwa"));
+            window.press(Key::F8);
+            window.wait_for(&format!("Pomiar {number}, zakończony"));
+        }
+        window.app.close();
+        let recorded = read_session(&window.directory.join("1.krt")).unwrap();
+        let requests = recorded
+            .entries
+            .iter()
+            .filter_map(|entry| match entry.record {
+                Record::Requested { request, rejection } => Some((request, rejection)),
+                _ => None,
+            });
+        let requests: Vec<_> = requests.collect();
+        assert!(
+            requests.iter().all(|(_, rejection)| rejection.is_none()),
+            "{name}: {requests:?}"
+        );
+        assert_eq!(requests.len(), 6, "{name}: {requests:?}");
+    }
 }
 
 #[test]

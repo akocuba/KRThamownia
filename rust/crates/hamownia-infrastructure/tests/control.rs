@@ -716,14 +716,17 @@ fn measurement_is_saved_only_after_the_disk_confirms_it() {
         when(
             |state| {
                 let measurement = &state.measurements[0];
-                if permit.is_some() && state.storage.waiting >= Some(ms(4000)) {
+                if permit.is_none() {
+                    return state.is_saved(measurement);
+                }
+                assert!(!state.is_saved(measurement));
+                assert_eq!(state.storage.saved_until, Duration::ZERO);
+                assert!(!state.storage.failed);
+                if state.storage.waiting >= Some(ms(4000)) {
                     assert_eq!(measurement.status, MeasurementStatus::Stopped);
-                    assert!(!state.is_saved(measurement));
-                    assert_eq!(state.storage.saved_until, Duration::ZERO);
-                    assert!(!state.storage.failed);
                     permit = None;
                 }
-                state.is_saved(measurement)
+                false
             },
             Disconnect,
         ),

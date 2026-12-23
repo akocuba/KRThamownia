@@ -684,6 +684,65 @@ fn silence_is_shown_and_does_not_end_the_measurement() {
 }
 
 #[test]
+fn load_is_missing_after_a_second_of_a_measurement_without_it() {
+    let clock = Cell::new(Duration::ZERO);
+    let stale = |sequence| frame(sequence, "STALE", 3000.0, -1000.0);
+    let port = TestPort::ready(&clock)
+        .chunk(1400, ok(3, 3000.0, -1000.0))
+        .chunk(1600, stale(4))
+        .chunk(2399, stale(5))
+        .chunk(2400, stale(6))
+        .chunk(2600, ok(7, 3000.0, -1000.0))
+        .chunk(2800, stale(8))
+        .chunk(3700, stale(9));
+    let requests = [
+        (0, SetArm(meters(0.5))),
+        (1200, Start),
+        (3700, Stop),
+        (3800, Disconnect),
+    ];
+    let history = run_script(port, any_storage(), &requests);
+    assert!(!history.at(2399).load_missing);
+    let missing = history.at(2400);
+    assert!(missing.load_missing && !missing.silent);
+    assert!(missing.active_measurement().is_some());
+    assert!(!history.at(2600).load_missing);
+    assert!(history.at(3620).load_missing);
+    // Without a measurement the readiness tells about it.
+    assert!(!history.end().load_missing);
+    assert_eq!(samples(history.end()), [2]);
+}
+
+#[test]
+fn readiness_after_a_restart_is_remembered_until_the_next_start() {
+    let clock = Cell::new(Duration::ZERO);
+    let port = TestPort::ready(&clock)
+        .chunk(1400, ok(3, 3000.0, -1000.0))
+        .chunk(1600, frame(0, "TARING", 0.0, 0.0))
+        .chunk(1800, ok(1, 0.0, 0.0))
+        .chunk(2000, ok(2, 0.0, 0.0))
+        .chunk(2200, frame(3, "STALE", 0.0, 0.0))
+        .chunk(2400, ok(4, 0.0, 0.0))
+        .chunk(2600, frame(0, "TARING", 0.0, 0.0));
+    let requests = [
+        (0, SetArm(meters(0.5))),
+        (1200, Start),
+        (2400, Start),
+        (2700, Disconnect),
+    ];
+    let history = run_script(port, any_storage(), &requests);
+    for (at, again) in [
+        (1400, false),
+        (1800, false),
+        (2000, true),
+        (2200, true),
+        (2600, false),
+    ] {
+        assert_eq!(history.at(at).was_ready_again, again, "{at}");
+    }
+}
+
+#[test]
 fn device_without_any_data_gets_ten_seconds() {
     let clock = Cell::new(Duration::ZERO);
     let requests = [(10_100, Disconnect)];
@@ -691,6 +750,19 @@ fn device_without_any_data_gets_ten_seconds() {
     assert!(!history.at(9980).silent);
     let silent = history.at(10_000);
     assert_eq!((silent.silent, silent.last_data), (true, None));
+}
+
+#[test]
+fn ready_device_gets_only_one_second() {
+    let clock = Cell::new(Duration::ZERO);
+    let history = run_script(
+        TestPort::ready(&clock),
+        any_storage(),
+        &[(3000, Disconnect)],
+    );
+    assert_eq!(history.at(1200).readiness, Ok(()));
+    assert!(!history.at(2199).silent);
+    assert!(history.at(2200).silent);
 }
 
 #[test]

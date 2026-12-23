@@ -10,6 +10,7 @@ mod units;
 pub use calculation::{Calculation, Force, Power, Torque, calculate};
 pub use evaluation::{CalculatedReading, EvaluatedReading, MIN_SAMPLE_RPM, evaluate_reading};
 pub use measurement::{Measurement, MeasurementStatus, Sample, SkippedCounts, StreamCounts};
+pub use readiness::MAX_READING_AGE;
 pub use session::{
     ByteRange, Command, DeviceCommand, DeviceFrame, DisconnectReason, Effect, Event, FrameDecision,
     FrameReport, LoadStatus, RESTART_STEP, Rejection, Session,

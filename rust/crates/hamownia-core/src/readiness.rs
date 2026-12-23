@@ -1,9 +1,10 @@
 use crate::{DeviceCommand, Rejection};
 use std::time::Duration;
 
+/// From this age a reading no longer allows a Start and is not a current one.
 // Provisional limit to be verified on the test stand. It is unrelated to the
 // 200 ms reading age enforced by the firmware.
-const MAX_READING_AGE: Duration = Duration::from_millis(1000);
+pub const MAX_READING_AGE: Duration = Duration::from_millis(1000);
 
 /// Decides whether the latest device data allows a measurement to start.
 #[derive(Debug, Default, PartialEq)]

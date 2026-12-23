@@ -249,7 +249,7 @@ impl<P: DevicePort, S: EntryStore> Live<'_, P, S> {
                     (self.recording.start(now())).map_err(|_| RecordingEnd::StorageStopped)?;
                 // After a rejection the next line gives another chance.
                 if decision.is_ok() {
-                    self.silence.measurement_started();
+                    self.silence.startup_finished();
                     notify(Notice::MeasurementStarted);
                 }
                 Ok(())

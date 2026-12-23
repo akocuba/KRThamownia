@@ -4,14 +4,12 @@ use super::super::tare::RequestedTare;
 use crate::arduino_protocol::Message;
 use crate::recording::ReceivedLine;
 use hamownia_core::{
-    DeviceCommand, DisconnectReason, FrameDecision, Measurement, MeasurementStatus, Meters, Sample,
+    DeviceCommand, DisconnectReason, FrameDecision, MAX_READING_AGE, Measurement,
+    MeasurementStatus, Meters, Sample,
 };
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-/// An older reading is not shown as the current one. The session applies the
-/// same limit to a Start.
-const MAX_SHOWN_AGE: Duration = Duration::from_secs(1);
 /// A line through a longer break would pretend that something was measured there.
 const MIN_CURVE_BREAK: Duration = Duration::from_secs(1);
 
@@ -27,6 +25,9 @@ pub struct SessionState {
     pub phase: Phase,
     /// Whether a Start would be accepted. The arm length is not checked here.
     pub readiness: Result<(), NotReady>,
+    /// Whether a Start has been possible since the last measurement ended. Later
+    /// that end no longer explains why there is no readiness.
+    pub was_ready_again: bool,
     /// Whether a tare would be sent now.
     pub tare_allowed: bool,
     pub requested_tare: Option<RequestedTare>,
@@ -38,6 +39,9 @@ pub struct SessionState {
     /// Whether the device has been silent for too long. After the connection it
     /// gets more time for its restart.
     pub silent: bool,
+    /// Whether an active measurement has had no fresh load for so long that it
+    /// could not even start.
+    pub load_missing: bool,
     /// The last reading came in the RPM/G format, which never allows a Start.
     pub old_firmware: bool,
     pub rpm: Indication,
@@ -154,12 +158,14 @@ impl Default for SessionState {
             at: Duration::ZERO,
             phase: Phase::Connected,
             readiness: Err(NotReady::Taring),
+            was_ready_again: false,
             tare_allowed: false,
             requested_tare: None,
             failed_request: None,
             arm: None,
             last_data: None,
             silent: false,
+            load_missing: false,
             old_firmware: false,
             rpm: Indication::default(),
             torque: Indication::default(),
@@ -274,6 +280,8 @@ pub struct Indicators {
     rpm: Reading,
     torque: Reading,
     power: Reading,
+    /// When a fresh load came last.
+    load_at: Option<Duration>,
 }
 
 #[derive(Debug, Default)]
@@ -312,6 +320,7 @@ impl Indicators {
             let calculation = reading.calculation;
             self.torque.set(at, calculation.torque.newton_meters());
             self.power.set(at, calculation.power.metric_horsepower());
+            self.load_at = Some(at);
         } else {
             self.torque.withdrawn = true;
             self.power.withdrawn = true;
@@ -325,6 +334,10 @@ impl Indicators {
         self.power = Reading::default();
     }
 
+    pub fn is_load_missing(&self, at: Duration) -> bool {
+        (self.load_at).is_none_or(|load_at| at - load_at >= MAX_READING_AGE)
+    }
+
     pub fn describe(&self, state: &mut SessionState) {
         let connected = state.phase == Phase::Connected;
         for (indication, reading) in [
@@ -333,7 +346,7 @@ impl Indicators {
             (&mut state.power, &self.power),
         ] {
             let current = |(received, _): &(Duration, f64)| {
-                connected && !reading.withdrawn && state.at - *received < MAX_SHOWN_AGE
+                connected && !reading.withdrawn && state.at - *received < MAX_READING_AGE
             };
             *indication = Indication {
                 now: reading.last.filter(current).map(|(_, value)| value),

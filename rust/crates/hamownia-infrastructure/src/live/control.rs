@@ -65,6 +65,7 @@ pub fn control<P: DevicePort>(
         last_data: None,
         indicators: Indicators::default(),
         curve_breaks: CurveBreaks::default(),
+        was_ready_again: false,
         failed_request: None,
         shared,
     };
@@ -83,6 +84,7 @@ struct Control<'a> {
     last_data: Option<Duration>,
     indicators: Indicators,
     curve_breaks: CurveBreaks,
+    was_ready_again: bool,
     failed_request: Option<FailedRequest>,
     shared: &'a SharedState,
 }
@@ -142,7 +144,7 @@ impl Control<'_> {
             .and_then(|()| stored(self.recording.start(at)).map_err(NotReady::Session));
         self.failed_request = decision.err().map(FailedRequest::StartRejected);
         if decision.is_ok() {
-            self.silence.measurement_started();
+            self.was_ready_again = false;
             self.curve_breaks = CurveBreaks::default();
         }
     }
@@ -227,10 +229,15 @@ impl Control<'_> {
         } else {
             Err(NotReady::Session(Rejection::NotConnected))
         };
+        if readiness.is_ok() {
+            self.was_ready_again |= !measuring;
+            self.silence.startup_finished();
+        }
         self.shared.update(|state| {
             state.at = at;
             state.phase = phase;
             state.readiness = readiness;
+            state.was_ready_again = self.was_ready_again;
             state.tare_allowed = phase == Phase::Connected
                 && !measuring
                 && self.gate.check_tare(session, at).is_ok();
@@ -239,6 +246,7 @@ impl Control<'_> {
             state.arm = session.arm();
             state.last_data = self.last_data;
             state.silent = phase == Phase::Connected && self.silence.is_silent();
+            state.load_missing = measuring && self.indicators.is_load_missing(at);
             state.old_firmware = self.gate.format() == Some(LineFormat::RpmG);
             self.indicators.describe(state);
             state.describe_measurements(session.measurements(), &self.curve_breaks);

@@ -53,8 +53,8 @@ impl SilenceMonitor {
         self.tolerated_until = self.tolerated_until.max(at + RPM_G_TARE);
     }
 
-    /// The device has finished its startup, so every silence matters.
-    pub fn measurement_started(&mut self) {
+    /// The device already sends readings, so every silence matters.
+    pub fn startup_finished(&mut self) {
         self.tolerated_until = Duration::ZERO;
     }
 
@@ -100,10 +100,10 @@ mod tests {
     }
 
     #[test]
-    fn started_measurement_ends_the_tolerance_of_the_startup() {
+    fn finished_startup_ends_its_tolerance() {
         let mut monitor = SilenceMonitor::default();
         monitor.receive(ms(1_400));
-        monitor.measurement_started();
+        monitor.startup_finished();
         assert_eq!(monitor.check(ms(2_399)), None);
         assert_eq!(monitor.check(ms(2_400)), BEGAN);
     }

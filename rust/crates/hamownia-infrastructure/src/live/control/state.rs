@@ -53,6 +53,9 @@ pub struct SessionState {
     pub measurements: Vec<MeasurementSummary>,
     /// Samples of the last measurement, in order.
     pub curve: Vec<CurvePoint>,
+    /// Whole curves of the measurements before the last one, in the same order.
+    /// They never change, so all copies of the state share them.
+    pub earlier_curves: Vec<Arc<[CurvePoint]>>,
     pub storage: StorageState,
 }
 
@@ -140,6 +143,7 @@ impl SharedState {
         curve.extend_from_slice(&shared.curve[curve.len()..]);
         *state = SessionState {
             curve,
+            earlier_curves: shared.earlier_curves.clone(),
             measurements: shared.measurements.clone(),
             storage: shared.storage.clone(),
             ..*shared
@@ -172,6 +176,7 @@ impl Default for SessionState {
             power: Indication::default(),
             measurements: Vec::new(),
             curve: Vec::new(),
+            earlier_curves: Vec::new(),
             storage: StorageState::default(),
         }
     }
@@ -200,8 +205,12 @@ impl SessionState {
         measurements: &[Measurement],
         breaks: &CurveBreaks,
     ) {
-        if measurements.len() != self.measurements.len() {
-            self.curve.clear();
+        // The curve is already whole here, because samples come only with received
+        // bytes and the state is published after them. Two measurements may start
+        // between two calls, and then the first of them has no samples.
+        while self.earlier_curves.len() + 1 < measurements.len() {
+            self.earlier_curves
+                .push(std::mem::take(&mut self.curve).into());
         }
         self.measurements = measurements.iter().map(MeasurementSummary::new).collect();
         let samples = measurements.last().map_or(&[][..], Measurement::samples);

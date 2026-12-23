@@ -5,7 +5,8 @@ use crate::paint::{announce, put};
 use crate::theme::{self, GRID, PANEL, POWER, TEXT, TORQUE, YELLOW};
 use eframe::egui::{Align2, Rect, Shape, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
 use egui_plot::{
-    AxisHints, GridInput, GridMark, HPlacement, Line, Plot, PlotBounds, PlotPoint, PlotPoints,
+    AxisHints, GridInput, GridMark, HPlacement, Line, LineStyle, Plot, PlotBounds, PlotPoint,
+    PlotPoints, Points,
 };
 use hamownia_infrastructure::live::CurvePoint;
 use std::ops::RangeInclusive;
@@ -19,6 +20,8 @@ const MOST_INTERVALS: f64 = 8.0;
 
 pub struct Chart<'a> {
     pub curve: &'a [CurvePoint],
+    /// Drawn with dashed lines under the curve.
+    pub reference: &'a [CurvePoint],
     /// Where the engine is now, when a measurement lasts but nothing is measured.
     pub unmeasured_until: Option<f64>,
     /// Shown instead of the curves.
@@ -34,14 +37,19 @@ impl Chart<'_> {
         // Taken before the curves, so that these shapes lie under them.
         let under = ui.painter().add(Shape::Noop);
         let mut inside = ui.new_child(UiBuilder::new().max_rect(plot_area));
+        let reference = reference_lines(self.reference, u);
+        let points = reference_points(self.reference, u);
         let lines = self.lines(0.42 * u);
         let shown = build_plot(u, rpm, value).show(&mut inside, |plot| {
             plot.set_plot_bounds(PlotBounds::from_min_max(
                 [rpm.low, value.low],
                 [rpm.high, value.high],
             ));
-            for line in lines {
+            for line in reference.into_iter().chain(lines) {
                 plot.line(line);
+            }
+            for points in points {
+                plot.points(points);
             }
         });
         let frame = *shown.transform.frame();
@@ -94,19 +102,8 @@ impl Chart<'_> {
     }
 
     fn lines(&self, width: f32) -> Vec<Line<'static>> {
-        let line = |color, value: fn(&CurvePoint) -> f64, part: &[CurvePoint]| {
-            let points = part.iter().map(|point| [point.rpm, value(point)]);
-            Line::new("", PlotPoints::from_iter(points))
-                .color(color)
-                .width(width)
-        };
-        let parts = unbroken_parts(self.curve).flat_map(|part| {
-            [
-                line(TORQUE, |point| point.torque, part),
-                line(POWER, |point| point.power, part),
-            ]
-        });
-        parts.collect()
+        let parts = unbroken_parts(self.curve).flat_map(draw_part);
+        parts.map(|line| line.width(width)).collect()
     }
 
     /// RPM between which nothing was measured, from the lower to the higher.
@@ -122,7 +119,8 @@ impl Chart<'_> {
     }
 
     fn rpm_axis(&self) -> Axis {
-        let points = self.curve.iter().map(|point| point.rpm);
+        let points = self.curve.iter().chain(self.reference);
+        let points = points.map(|point| point.rpm);
         Axis::new(
             0.0,
             points
@@ -133,11 +131,51 @@ impl Chart<'_> {
 
     /// One scale for torque and power.
     fn value_axis(&self) -> Axis {
-        let values = || (self.curve.iter()).flat_map(|point| [point.torque, point.power]);
+        let points = || self.curve.iter().chain(self.reference);
+        let values = || points().flat_map(|point| [point.torque, point.power]);
         let lowest = values().fold(0.0, f64::min);
         let low = if lowest < NEGATIVE_NOISE { lowest } else { 0.0 };
         Axis::new(low, values().fold(VALUE_RANGE, f64::max))
     }
+}
+
+fn draw_part(part: &[CurvePoint]) -> [Line<'static>; 2] {
+    let line = |color, value: fn(&CurvePoint) -> f64| {
+        let points = part.iter().map(|point| [point.rpm, value(point)]);
+        Line::new("", PlotPoints::from_iter(points)).color(color)
+    };
+    [
+        line(TORQUE, |point| point.torque),
+        line(POWER, |point| point.power),
+    ]
+}
+
+fn reference_lines(curve: &[CurvePoint], u: f32) -> Vec<Line<'static>> {
+    let style = LineStyle::Dashed { length: 0.9 * u };
+    let parts = unbroken_parts(curve).filter(|part| part.len() > 1);
+    let parts = parts.flat_map(draw_part);
+    parts
+        .map(|line| line.width(0.24 * u).style(style))
+        .collect()
+}
+
+/// Samples without a line on any side. A line of one point would be too small.
+fn reference_points(curve: &[CurvePoint], u: f32) -> Vec<Points<'static>> {
+    let alone = || {
+        unbroken_parts(curve)
+            .filter(|part| part.len() == 1)
+            .flatten()
+    };
+    let points = |color, value: fn(&CurvePoint) -> f64| {
+        let points = alone().map(|point| [point.rpm, value(point)]);
+        Points::new("", PlotPoints::from_iter(points))
+            .color(color)
+            .radius(0.35 * u)
+    };
+    vec![
+        points(TORQUE, |point| point.torque),
+        points(POWER, |point| point.power),
+    ]
 }
 
 /// From one line of the grid to another.
@@ -259,6 +297,7 @@ mod tests {
     fn chart(curve: &[CurvePoint], unmeasured_until: Option<f64>) -> Chart<'_> {
         Chart {
             curve,
+            reference: &[],
             unmeasured_until,
             empty_note: None,
         }
@@ -310,6 +349,49 @@ mod tests {
         ];
         assert_eq!(chart(&curve, None).rpm_axis(), axis(0.0, 20_000.0, 5000.0));
         assert_eq!(chart(&curve, None).value_axis(), axis(-10.0, 70.0, 10.0));
+    }
+
+    #[test]
+    fn both_curves_share_the_axes() {
+        let high = |rpm, power| CurvePoint {
+            power,
+            ..point(rpm, true)
+        };
+        let (low, high) = ([high(9000.0, 35.0)], [high(15_000.0, 38.0)]);
+        for (curve, reference) in [(&low, &high), (&high, &low)] {
+            let chart = Chart {
+                reference,
+                ..chart(curve, None)
+            };
+            assert!(chart.rpm_axis().high >= 15_000.0);
+            assert!(chart.value_axis().high >= 38.0);
+        }
+    }
+
+    #[test]
+    fn reference_is_dashed_and_its_single_sample_is_a_point() {
+        let whole = [point(1000.0, true), point(6000.0, false)];
+        let single = [point(3000.0, true)];
+        let count = |curve: &[CurvePoint], reference: &[CurvePoint]| {
+            let shapes = draw_shapes([1280.0, 720.0], None, |ui, u| {
+                let chart = Chart {
+                    reference,
+                    ..chart(curve, None)
+                };
+                chart.draw(ui, ui.max_rect(), u);
+            });
+            let is_power = |color: &Color32| *color == POWER;
+            let dashes = (shapes.iter()).filter(
+                |shape| matches!(shape, Shape::LineSegment { stroke, .. } if is_power(&stroke.color)),
+            );
+            let circles = (shapes.iter())
+                .filter(|shape| matches!(shape, Shape::Circle(circle) if is_power(&circle.fill)));
+            (dashes.count(), circles.count())
+        };
+        assert_eq!(count(&whole, &[]), (0, 1));
+        let (dashes, circles) = count(&[], &whole);
+        assert!(dashes > 10 && circles == 0, "{dashes} {circles}");
+        assert_eq!(count(&[], &single), (0, 1));
     }
 
     #[test]

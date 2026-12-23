@@ -19,13 +19,18 @@ pub type CreateFile = dyn Fn(&SessionInfo) -> NewFile + Send + Sync;
 /// A connection being made on the measurement thread.
 pub struct Attempt {
     link: Link,
-    /// Gives the path of the session file.
-    opened: Receiver<Result<PathBuf, String>>,
+    opened: Receiver<Result<Opened, String>>,
+}
+
+struct Opened {
+    file: PathBuf,
+    started: String,
 }
 
 /// One session on the measurement thread, which alone owns the port.
 pub struct Link {
     file: PathBuf,
+    started: String,
     shared: Arc<SharedState>,
     state: SessionState,
     requests: SyncSender<OperatorRequest>,
@@ -56,6 +61,7 @@ impl Attempt {
         };
         let link = Link {
             file: PathBuf::new(),
+            started: String::new(),
             shared,
             state: SessionState::default(),
             requests,
@@ -66,8 +72,9 @@ impl Attempt {
 
     pub fn check(mut self) -> Progress {
         match self.opened.try_recv() {
-            Ok(Ok(file)) => {
+            Ok(Ok(Opened { file, started })) => {
                 self.link.file = file;
+                self.link.started = started;
                 Progress::Connected(self.link)
             }
             Ok(Err(reason)) => Progress::Failed(reason),
@@ -89,7 +96,7 @@ fn run(
     create_file: &CreateFile,
     shared: &SharedState,
     requests: &Receiver<OperatorRequest>,
-    report: &SyncSender<Result<PathBuf, String>>,
+    report: &SyncSender<Result<Opened, String>>,
 ) {
     let (port, info) = match ports.open(port) {
         Ok(opened) => opened,
@@ -102,7 +109,11 @@ fn run(
     let connected = Instant::now();
     let info = SessionInfo::new(application(), SystemTime::now(), Some(info));
     let file = create_file(&info);
-    let _ = report.send(Ok(file.path));
+    let started = describe_start(&info);
+    let _ = report.send(Ok(Opened {
+        file: file.path,
+        started,
+    }));
     let storage = (file.writer).map(|writer| Storage::start(writer, QUEUE_CAPACITY));
     let next_request = || match requests.try_recv() {
         Ok(request) => Some(request),
@@ -113,7 +124,22 @@ fn run(
     control(port, storage, shared, || connected.elapsed(), next_request);
 }
 
+/// The local hour and minute.
+fn describe_start(info: &SessionInfo) -> String {
+    let start = info.local_start().unwrap_or_default();
+    let time = start
+        .split_once(' ')
+        .map(|(_, time)| time.replace('-', ":"));
+    let minutes = time.and_then(|time| Some(time.get(..5)?.to_owned()));
+    minutes.unwrap_or_else(|| "nieznanej godziny".to_owned())
+}
+
 impl Link {
+    /// When the session began, for example `14:41`.
+    pub fn started(&self) -> &str {
+        &self.started
+    }
+
     /// `None` when the file could not be created.
     pub fn file(&self) -> Option<&Path> {
         self.state.storage.has_file.then_some(&self.file)

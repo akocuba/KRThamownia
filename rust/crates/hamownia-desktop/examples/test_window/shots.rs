@@ -25,7 +25,7 @@ pub const USAGE: &str = "zrzuty KATALOG SCENA [1280x720] [skala=1.25] [czcionka-
 /// Every scene saves one or more moments.
 pub const SCENES: &str = "przebieg cisza odczyt awaria awaria-programu laczenie nieudane tara tara-bez-potwierdzenia \
     tara-niewyslana bez-pliku stary-program brak-danych utrata rozlaczenie skala wiele ramie \
-    lista pytania zapisuje fokus";
+    lista pytania zapisuje fokus porownanie lista-porownania rozne-ramie";
 
 enum Step {
     /// Puts the focus on a button drawn by the window.
@@ -337,6 +337,30 @@ fn choose_scene(name: &str) -> Option<Scene> {
             (6.3, start()),
             (6.8, Focus("Stop (F8)")),
             (7.3, Save("fokus-stop")),
+        ]),
+        "porownanie" => usual(second_run(vec![
+            (31.0, Save("porownanie-w-pomiarze")),
+            (38.0, stop()),
+            (39.0, Save("porownanie-po-pomiarze")),
+        ])),
+        // The list follows Start, because Stop is not possible then.
+        "lista-porownania" => usual(vec![
+            (5.3, start()),
+            (9.0, stop()),
+            (10.0, start()),
+            (13.0, stop()),
+            (13.5, Focus("Start (F5)")),
+            (14.0, Press(Key::Tab)),
+            (14.5, Press(Key::Enter)),
+            (15.5, Save("lista-porownania")),
+        ]),
+        // The new digits come after the old ones or before them.
+        "rozne-ramie" => usual(vec![
+            (5.3, start()),
+            (12.0, stop()),
+            (12.5, Step::TypeArm("5")),
+            (13.5, start()),
+            (18.0, Save("rozne-ramie")),
         ]),
         _ => return None,
     };

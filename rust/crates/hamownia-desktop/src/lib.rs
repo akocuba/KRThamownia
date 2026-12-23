@@ -7,6 +7,7 @@ mod app;
 mod arm;
 mod build;
 mod chart;
+mod comparison;
 mod files;
 mod link;
 mod paint;

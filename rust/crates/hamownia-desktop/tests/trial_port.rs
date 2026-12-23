@@ -265,12 +265,12 @@ fn every_trial_port_can_be_chosen_without_scrolling() {
     let builder = Harness::builder().with_size(vec2(1280.0, 720.0));
     let mut window = builder.build_ui_state(draw, app);
     for fault in Fault::ALL {
-        window.get_by_role(Role::ComboBox).click();
+        window.get_by_role_and_label(Role::ComboBox, "Port").click();
         window.run();
         let name = fault.port_name();
         window.get_by_role_and_label(Role::Button, &name).click();
         window.run();
-        let chosen = window.get_by_role(Role::ComboBox).value();
+        let chosen = window.get_by_role_and_label(Role::ComboBox, "Port").value();
         assert_eq!(chosen.as_deref(), Some(name.as_str()));
     }
 }
@@ -334,7 +334,7 @@ fn old_firmware_is_not_followed_by_an_invitation_to_start() {
     let invitation = "Krzywa pojawi się po naciśnięciu Start.";
     assert!(window.query_by_label(invitation).is_some());
 
-    window.get_by_role(Role::ComboBox).click();
+    window.get_by_role_and_label(Role::ComboBox, "Port").click();
     window.run_steps(3);
     let name = Fault::OldFirmware.port_name();
     window.get_by_role_and_label(Role::Button, &name).click();

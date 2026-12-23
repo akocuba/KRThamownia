@@ -8,7 +8,8 @@ use crate::theme::{
 };
 use eframe::egui::text::{LayoutJob, TextWrapping};
 use eframe::egui::{
-    Align2, Color32, FontId, Galley, Painter, Rect, ScrollArea, Stroke, Ui, UiBuilder, pos2, vec2,
+    Align2, Color32, FontId, Galley, Painter, Rect, ScrollArea, Shape, Stroke, Ui, UiBuilder, pos2,
+    vec2,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -200,9 +201,27 @@ impl Plate<'_> {
     }
 }
 
-/// The exact results of the last measurement. Its headings are also the legend
-/// of the chart, which this way covers no curve.
-pub fn draw_maxima(ui: &mut Ui, places: &Places, maxima: Option<&Maxima>) {
+/// The place of the list with the measurements to compare with, in the second
+/// row of the exact results.
+pub fn place_choice(places: &Places) -> Rect {
+    let u = places.unit;
+    let place = places.maxima;
+    Rect::from_min_size(
+        pos2(place.left() + 3.4 * u, place.bottom() - 2.4 * u),
+        vec2(28.6, 2.4) * u,
+    )
+}
+
+/// The exact results of the last measurement and of the one compared with it.
+/// The headings and the lines are also the legend of the chart, which this way
+/// covers no curve.
+pub fn draw_maxima(
+    ui: &mut Ui,
+    places: &Places,
+    maxima: Option<&Maxima>,
+    reference: Option<&Maxima>,
+    warning: Option<&str>,
+) {
     let (place, u) = (places.maxima, places.unit);
     let columns = [0.0, 33.5, 51.0].map(|x| place.left() + x * u);
     let widths = [32.0, 16.5, place.width() / u - 51.0].map(|width| width * u);
@@ -210,13 +229,19 @@ pub fn draw_maxima(ui: &mut Ui, places: &Places, maxima: Option<&Maxima>) {
 
     let title = "Wartości maksymalne";
     let galley = fit(ui.painter(), title, &small, TEXT_DIM, widths[0]);
-    put(
+    let title = put(
         ui,
         pos2(columns[0], place.top()),
         Align2::LEFT_TOP,
         title,
         galley,
     );
+    if let Some(warning) = warning {
+        let at = pos2(title.right() + u, title.center().y);
+        let width = columns[0] + widths[0] - at.x;
+        let galley = fit(ui.painter(), warning, &bold(1.2 * u), YELLOW, width);
+        put(ui, at, Align2::LEFT_CENTER, warning, galley);
+    }
     for (x, title, color) in [(columns[1], "Moment", TORQUE), (columns[2], "Moc", POWER)] {
         let galley = fit(ui.painter(), title, &small, TEXT_DIM, 8.0 * u);
         let at = pos2(x + 3.4 * u, place.top());
@@ -229,33 +254,42 @@ pub fn draw_maxima(ui: &mut Ui, places: &Places, maxima: Option<&Maxima>) {
             .line_segment(line, Stroke::new(0.42 * u, color));
     }
 
-    let y = place.bottom() - 1.2 * u;
-    let font = regular(1.5 * u);
-    let Some(maxima) = maxima else {
-        let text = "Nie ma jeszcze pomiaru";
-        let galley = fit(ui.painter(), text, &font, TEXT_DIM, widths[0]);
-        put(ui, pos2(columns[0], y), Align2::LEFT_CENTER, text, galley);
-        return;
+    let y = place.top() + 3.0 * u;
+    let line = Stroke::new(0.42 * u, TEXT);
+    let sample = columns[0]..=columns[0] + 2.6 * u;
+    ui.painter().hline(sample.clone(), y, line);
+    let (text, color) = match maxima {
+        Some(maxima) => (maxima.title.as_str(), TEXT),
+        None => ("Nie ma jeszcze pomiaru", TEXT_DIM),
     };
-    let galley = fit(ui.painter(), &maxima.title, &font, TEXT, widths[0]);
-    put(
-        ui,
-        pos2(columns[0], y),
-        Align2::LEFT_CENTER,
-        &maxima.title,
-        galley,
-    );
-    for (number, text) in [(1, &maxima.torque), (2, &maxima.power)] {
-        let (value, rest) = text.split_at(text.find(' ').unwrap_or(text.len()));
-        let parts = [(value, bold(1.7 * u)), (rest, regular(1.35 * u))];
-        let galley = fit_parts(ui.painter(), &parts, TEXT, widths[number]);
-        put(
-            ui,
-            pos2(columns[number], y),
-            Align2::LEFT_CENTER,
-            text,
-            galley,
-        );
+    let left = columns[0] + 3.4 * u;
+    let width = columns[0] + widths[0] - left;
+    let mut galley = fit(ui.painter(), text, &regular(1.5 * u), color, width);
+    if galley.elided {
+        // Only the longest reason of an interruption.
+        galley = fit(ui.painter(), text, &narrow(1.5 * u), color, width);
+    }
+    put(ui, pos2(left, y), Align2::LEFT_CENTER, text, galley);
+
+    let below = place_choice(places).center().y;
+    if reference.is_some() {
+        let ends = [pos2(*sample.start(), below), pos2(*sample.end(), below)];
+        let line = Stroke::new(0.24 * u, TEXT);
+        let dashes = Shape::dashed_line(&ends, line, 0.7 * u, 0.25 * u);
+        ui.painter().extend(dashes);
+    }
+    for (maxima, y) in [(maxima, y), (reference, below)] {
+        let Some(maxima) = maxima else {
+            continue;
+        };
+        for (number, text) in [(1, &maxima.torque), (2, &maxima.power)] {
+            let number_end = text.find(' ').filter(|_| text.contains("RPM"));
+            let (value, rest) = text.split_at(number_end.unwrap_or(0));
+            let parts = [(value, bold(1.7 * u)), (rest, regular(1.35 * u))];
+            let galley = fit_parts(ui.painter(), &parts, TEXT, widths[number]);
+            let at = pos2(columns[number], y);
+            put(ui, at, Align2::LEFT_CENTER, text, galley);
+        }
     }
 }
 
@@ -365,7 +399,7 @@ mod tests {
     use crate::paint::tests::{colors_of, draw_shapes, has_ground};
     use crate::screen::{Connection, describe};
     use crate::theme::{SMALLEST_WINDOW, windows_font};
-    use eframe::egui::{Pos2, Shape};
+    use eframe::egui::Pos2;
 
     /// The longest texts of every place at the same time.
     fn longest() -> Screen {
@@ -431,7 +465,9 @@ mod tests {
                 let shapes = draw_shapes(size, font.clone(), |ui, _| {
                     draw_status(ui, &places, &screen, &[problem]);
                     draw_numbers(ui, &places, &screen);
-                    draw_maxima(ui, &places, screen.maxima.as_ref());
+                    let maxima = screen.maxima.as_ref();
+                    let warning = "Różne ramię: 0,525 m i 0,515 m";
+                    draw_maxima(ui, &places, maxima, maxima, Some(warning));
                     draw_rows(ui, &places, &screen.measurements);
                     let left = places.footer.left() + 52.0 * places.unit;
                     let place = places.footer.with_min_x(left);

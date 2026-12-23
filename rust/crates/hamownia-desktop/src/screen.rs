@@ -419,7 +419,7 @@ fn describe_row(state: &SessionState, measurement: &MeasurementSummary, broken: 
 }
 
 /// The same form as in `hamownia-cli replay`.
-fn describe_peak(peak: Option<Peak>, unit: &str) -> String {
+pub fn describe_peak(peak: Option<Peak>, unit: &str) -> String {
     match peak {
         Some(peak) => format!(
             "{} {unit} przy {} RPM",
@@ -440,7 +440,7 @@ fn rounded(value: f64, decimals: usize) -> String {
     format!("{value:.decimals$}").replace('.', ",")
 }
 
-fn decimal(value: f64) -> String {
+pub fn decimal(value: f64) -> String {
     value.to_string().replace('.', ",")
 }
 

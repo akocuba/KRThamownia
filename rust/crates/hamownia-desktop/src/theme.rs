@@ -255,7 +255,7 @@ impl Places {
         let inside = panel.shrink2(vec2(1.2, 0.9) * u);
         let part = |from: f32, to: f32| Rect::from_x_y_ranges(inside.x_range(), from..=to);
         let rows = part(inside.bottom() - 5.1 * u, inside.bottom());
-        let maxima = part(inside.top(), inside.top() + 4.2 * u);
+        let maxima = part(inside.top(), inside.top() + 6.9 * u);
         Self {
             unit: u,
             logo,

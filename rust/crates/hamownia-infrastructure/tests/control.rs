@@ -345,7 +345,80 @@ fn two_measurements_in_one_file_agree_with_the_replay() {
         samples.collect::<Vec<_>>()
     };
     assert_eq!(between.curve, curve_of(&recorded.results[0]));
+    assert!(between.earlier_curves.is_empty());
+    let earlier: Vec<_> = end
+        .earlier_curves
+        .iter()
+        .map(|curve| curve.to_vec())
+        .collect();
+    assert_eq!(earlier, [curve_of(&recorded.results[0])]);
     assert_eq!(end.curve, curve_of(&recorded.results[1]));
+}
+
+/// The window reads the state only now and then. Here it sees nothing between the
+/// last sample of the first measurement and the third one.
+#[test]
+fn quick_next_start_keeps_the_whole_previous_curve() {
+    let clock = Cell::new(Duration::ZERO);
+    let port = TestPort::ready(&clock)
+        .chunk(1400, ok(3, 4000.0, -4000.0))
+        .chunk(1600, frame(4, "STALE", 4500.0, -4000.0))
+        .chunk(1800, ok(5, 5000.0, -4000.0))
+        .chunk(2000, ok(6, 6000.0, -4000.0))
+        // Received in the same pass as the last requests.
+        .chunk(2020, ok(7, 7000.0, -4000.0));
+    let shared = SharedState::default();
+    let mut seen = SessionState::default();
+    let mut after_start = SessionState::default();
+    // All of the last requests come in one pass, before any new state.
+    let mut requests = [
+        (0, SetArm(meters(0.5))),
+        (1200, Start),
+        (2000, Stop),
+        (2000, Start),
+        (2000, Stop),
+        (2000, Start),
+        (2200, Disconnect),
+    ]
+    .into_iter()
+    .peekable();
+    control(
+        port,
+        Ok(any_storage()),
+        &shared,
+        || clock.get(),
+        || {
+            let due = requests.next_if(|(at, _)| ms(*at) <= clock.get());
+            if clock.get() == ms(1400) {
+                shared.read(&mut seen);
+            }
+            if clock.get() == ms(2200) && after_start.measurements.is_empty() {
+                shared.read(&mut after_start);
+                shared.read(&mut seen);
+            }
+            due.map(|(_, request)| request)
+        },
+    );
+    for state in [&seen, &after_start] {
+        assert_eq!(samples(state), [3, 0, 1]);
+        let points = |curve: &[CurvePoint]| -> Vec<_> {
+            (curve.iter())
+                .map(|point| (point.rpm, point.starts_line))
+                .collect()
+        };
+        let earlier: Vec<_> = (state.earlier_curves.iter())
+            .map(|curve| points(curve))
+            .collect();
+        // The break belongs to the first curve, although the next Start forgets it.
+        let first = vec![(4000.0, true), (5000.0, true), (6000.0, false)];
+        assert_eq!(earlier, [first, vec![]]);
+        assert_eq!(points(&state.curve), [(7000.0, true)]);
+    }
+    // Copies of the state share the ended curves.
+    assert!(Arc::ptr_eq(
+        &seen.earlier_curves[0],
+        &after_start.earlier_curves[0]
+    ));
 }
 
 #[test]

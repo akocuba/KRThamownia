@@ -3,7 +3,7 @@
 
 use eframe::egui::accesskit::Role;
 use eframe::egui::{
-    Event, Id, Key, Modifiers, Ui, ViewportCommand, ViewportEvent, ViewportId, vec2,
+    Color32, Event, Id, Key, Modifiers, Shape, Ui, ViewportCommand, ViewportEvent, ViewportId, vec2,
 };
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -45,6 +45,7 @@ enum Device {
 struct Bench {
     device: Device,
     sequence: u32,
+    rpm: f64,
     /// Sent before the next frame.
     confirms_tare: bool,
     tares: u32,
@@ -113,8 +114,8 @@ impl Read for Shared {
             }
         };
         bench.sequence += 1;
-        let (sequence, ms) = (bench.sequence, 10 * bench.sequence);
-        let line = format!("RPM:3000.0;G:-1000.0;MS:{ms};SEQ:{sequence};STATE:{state}\r\n");
+        let (sequence, ms, rpm) = (bench.sequence, 10 * bench.sequence, bench.rpm);
+        let line = format!("RPM:{rpm:.1};G:-1000.0;MS:{ms};SEQ:{sequence};STATE:{state}\r\n");
         buffer[..line.len()].copy_from_slice(line.as_bytes());
         Ok(line.len())
     }
@@ -189,6 +190,7 @@ impl Window {
         let bench = Shared(Arc::new(Mutex::new(Bench {
             device: Device::Sending,
             sequence: 0,
+            rpm: 3000.0,
             confirms_tare: false,
             tares: 0,
             takes_requests: true,
@@ -351,6 +353,42 @@ impl Window {
         window.measure(2);
         assert!(window.shows("BŁĄD ZAPISU") && window.shows("niezapisany"));
         window
+    }
+
+    /// The measurement to compare with, as shown in its closed list.
+    fn comparison(&self) -> String {
+        let list = (self.harness).get_by_role_and_label(Role::ComboBox, "Porównanie");
+        list.value().unwrap_or_default()
+    }
+
+    /// Straight segments and single points in the orange of the power.
+    fn count_segments(&self) -> usize {
+        let power = Color32::from_rgb(0xf2, 0x65, 0x22);
+        let shapes = self.harness.output().shapes.iter();
+        let drawn = shapes.filter(|clipped| match &clipped.shape {
+            Shape::LineSegment { stroke, .. } => stroke.color == power,
+            Shape::Circle(circle) => circle.fill == power,
+            _ => false,
+        });
+        drawn.count()
+    }
+
+    fn open_comparisons(&mut self) {
+        let list = (self.harness).get_by_role_and_label(Role::ComboBox, "Porównanie");
+        list.click();
+        self.pass();
+        self.pass();
+        assert!(self.shows("Bez porównania"));
+    }
+
+    fn compare_with(&mut self, choice: &str) {
+        self.open_comparisons();
+        // The names of the measurements are also in other places of the window.
+        (self.harness)
+            .get_by_role_and_label(Role::Button, choice)
+            .click();
+        self.pass();
+        self.pass();
     }
 
     fn read_file(&self, number: u32) -> RecordedSession {
@@ -697,6 +735,161 @@ fn error_of_the_program_does_not_hide_an_earlier_failure_of_the_disk() {
     assert!(window.shows("BŁĄD ZAPISU. W pliku dane do"));
     window.click("Połącz");
     assert!(window.shows("Pomiary 1, 2 i 3 nie są zapisane i znikną z ekranu."));
+}
+
+#[test]
+fn third_measurement_is_compared_with_the_second_or_the_chosen_one() {
+    let mut window = Window::new("comparison");
+    let missing = "Poprzedni pomiar: jeszcze go nie ma";
+    assert_eq!(window.comparison(), missing);
+    drop(window);
+    window = Window::connected("comparison");
+    assert_eq!(window.comparison(), missing);
+    window.start(1);
+    assert_eq!(window.comparison(), missing);
+    window.stop(1);
+    assert_eq!(window.comparison(), missing);
+    window.start(2);
+    assert_eq!(window.comparison(), "Poprzedni: Pomiar 1");
+    window.stop(2);
+    assert_eq!(window.comparison(), "Poprzedni: Pomiar 1");
+    window.start(3);
+    assert_eq!(window.comparison(), "Poprzedni: Pomiar 2");
+
+    // The choice works also in a measurement and does not stop it.
+    window.compare_with("Pomiar 1");
+    assert_eq!(window.comparison(), "Pomiar 1");
+    assert!(window.shows("Pomiar 3 trwa"));
+    window.stop(3);
+    window.start(4);
+    assert_eq!(window.comparison(), "Pomiar 1");
+    window.stop(4);
+    window.compare_with("Pomiar 4");
+    assert!(window.shows("To ten sam pomiar"));
+    window.start(5);
+    assert_eq!(window.comparison(), "Pomiar 4");
+    assert!(!window.shows("To ten sam pomiar"));
+    window.compare_with("Bez porównania");
+    window.stop(5);
+    window.start(6);
+    assert_eq!(window.comparison(), "Bez porównania");
+    window.compare_with("Poprzedni pomiar");
+    assert_eq!(window.comparison(), "Poprzedni: Pomiar 5");
+}
+
+#[test]
+fn compared_curve_and_another_arm_are_visible() {
+    let mut window = Window::connected("comparison-drawn");
+    let warning = "Różne ramię: 0,55 m i 0,5 m";
+    window.start(1);
+    window.bench.get().rpm = 6000.0;
+    window.wait_for("KM przy 6000 RPM");
+    window.stop(1);
+    let alone = window.count_segments();
+    window.harness.get_by_role(Role::TextInput).click();
+    window.pass();
+    (window.harness).key_press_modifiers(Modifiers::COMMAND, Key::A);
+    window.pass();
+    window.type_and_start("0,55");
+    window.wait_for("Pomiar 2 trwa");
+    window.wait_for("5,39 N·m przy 6000 RPM");
+    window.stop(2);
+    assert!(window.shows(warning));
+    // Every dash is a segment of its own.
+    assert!(window.count_segments() > alone + 10);
+    window.compare_with("Bez porównania");
+    assert!(!window.shows(warning));
+    assert_eq!(window.count_segments(), alone);
+}
+
+#[test]
+fn open_list_does_not_block_start_and_stop() {
+    let mut window = Window::connected("comparison-keys");
+    window.open_comparisons();
+    window.start(1);
+    window.stop(1);
+    assert!(window.shows("Bez porównania"));
+}
+
+#[test]
+fn interrupted_measurement_is_compared_only_when_chosen() {
+    let mut window = Window::connected("comparison-restart");
+    window.measure(1);
+    window.start(2);
+    window.bench.get().device = Device::Taring;
+    window.bench.get().sequence = 0;
+    window.wait_for("Pomiar 2, przerwany");
+    window.bench.get().device = Device::Sending;
+    window.wait_for("Gotowy");
+    window.start(3);
+    assert_eq!(window.comparison(), "Poprzedni: Pomiar 1");
+    window.compare_with("Pomiar 2, przerwany");
+    assert_eq!(window.comparison(), "Pomiar 2, przerwany");
+}
+
+#[test]
+fn saved_choice_stays_after_the_next_connection() {
+    let mut window = Window::connected("comparison-saved");
+    window.measure(1);
+    window.measure(2);
+    window.compare_with("Pomiar 1");
+    window.click("Rozłącz");
+    window.wait_for("Sesja zapisana");
+    window.click("Połącz");
+    window.wait_for("Gotowy");
+    assert!(!window.shows("Pomiar 2"));
+    let kept = window.comparison();
+    let time = kept.strip_prefix("Pomiar 1, sesja z ").unwrap();
+    assert!(time.len() == 5 && time.as_bytes()[2] == b':', "{kept}");
+    window.measure(1);
+    assert_eq!(window.comparison(), kept);
+
+    // The automatic choice begins again in every session.
+    window.compare_with("Poprzedni pomiar");
+    window.measure(2);
+    assert_eq!(window.comparison(), "Poprzedni: Pomiar 1");
+    window.click("Rozłącz");
+    window.wait_for("Sesja zapisana");
+    window.click("Połącz");
+    window.wait_for("Gotowy");
+    assert_eq!(window.comparison(), "Poprzedni pomiar: jeszcze go nie ma");
+}
+
+#[test]
+fn unsaved_choice_disappears_only_with_consent() {
+    let missing = "Poprzedni pomiar: jeszcze go nie ma";
+    let mut window = Window::with_unsaved_results("comparison-unsaved");
+    window.compare_with("Pomiar 1");
+    window.click("Rozłącz");
+    window.wait_for("Rozłączono");
+    window.click("Połącz");
+    window.click("Anuluj");
+    assert_eq!(window.comparison(), "Pomiar 1");
+    // A failed connection removes nothing either.
+    window.bench.get().port_opens = false;
+    window.click("Połącz");
+    window.click("Usuń i połącz");
+    window.wait_for("Nie połączono");
+    assert_eq!(window.comparison(), "Pomiar 1");
+    window.bench.get().port_opens = true;
+    window.click("Połącz");
+    window.click("Usuń i połącz");
+    window.wait_for("Gotowy");
+    assert_eq!(window.comparison(), missing);
+
+    // Nobody knows whether this one is saved, so it is not kept.
+    let mut window = Window::connected("comparison-unconfirmed");
+    window.bench.get().disk_blocked = true;
+    window.measure(1);
+    window.compare_with("Pomiar 1");
+    window.bench.get().device = Device::Crashing;
+    window.wait_for("zapis niepotwierdzony");
+    window.click("Połącz");
+    window.bench.get().disk_blocked = false;
+    window.bench.get().device = Device::Sending;
+    window.click("Usuń i połącz");
+    window.wait_for("Gotowy");
+    assert_eq!(window.comparison(), missing);
 }
 
 #[test]

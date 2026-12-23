@@ -1,19 +1,21 @@
 use crate::arm;
 use crate::chart::Chart;
+use crate::comparison::{Choice, Comparison};
 use crate::link::{Attempt, CreateFile, Link, Progress};
 use crate::paint::{self, Button, announce, fit, put};
 use crate::screen::{Connection, Screen, Tone, describe, describe_unsaved};
 use crate::theme::{
-    GROUND, Look, ORANGE, PANEL, PLATE_OFF, Places, RED_TEXT, TEXT, YELLOW, bold, narrow,
+    GROUND, Look, ORANGE, PANEL, PLATE_OFF, Places, RED_TEXT, TEXT, TEXT_DIM, YELLOW, bold, narrow,
     narrow_bold, regular,
 };
-use crate::view::{draw_maxima, draw_numbers, draw_rows, draw_status, draw_storage};
+use crate::view::{draw_maxima, draw_numbers, draw_rows, draw_status, draw_storage, place_choice};
+use eframe::egui::accesskit::Role;
 use eframe::egui::{
     self, Align, Align2, Color32, ComboBox, Context, Frame, Id, Key, Layout, Modal, Rect, RichText,
-    Stroke, TextEdit, Ui, UiBuilder, ViewportCommand, pos2, vec2,
+    Stroke, TextEdit, Ui, UiBuilder, ViewportCommand, WidgetInfo, pos2, vec2,
 };
 use hamownia_core::Meters;
-use hamownia_infrastructure::live::OperatorRequest;
+use hamownia_infrastructure::live::{OperatorRequest, SessionState};
 use hamownia_infrastructure::serial::{PortDescription, Ports};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -56,6 +58,8 @@ pub struct App<P> {
     arm_text: String,
     attempt: Option<Attempt>,
     link: Option<Link>,
+    /// The measurement to compare with.
+    choice: Choice,
     broken: bool,
     /// Whether the end of the current session has been reported.
     end_reported: bool,
@@ -97,6 +101,7 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
             arm_text: String::new(),
             attempt: None,
             link: None,
+            choice: Choice::default(),
             broken: false,
             end_reported: false,
             problem: None,
@@ -162,7 +167,10 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
         match self.attempt.take().map(Attempt::check) {
             Some(Progress::Waiting(attempt)) => self.attempt = Some(attempt),
             Some(Progress::Connected(link)) => {
-                self.link = Some(link);
+                if let Some(previous) = self.link.replace(link) {
+                    self.choice
+                        .leave_session(previous.state(), previous.started());
+                }
                 self.end_reported = false;
                 if self.closing == Closing::NotRequested {
                     self.apply_arm();
@@ -332,16 +340,27 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
         }
     }
 
-    fn draw_measurements(&self, ui: &mut Ui, places: &Places, screen: &Screen) {
+    fn draw_measurements(&mut self, ui: &mut Ui, places: &Places, screen: &Screen) {
         let u = places.unit;
         ui.painter().rect_filled(places.panel, 0.0, PANEL);
-        draw_maxima(ui, places, screen.maxima.as_ref());
         let state = self.link.as_ref().map(Link::state);
+        draw_choice(ui, place_choice(places), u, &mut self.choice, state);
+        // What was chosen above is already drawn.
+        let comparison = self.choice.find(state);
+        let warning = comparison.warning(state);
+        draw_maxima(
+            ui,
+            places,
+            screen.maxima.as_ref(),
+            comparison.maxima().as_ref(),
+            warning.as_deref(),
+        );
         let measuring = state.filter(|_| screen.can_stop);
         let curve = state.map_or(&[][..], |state| &state.curve);
         let note = "Krzywa pojawi się po naciśnięciu Start.";
         let chart = Chart {
             curve,
+            reference: comparison.curve(),
             unmeasured_until: (measuring.filter(|state| state.torque.now.is_none()))
                 .and_then(|state| state.rpm.now),
             // Not when the device allows no measurement.
@@ -546,6 +565,45 @@ fn draw_banner(ui: &mut Ui, top: egui::Pos2, u: f32, text: &str) {
     put(ui, place.center(), Align2::CENTER_CENTER, text, galley);
 }
 
+/// The list of measurements to compare with. It works also in a measurement.
+fn draw_choice(
+    ui: &mut Ui,
+    place: Rect,
+    u: f32,
+    choice: &mut Choice,
+    state: Option<&SessionState>,
+) {
+    let row = UiBuilder::new()
+        .max_rect(place)
+        .layout(Layout::left_to_right(Align::Center));
+    ui.scope_builder(row, |ui| {
+        let comparison = choice.find(state);
+        let color = if comparison == Comparison::Missing || *choice == Choice::Off {
+            TEXT_DIM
+        } else {
+            TEXT
+        };
+        let selected = choice.describe(state, &comparison);
+        let list = ComboBox::from_id_salt("comparison")
+            .width(place.width())
+            .truncate()
+            // The longer list of a long session can be scrolled.
+            .height(24.0 * u)
+            .selected_text(RichText::new(&selected).color(color));
+        let list = list.show_ui(ui, |ui| {
+            for one in choice.list(state) {
+                let name = one.name(state);
+                ui.selectable_value(choice, one, name);
+            }
+        });
+        list.response.widget_info(|| {
+            let mut info = WidgetInfo::labeled(Role::ComboBox, true, "Porównanie");
+            info.current_text_value = Some(selected.clone());
+            info
+        });
+    });
+}
+
 /// Blocks the rest of the window until the operator chooses.
 fn ask(ctx: &Context, u: f32, text: &str, accept: &str) -> Option<Answer> {
     let shown = Modal::new(Id::unique("question"))
@@ -622,6 +680,8 @@ mod tests {
     use crate::paint::tests::{colors_of, draw_shapes};
     use crate::theme::{SMALLEST_WINDOW, windows_font};
     use eframe::egui::{Pos2, Shape};
+    use hamownia_core::MeasurementStatus;
+    use hamownia_infrastructure::live::MeasurementSummary;
 
     #[test]
     fn answer_that_loses_nothing_stands_out() {
@@ -631,6 +691,42 @@ mod tests {
         // Dark letters are only on the filled button.
         assert_eq!(colors_of(&shapes, "Anuluj"), [PANEL]);
         assert_eq!(colors_of(&shapes, "Usuń i połącz"), [TEXT]);
+    }
+
+    #[test]
+    fn longest_names_fit_in_the_list_to_compare_with() {
+        let interrupted = |number| MeasurementSummary {
+            number,
+            arm: Meters::new(0.5).unwrap(),
+            status: MeasurementStatus::DeviceRestarted,
+            samples: 1,
+            max_torque: None,
+            max_power: None,
+        };
+        let mut state = SessionState {
+            measurements: (1..=12).map(interrupted).collect(),
+            ..SessionState::default()
+        };
+        state.storage.saved_measurements = 12;
+        let mut kept = Choice::InSession(12);
+        kept.leave_session(&state, "14:41");
+        for font in [windows_font(), None] {
+            for (choice, name) in [
+                (&kept, "Pomiar 12, przerwany, sesja z 14:41"),
+                (&Choice::Previous, "Poprzedni pomiar: jeszcze go nie ma"),
+            ] {
+                let mut choice = choice.clone();
+                let shapes = draw_shapes(SMALLEST_WINDOW, font.clone(), |ui, u| {
+                    let place = place_choice(&Places::new(ui.max_rect()));
+                    draw_choice(ui, place, u, &mut choice, None);
+                });
+                let whole = shapes.iter().any(|shape| {
+                    matches!(shape, Shape::Text(text)
+                        if text.galley.text() == name && !text.galley.elided)
+                });
+                assert!(whole, "{name} {font:?}");
+            }
+        }
     }
 
     #[test]

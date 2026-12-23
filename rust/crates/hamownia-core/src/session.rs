@@ -211,6 +211,12 @@ impl Session {
         None
     }
 
+    /// Whether the latest device data allows a Start. It does not check the arm
+    /// length, the connection or an active measurement, and changes nothing.
+    pub fn readiness(&self, at: Duration) -> Result<(), Rejection> {
+        self.readiness.check(at)
+    }
+
     /// The arm length for the next Start, or for the active measurement.
     pub fn arm(&self) -> Option<Meters> {
         self.arm

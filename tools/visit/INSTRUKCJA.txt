@@ -1,7 +1,8 @@
 ﻿WIZYTA NA STANOWISKU
 
 Cel: nagrać dane starej płytki, zrobić kopię jej programu i dopiero potem,
-po osobnej decyzji, sprawdzić nowy program.
+po osobnej decyzji, sprawdzić nowy program. Próbny pomiar z kroku 9 jest
+dodatkowy.
 
 Dopóki stary program jest na płytce, każde nieudane nagranie można powtórzyć.
 Po jego nadpisaniu już nie. Dlatego krok 7 zaczynamy tylko po spełnieniu
@@ -9,8 +10,8 @@ wszystkich warunków z kroku 6.
 
 ZABIERZ
   Ten folder na dwóch pendrive'ach, dwa ciężary o znanej masie (np. 750 g
-  i większy, bliższy zwykłej pracy), zapasowy kabel USB do danych, kartkę
-  i długopis. Jeśli się da, także drugi laptop.
+  i większy, bliższy zwykłej pracy), zapasowy kabel USB do danych, miarkę,
+  kartkę i długopis. Jeśli się da, także drugi laptop.
 
 ZASADY
   * Każde połączenie restartuje płytkę, a płytka sama robi tarę, czyli
@@ -23,8 +24,8 @@ ZASADY
     wstrzymuje program, także zapis na płytkę. Gdy program stoi albo na
     początku tytułu okna pojawi się dodatkowe słowo, np. "Wybierz", naciśnij Esc.
   * Port obsługuje jeden program naraz. Arduino IDE też go zajmuje, gdy ma
-    otwarty Serial Monitor lub Serial Plotter. Zamknij je przed użyciem
-    naszych programów.
+    otwarty Serial Monitor lub Serial Plotter, a hamownia.exe, gdy jest
+    połączona. Zamknij je przed użyciem innych programów.
   * Pliku .krt nie otwieraj w podglądzie bazy podczas nagrywania, bo może
     zablokować zapis. Nie uruchamiaj wtedy na nim także recover. Później
     oglądaj kopię, nie oryginał.
@@ -45,8 +46,9 @@ GDY TARA SIĘ NIE UDA
   Gdy to samo zdarzy się drugi raz:
     * stary program: pomiń nagrania z ciężarem i silnikiem, zrób pozostałe.
       Krok 6 nie jest wtedy spełniony,
-    * nowy program: odłącz kabel USB, sprawdź przewody DOUT (pin 6) i SCK
-      (pin 5), spróbuj jeszcze raz. Potem przywróć stary program, krok 8.
+    * nowy program w kroku 7: odłącz kabel USB, sprawdź przewody DOUT (pin 6)
+      i SCK (pin 5), spróbuj jeszcze raz. Potem przywróć stary program, krok 8.
+  W kroku 9 nie zmieniaj programu płytki, postąp według "GDY POMIAR SIĘ NIE UDA".
 
 1. PRZED PODŁĄCZENIEM PŁYTKI
    Skopiuj cały folder z pendrive'a na dysk. Wyłącz usypianie laptopa.
@@ -58,8 +60,17 @@ GDY TARA SIĘ NIE UDA
    cmd i naciśnij Enter.
 
 2. PORT
-   Zrób zdjęcie ramienia i wagi. Zapisz, czy ramię w spoczynku, bez ciężarka
-   i przy wyłączonym silniku, naciska na wagę.
+   Silnik wyłączony, bez ciężarka. Zrób zdjęcie ramienia i wagi. Stań tak, żeby
+   patrzeć wzdłuż osi, wokół której obraca się ramię. Mają być widoczne ta oś,
+   całe ramię, miejsce nacisku na wagę i miarka przyłożona tuż przy ramieniu.
+   Zapisz na kartce:
+     * wokół czego obraca się ramię. To nie musi być wał silnika,
+     * w którą stronę pręt naciska na wagę, strzałką na szkicu,
+     * odległość od środka osi ramienia do miejsca nacisku na wagę, osobno
+       w poziomie i osobno w pionie,
+     * czy ramię w spoczynku naciska na wagę.
+   Z tych danych ustalimy potem długość ramienia. Na miejscu jej nie licz.
+   Gdy czegoś nie da się zmierzyć, zapisz dlaczego i idź dalej.
    Zrób zdjęcie płytki i przewodów. Porównaj piny: DOUT 6, SCK 5, Hall 2.
    Inne piny: zapisz je, zrób kroki 3-5 i nie wgrywaj nowego programu.
    Podłącz płytkę, silnik wyłączony.
@@ -218,7 +229,7 @@ GDY TARA SIĘ NIE UDA
    [ ] wynik porównania ze stary-szkic.hex zapisany. Przy "mismatch" stary
        program zostaje, chyba że właściciel zdecyduje inaczej
    [ ] OSOBNA DECYZJA WŁAŚCICIELA o nadpisaniu jedynej płytki
-   Gdy brakuje choć jednego punktu, wizyta kończy się tutaj.
+   Gdy brakuje choć jednego punktu, na tym kończymy. Przejdź do "NA KONIEC".
 
 7. NOWY PROGRAM
    NIGDY NIE ZAPISUJ NA PŁYTKĘ stary-1.hex ANI stary-2.hex. Zapis mógłby
@@ -241,14 +252,18 @@ GDY TARA SIĘ NIE UDA
    "DROGI ZAPASOWEJ". Bez poprawy przywróć stary program, krok 8.
 
    Powtórz nagrania z kroku 4 z tymi samymi ciężarami i w tej samej kolejności,
-   z nazwami od "nowy-", np. nagrania\nowy-750g.krt. Dodaj:
+   z nazwami od "nowy-", np. nagrania\nowy-750g.krt. Przy sprawdzaniu plików
+   replay pokazuje teraz "Ramki rozszerzone" zamiast "Odczyty RPM/G". Ta liczba
+   ma być większa od 0. Dodaj:
      .\hamownia-cli record COM3 nagrania\nowy-dlugie.krt --duration 600
      .\hamownia-cli replay nagrania\nowy-dlugie.krt
    Brakujące numery SEQ mają wynosić 0. Inną liczbę zapisz.
      .\hamownia-cli record COM3 nagrania\nowy-tara-750g.krt --duration 60 --tare
    Po "Tara zakończona" połóż 750 g, G ma wynosić około 750.
    Zapisz G dla każdego ciężaru. Współczynnika na miejscu nie zmieniamy.
-   Uruchom hamownia.exe i sprawdź, czy odbiera dane.
+   Odciąż tensometr i uruchom hamownia.exe. Wybierz port i kliknij "Połącz".
+   Program odbiera dane, gdy po kilku sekundach są widoczne RPM i G, a RPM
+   zmienia się przy obracaniu ręką. Potem zamknij hamownia.exe, bo zajmuje port.
 
    GDY ZAPIS SIĘ NIE UDA
      Nieudany zapis programu nie rusza bootloadera, więc można go powtórzyć.
@@ -268,7 +283,72 @@ GDY TARA SIĘ NIE UDA
      .\avrdude -C avrdude.conf -p atmega328p -c arduino -P COM3 -b 115200 -D -U flash:w:nagrania\stary-program.hex:i
      .\hamownia-cli probe COM3
    Ma być zapis bez "Error" i format RPM/G. Inaczej postąp według
-   "GDY ZAPIS SIĘ NIE UDA".
+   "GDY ZAPIS SIĘ NIE UDA". Po przywróceniu przejdź do "NA KONIEC".
+
+9. PRÓBNY POMIAR (dodatkowy)
+   Tylko gdy po kroku 8 na płytce został nowy program. Przy starym pomiń ten
+   krok, bo pomiar potrzebuje danych, których stary program nie wysyła.
+   Niepowodzenie tego kroku nie unieważnia wcześniejszych nagrań i nie jest
+   powodem do zmiany programu płytki.
+
+   Najpierw skopiuj katalog nagrania na drugi nośnik i porównaj pliki przez fc,
+   jak w kroku 4.
+
+   Sprawdź, czy masz zdjęcie i odległości z kroku 2. Gdy ich nie ma albo ramię
+   zostało przestawione, zrób je teraz, przy wyłączonym silniku.
+
+   W obu poleceniach record zostaw --arm 0.5, z kropką. To wartość próbna,
+   a nie zmierzone ramię, więc moment i moc mogą być nieprawdziwe. Nie oceniaj
+   po nich silnika. Przeliczymy je po ustaleniu ramienia, bo dane zostają
+   w pliku. Przykład: 24,52 N·m przy 0.5 to 19,61 N·m przy 0.4.
+
+   Program sam robi Start i pokazuje kolejno:
+     "Tara zakończona. G wynosi 0,0. Można obciążyć."
+     "Pomiar rozpoczęty."
+   Czas z polecenia liczy się od drugiego komunikatu. Gdy G jest dalekie od 0,
+   naciśnij Enter i postąp według "GDY POMIAR SIĘ NIE UDA".
+
+   Pomiar bez silnika. Odciąż tensometr. W tej próbie niczego nie obciążaj
+   i nie włączaj, także po "Można obciążyć":
+     .\hamownia-cli record COM3 nagrania\pomiar-bez-silnika.krt --arm 0.5 --duration 20
+     .\hamownia-cli replay nagrania\pomiar-bez-silnika.krt
+   Oczekiwany wynik nagrania: po 20 s "Pomiar: zakończony" i "Brak próbek".
+   Brak próbek jest tu prawidłowy, bo program liczy wynik dopiero od 300 RPM.
+   Około 100 odczytów "poniżej progu" też jest prawidłowe.
+   Oczekiwany wynik replay: "zamknięty", "Liczba pomiarów: 1"
+   i "Wynik pierwotny: zgodny".
+   Gdy są próbki mimo wyłączonego silnika, zapisz ich liczbę i podane RPM.
+   One nie blokują pomiaru z silnikiem. Inna niezgodność blokuje.
+
+   Pomiar z silnikiem. Program nie zatrzymuje silnika. Ustaw tyle sekund, żeby
+   objęły całą zwykłą procedurę razem z wyłączeniem silnika. Enter kończy
+   pomiar wcześniej. Odciąż tensometr, uruchom polecenie, a silnik włącz
+   dopiero po "Pomiar rozpoczęty":
+     .\hamownia-cli record COM3 nagrania\pomiar-silnik.krt --arm 0.5 --duration 60
+     .\hamownia-cli replay nagrania\pomiar-silnik.krt
+   Oczekiwany wynik: "Pomiar: zakończony", próbki większe od 0, maksymalny
+   moment i moc, a w replay "Wynik pierwotny: zgodny". Zapisz moment, moc i RPM
+   podane przy każdym z nich. Minus przy G nie jest błędem.
+
+   GDY POMIAR SIĘ NIE UDA
+     Gdy silnik pracuje, najpierw go wyłącz. Zapisz komunikat. Pomiar powtórz
+     najwyżej raz, pod nową nazwą, od odciążenia tensometru. Przy drugim
+     niepowodzeniu zakończ ten krok.
+     * brak "Pomiar rozpoczęty": nie włączaj silnika. Program sam skończy po
+       około 30 s z komunikatem "nie było warunków do Startu". Pomiaru nie ma,
+       odebrane dane są w pliku.
+     * "urządzenie nie przysyła danych. Pomiar trwa": gdy w ciągu 10 s nie ma
+       "Dane wróciły", wyłącz silnik i naciśnij Enter. Gdy dane wróciły,
+       dokończ pomiar i zapisz, że miał przerwę. Nie trzeba go powtarzać.
+     * "Brak próbek" mimo pracy silnika: program nie widział 300 RPM. Zapisz
+       RPM z linii "ostatnia:" i sprawdź przewód czujnika Halla (pin 2).
+     * "płytka zrestartowała się": nagranie się skończyło, a płytka od razu
+       robi tarę. Dlatego silnik musi być wyłączony przed powtórką.
+     * utrata połączenia: sprawdź kabel i uruchom devices.
+     W dwóch ostatnich przypadkach, po "Pomiar rozpoczęty", replay pokaże
+     "przerwany", a dane sprzed przerwania zostają w pliku.
+
+   Przejdź do "NA KONIEC".
 
 DROGA ZAPASOWA: ARDUINO IDE
    Tylko do zapisu, gdy avrdude z folderu zawodzi, i tylko po spełnieniu
@@ -290,4 +370,7 @@ DROGA ZAPASOWA: ARDUINO IDE
    powtórz raz, potem postąp jak na końcu "GDY ZAPIS SIĘ NIE UDA".
 
 NA KONIEC
-   Skopiuj katalog nagrania i zdjęcie kartki na drugi nośnik.
+   Zawsze, także gdy kończymy na wcześniejszym kroku. Wyłącz silnik. Skopiuj na
+   drugi nośnik katalog nagrania, zdjęcie kartki oraz zdjęcia ramienia z miarką,
+   płytki i przewodów. Porównaj pliki .krt, .txt i .hex przez fc, jak
+   w krokach 4 i 5.

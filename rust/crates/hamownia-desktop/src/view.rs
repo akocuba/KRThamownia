@@ -264,7 +264,7 @@ pub fn draw_rows(ui: &mut Ui, places: &Places, rows: &[Row]) {
     let (place, u) = (places.rows, places.unit);
     let above = place.top() - 0.4 * u;
     (ui.painter()).hline(place.x_range(), above, Stroke::new(0.08 * u, GRID));
-    let columns = [0.0, 9.0, 19.0, 28.5, 43.0, 58.0, place.width() / u - 1.0];
+    let columns = [0.0, 7.5, 17.0, 26.0, 40.5, 55.0, place.width() / u - 1.0];
     ui.scope_builder(UiBuilder::new().max_rect(place), |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         let area = ScrollArea::vertical()
@@ -290,8 +290,20 @@ pub fn draw_rows(ui: &mut Ui, places: &Places, rows: &[Row]) {
     });
 }
 
-/// The state of the saving and the file below it.
-pub fn draw_storage(ui: &mut Ui, place: Rect, u: f32, storage: &Message, file: Option<&Path>) {
+/// The state of the saving, if it is known, and the file below it.
+pub fn draw_storage(
+    ui: &mut Ui,
+    place: Rect,
+    u: f32,
+    storage: Option<&Message>,
+    file: Option<&Path>,
+) {
+    let Some(storage) = storage else {
+        if let Some(file) = file {
+            draw_file(ui, place, u, place.bottom(), TEXT_DIM, file);
+        }
+        return;
+    };
     let mut color = color_on_dark(storage.tone);
     let mut inside = place;
     if storage.tone == Tone::Error {
@@ -312,9 +324,14 @@ pub fn draw_storage(ui: &mut Ui, place: Rect, u: f32, storage: &Message, file: O
         Tone::Error => Color32::WHITE,
         _ => TEXT_DIM,
     };
+    let bottom = inside.bottom().max(first.bottom());
+    draw_file(ui, inside, u, bottom, color, file);
+}
+
+fn draw_file(ui: &mut Ui, inside: Rect, u: f32, bottom: f32, color: Color32, file: &Path) {
     let text = format!("Plik: {}", file.display());
     let galley = fit_path(ui.painter(), &text, &narrow(1.2 * u), color, inside.width());
-    let at = pos2(inside.left(), inside.bottom().max(first.bottom()));
+    let at = pos2(inside.left(), bottom);
     put(ui, at, Align2::LEFT_BOTTOM, &text, galley);
 }
 
@@ -366,7 +383,7 @@ mod tests {
             samples: "próbki: 1234".to_owned(),
             torque: "101,25 N·m przy 10000 RPM".to_owned(),
             power: "101,25 KM przy 10000 RPM".to_owned(),
-            saved: message(Tone::Plain, "czeka na zapis"),
+            saved: message(Tone::Warning, "zapis niepotwierdzony"),
         };
         Screen {
             status: message(
@@ -420,7 +437,7 @@ mod tests {
                     let place = places.footer.with_min_x(left);
                     let file = Path::new("C:/Sesje/2026-12-23 14-44-12 (2).krt");
                     if let Some(storage) = &screen.storage {
-                        draw_storage(ui, place, places.unit, storage, Some(file));
+                        draw_storage(ui, place, places.unit, Some(storage), Some(file));
                     }
                 });
                 let texts = shapes.into_iter().filter_map(|shape| match shape {
@@ -462,9 +479,8 @@ mod tests {
                     (&without, "BEZ ZAPISU (Proces nie może"),
                 ] {
                     let places = Places::new(Rect::from_min_size(Pos2::ZERO, size.into()));
-                    let storage_place = (places.footer).with_min_x(
-                        places.footer.left() + 52.0 * places.unit, //
-                    );
+                    let left = places.footer.left() + 52.0 * places.unit;
+                    let storage_place = places.footer.with_min_x(left);
                     screen.storage = Some(Message {
                         tone: Tone::Error,
                         text: storage.clone(),
@@ -472,7 +488,7 @@ mod tests {
                     let shapes = draw_shapes(size, font.clone(), |ui, _| {
                         draw_status(ui, &places, &screen, &[&problem]);
                         if let Some(storage) = &screen.storage {
-                            draw_storage(ui, storage_place, places.unit, storage, None);
+                            draw_storage(ui, storage_place, places.unit, Some(storage), None);
                         }
                     });
                     let mut shown = Vec::new();
@@ -503,7 +519,7 @@ mod tests {
             };
             draw_shapes([1280.0, 720.0], None, |ui, u| {
                 let place = Rect::from_min_size(pos2(500.0, 600.0), vec2(600.0, 50.0));
-                draw_storage(ui, place, u, &message, file);
+                draw_storage(ui, place, u, Some(&message), file);
             })
         };
         let file = Path::new("C:/1.krt");

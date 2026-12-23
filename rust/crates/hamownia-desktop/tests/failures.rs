@@ -27,7 +27,7 @@ const CLEANING: Duration = Duration::from_secs(2);
 /// Time of the window in one pass, in seconds.
 const PASS: f32 = 0.01;
 /// A little more than the longest double click, in seconds of the window.
-const SEPARATE_CLICKS: f64 = 0.35;
+const SEPARATE_CLICKS: f64 = 0.55;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Device {
@@ -644,6 +644,8 @@ fn error_of_the_program_does_not_remove_the_measurement_without_consent() {
     window.wait_for("Błąd wewnętrzny programu, sesja przerwana");
     assert!(window.shows("Pomiar 1, przerwany: błąd programu"));
     assert!(window.shows("niezapisany") && window.shows("4,90 N·m przy 3000 RPM"));
+    // The question sends the operator to the file.
+    assert!(window.shows("Plik: ") && !window.shows("Zapis działa"));
 
     window.click("Połącz");
     assert!(window.shows(question) && window.shows("bez wyniku pomiaru 1"));
@@ -670,6 +672,20 @@ fn error_of_the_program_does_not_remove_the_measurement_without_consent() {
     assert!(!window.closed);
     window.click("Zamknij mimo to");
     window.wait_until("closed", |window| window.closed);
+}
+
+#[test]
+fn error_of_the_program_leaves_the_last_result_unconfirmed() {
+    let mut window = Window::connected("crash-after-stop");
+    window.bench.get().disk_blocked = true;
+    window.measure(1);
+    assert!(window.shows("czeka na zapis"));
+    window.bench.get().device = Device::Crashing;
+    window.wait_for("Błąd wewnętrzny programu, sesja przerwana");
+    assert!(window.shows("zapis niepotwierdzony") && !window.shows("czeka na zapis"));
+    window.click("Połącz");
+    assert!(window.shows("Nie wiadomo, czy pomiar 1 jest zapisany. Zniknie z ekranu."));
+    assert!(!window.shows("nie jest zapisany"));
 }
 
 #[test]
@@ -770,6 +786,20 @@ fn second_click_of_a_double_one_does_not_reverse_the_first() {
     assert_eq!(window.bench.get().opened, 1);
     assert!(window.shows("Rozłączono"));
 
+    // Windows allows half a second between the clicks of a double one.
+    window.click("Połącz");
+    window.wait_for("Gotowy");
+    window.click("Rozłącz");
+    window.wait_for("Rozłączono");
+    let first = window.clicked_at;
+    while window.time() < first + 0.35 {
+        window.pass();
+    }
+    window.click_at_once("Połącz");
+    assert!(window.time() < first + 0.5);
+    window.wait_a_moment();
+    assert_eq!(window.bench.get().opened, 2);
+
     // The same while the session begins.
     window.click("Połącz");
     let started = Instant::now();
@@ -783,7 +813,7 @@ fn second_click_of_a_double_one_does_not_reverse_the_first() {
     window.wait_a_moment();
     assert!(!window.shows("Rozłączono"));
     window.wait_for("Gotowy");
-    assert_eq!(window.bench.get().opened, 2);
+    assert_eq!(window.bench.get().opened, 3);
 }
 
 #[test]

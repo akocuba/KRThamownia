@@ -117,7 +117,7 @@ pub fn describe(connection: Connection<'_>, arm: Option<Meters>) -> Screen {
         failed_request: connected
             .and_then(|state| state.failed_request)
             .map(describe_failed_request),
-        // Nobody knows any more whether the saving works.
+        // Nobody knows any more whether the saving works. The window still shows the file.
         storage: (state.filter(|state| !broken || state.storage.failed)).map(describe_storage),
         can_connect: match connection {
             Connection::None | Connection::Broken(_) => true,
@@ -288,26 +288,60 @@ fn describe_storage(state: &SessionState) -> Message {
 pub fn describe_unsaved(state: &SessionState, broken: bool) -> Option<String> {
     // Nobody will end this measurement and save its result any more.
     let abandoned = (state.active_measurement()).filter(|last| broken && last.samples > 0);
-    let numbers = state.unsaved_measurements().chain(abandoned);
-    let numbers: Vec<_> = numbers.map(|unsaved| unsaved.number.to_string()).collect();
-    let (last, others) = numbers.split_last()?;
-    let results = if others.is_empty() {
-        format!("Pomiar {last} nie jest zapisany i zniknie z ekranu.")
-    } else {
-        let others = others.join(", ");
-        format!("Pomiary {others} i {last} nie są zapisane i znikną z ekranu.")
+    let number = |measurement: &MeasurementSummary| measurement.number.to_string();
+    let ended: Vec<_> = state.unsaved_measurements().map(number).collect();
+    let mut all = ended.clone();
+    all.extend(abandoned.map(number));
+    let several = all.len() > 1;
+    let numbers = join_numbers(&all)?;
+    let unconfirmed = join_numbers(&ended).filter(|_| is_saving_unknown(state, broken));
+    let results = match unconfirmed {
+        Some(ended_numbers) => {
+            let doubt = if ended.len() > 1 {
+                format!("Nie wiadomo, czy pomiary {ended_numbers} są zapisane.")
+            } else {
+                format!("Nie wiadomo, czy pomiar {ended_numbers} jest zapisany.")
+            };
+            if abandoned.is_some() {
+                format!("Pomiary {numbers} znikną z ekranu. {doubt}")
+            } else if several {
+                format!("{doubt} Znikną z ekranu.")
+            } else {
+                format!("{doubt} Zniknie z ekranu.")
+            }
+        }
+        None if several => format!("Pomiary {numbers} nie są zapisane i znikną z ekranu."),
+        None => format!("Pomiar {numbers} nie jest zapisany i zniknie z ekranu."),
     };
     let saved = tenths(state.storage.saved_until);
     let file = match abandoned {
         _ if !state.storage.has_file => "Pliku sesji nie ma.".to_owned(),
-        // The storage has still saved what waited for it.
+        // The storage may still have saved what waited for it.
         Some(abandoned) if !state.storage.failed => format!(
             "W pliku są surowe dane co najmniej do {saved} s, ale bez wyniku pomiaru {}.",
             abandoned.number
         ),
+        None if is_saving_unknown(state, broken) => {
+            format!("W pliku są dane co najmniej do {saved} s.")
+        }
         _ => format!("W pliku są dane do {saved} s."),
     };
     Some(format!("{results} {file}"))
+}
+
+/// After an error of the program the storage saves what waits for it, but nobody
+/// tells the window whether that succeeded.
+fn is_saving_unknown(state: &SessionState, broken: bool) -> bool {
+    broken && state.storage.has_file && !state.storage.failed
+}
+
+/// "1, 2 i 3", or `None` without any numbers.
+fn join_numbers(numbers: &[String]) -> Option<String> {
+    let (last, others) = numbers.split_last()?;
+    if others.is_empty() {
+        return Some(last.clone());
+    }
+    Some(format!("{} i {last}", others.join(", ")))
 }
 
 fn describe_storage_failure(failure: &StorageFailure) -> String {
@@ -364,7 +398,9 @@ fn describe_row(state: &SessionState, measurement: &MeasurementSummary, broken: 
         Message::new(Tone::Plain, "trwa")
     } else if state.is_saved(measurement) {
         Message::new(Tone::Good, "zapisany")
-    } else if active || state.storage.failed {
+    } else if !active && is_saving_unknown(state, broken) {
+        Message::new(Tone::Warning, "zapis niepotwierdzony")
+    } else if broken || state.storage.failed {
         Message::new(Tone::Error, "niezapisany")
     } else {
         Message::new(Tone::Plain, "czeka na zapis")
@@ -684,10 +720,74 @@ mod tests {
         );
 
         state.storage.has_file = false;
+        let shown = describe(Connection::Broken(&state), state.arm).storage;
+        assert_eq!(shown, Some(message(Tone::Error, "BEZ ZAPISU")));
         assert_eq!(question(&state), format!("{lost} Pliku sesji nie ma."));
 
         state.measurements[1].samples = 0;
         assert_eq!(describe_unsaved(&state, true), None);
+    }
+
+    #[test]
+    fn error_of_the_program_leaves_an_ended_measurement_unconfirmed() {
+        let mut state = SessionState {
+            measurements: vec![
+                measurement(1, MeasurementStatus::Stopped),
+                measurement(2, MeasurementStatus::Stopped),
+                measurement(3, MeasurementStatus::Stopped),
+            ],
+            ..ready()
+        };
+        state.storage.saved_measurements = 1;
+        state.storage.saved_until = Duration::from_millis(40_500);
+        let saved = |state: &SessionState| {
+            let rows = describe(Connection::Broken(state), state.arm).measurements;
+            rows.into_iter().map(|row| row.saved).collect::<Vec<_>>()
+        };
+        let question = |state: &SessionState| describe_unsaved(state, true).unwrap();
+        let unconfirmed = message(Tone::Warning, "zapis niepotwierdzony");
+        let first = message(Tone::Good, "zapisany");
+        assert_eq!(
+            saved(&state),
+            [first.clone(), unconfirmed.clone(), unconfirmed.clone()]
+        );
+        let file = "W pliku są dane co najmniej do 40,5 s.";
+        assert_eq!(
+            question(&state),
+            format!("Nie wiadomo, czy pomiary 2 i 3 są zapisane. Znikną z ekranu. {file}")
+        );
+        // Without the error the storage will still tell.
+        let waiting = message(Tone::Plain, "czeka na zapis");
+        assert_eq!(describe_session(&state).measurements[1].saved, waiting);
+        let text = describe_unsaved(&state, false).unwrap();
+        assert!(text.starts_with("Pomiary 2 i 3 nie są zapisane"), "{text}");
+
+        // The last one had no end, so it certainly has no result.
+        state.measurements[2].status = MeasurementStatus::Active;
+        let unsaved = message(Tone::Error, "niezapisany");
+        assert_eq!(saved(&state), [first.clone(), unconfirmed, unsaved.clone()]);
+        assert_eq!(
+            question(&state),
+            "Pomiary 2 i 3 znikną z ekranu. Nie wiadomo, czy pomiar 2 jest zapisany. \
+             W pliku są surowe dane co najmniej do 40,5 s, ale bez wyniku pomiaru 3."
+        );
+        state.measurements.pop();
+        assert_eq!(
+            question(&state),
+            format!("Nie wiadomo, czy pomiar 2 jest zapisany. Zniknie z ekranu. {file}")
+        );
+
+        // A known failure leaves no doubt.
+        state.storage.failed = true;
+        assert_eq!(saved(&state), [first.clone(), unsaved.clone()]);
+        let lost = "Pomiar 2 nie jest zapisany i zniknie z ekranu.";
+        assert_eq!(
+            question(&state),
+            format!("{lost} W pliku są dane do 40,5 s.")
+        );
+        state.storage.has_file = false;
+        assert_eq!(saved(&state), [first, unsaved]);
+        assert_eq!(question(&state), format!("{lost} Pliku sesji nie ma."));
     }
 
     #[test]

@@ -268,7 +268,7 @@ fn two_measurements_are_made_with_buttons_and_keys() {
     }
 
     // Otherwise this could be the second click of a double one.
-    for _ in 0..20 {
+    for _ in 0..35 {
         window.draw(Vec::new());
     }
     // The arm length stays for the next session, which has its own file.

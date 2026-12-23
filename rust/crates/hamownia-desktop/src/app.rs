@@ -24,8 +24,9 @@ const REFRESH: Duration = Duration::from_millis(33);
 /// How long the operator waits for the disk before the window may close anyway,
 /// in seconds.
 const CLOSING_WAIT: f64 = 5.0;
-/// The longest time between the clicks of a double one, in seconds.
-const DOUBLE_CLICK: f64 = 0.3;
+/// The longest time between the clicks of a double one, in seconds. The same as
+/// the default of Windows.
+const DOUBLE_CLICK: f64 = 0.5;
 const START_KEY: Key = Key::F5;
 const STOP_KEY: Key = Key::F8;
 
@@ -388,11 +389,9 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
             let text = "Podaj ramię w metrach, np. 0,5";
             explain(text, arm.left(), storage_left - 0.8 * u);
         }
-        if let Some(storage) = &screen.storage {
-            let place = Rect::from_min_max(pos2(storage_left, place.top()), place.max);
-            let file = self.link.as_ref().and_then(Link::file);
-            draw_storage(ui, place, u, storage, file);
-        }
+        let place = Rect::from_min_max(pos2(storage_left, place.top()), place.max);
+        let file = self.link.as_ref().and_then(Link::file);
+        draw_storage(ui, place, u, screen.storage.as_ref(), file);
     }
 
     fn draw_ports(&mut self, ui: &mut Ui, u: f32, screen: &Screen) {
@@ -638,9 +637,17 @@ mod tests {
     fn longest_questions_fit_in_the_smallest_window() {
         let lost = "Pomiary 10, 11 i 12 nie są zapisane i znikną z ekranu. W pliku są \
                     surowe dane co najmniej do 1234,5 s, ale bez wyniku pomiaru 12.";
+        let doubted = "Pomiary 10, 11 i 12 znikną z ekranu. Nie wiadomo, czy pomiary 10 i 11 \
+                       są zapisane. W pliku są surowe dane co najmniej do 1234,5 s, ale bez \
+                       wyniku pomiaru 12.";
         let window = Rect::from_min_size(Pos2::ZERO, SMALLEST_WINDOW.into());
         for font in [windows_font(), None] {
-            for saving in [false, true] {
+            for (saving, lost) in [
+                (false, lost),
+                (true, lost),
+                (false, doubted),
+                (true, doubted),
+            ] {
                 let shapes = draw_shapes(SMALLEST_WINDOW, font.clone(), |ui, u| {
                     if saving {
                         draw_saving(ui.ctx(), u, true, Some(lost));

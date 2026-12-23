@@ -4,21 +4,23 @@
 mod common;
 
 use common::TestDirectory;
-use hamownia_core::{DisconnectReason, MeasurementStatus, Meters, Rejection};
-use hamownia_infrastructure::live::OperatorRequest::{Disconnect, SetArm, Start, Stop};
+use hamownia_core::{DeviceCommand, DisconnectReason, MeasurementStatus, Meters, Rejection};
+use hamownia_infrastructure::live::OperatorRequest::{Disconnect, SetArm, Start, Stop, Tare};
 use hamownia_infrastructure::live::{
-    BatchWriter, CurvePoint, Indication, NotReady, OperatorRequest, Phase, QUEUE_CAPACITY,
-    SessionState, SharedState, Storage, StorageFailure, control,
+    BatchWriter, CurvePoint, FailedRequest, Indication, NotReady, OperatorRequest, Phase,
+    QUEUE_CAPACITY, RequestedTare, SessionState, SharedState, Storage, StorageFailure, control,
 };
 use hamownia_infrastructure::replay::replay_session;
 use hamownia_infrastructure::serial::DevicePort;
 use hamownia_infrastructure::session_file::{
-    ApplicationInfo, Entry, MeasurementResult, Record, Request, SessionFileError, SessionInfo,
-    SessionWriter, read_session,
+    ApplicationInfo, Entry, MeasurementResult, Record, RecordedSession, Request, SessionFileError,
+    SessionInfo, SessionWriter, read_session,
 };
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
+use std::path::Path;
+use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -53,6 +55,9 @@ struct TestPort<'a> {
     /// The time from which reads fail, if they ever do.
     fails_at: Option<Duration>,
     present: bool,
+    /// Results of the next writes. Later ones succeed.
+    write_results: VecDeque<bool>,
+    writes: Rc<Cell<usize>>,
     /// Permits the writes of the storage as soon as the port is released.
     permit: Option<Sender<()>>,
 }
@@ -65,6 +70,8 @@ impl<'a> TestPort<'a> {
             endless: false,
             fails_at: None,
             present: true,
+            write_results: VecDeque::new(),
+            writes: Rc::default(),
             permit: None,
         }
     }
@@ -115,6 +122,11 @@ impl Read for TestPort<'_> {
 
 impl Write for TestPort<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        assert_eq!(bytes, b"t");
+        self.writes.set(self.writes.get() + 1);
+        if self.write_results.pop_front() == Some(false) {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         Ok(bytes.len())
     }
 
@@ -248,10 +260,7 @@ fn samples(state: &SessionState) -> Vec<usize> {
         .collect()
 }
 
-#[test]
-fn two_measurements_in_one_file_agree_with_the_replay() {
-    let directory = TestDirectory::new();
-    let path = directory.file("session.krt");
+fn storage_in(path: &Path) -> Storage {
     let application = ApplicationInfo {
         version: "1".to_owned(),
         commit: None,
@@ -259,7 +268,14 @@ fn two_measurements_in_one_file_agree_with_the_replay() {
         profile: "test".to_owned(),
     };
     let info = SessionInfo::new(application, SystemTime::now(), None);
-    let storage = Storage::start(SessionWriter::create(&path, &info).unwrap(), QUEUE_CAPACITY);
+    Storage::start(SessionWriter::create(path, &info).unwrap(), QUEUE_CAPACITY)
+}
+
+#[test]
+fn two_measurements_in_one_file_agree_with_the_replay() {
+    let directory = TestDirectory::new();
+    let path = directory.file("session.krt");
+    let storage = storage_in(&path);
     let clock = Cell::new(Duration::ZERO);
     let port = TestPort::ready(&clock)
         .chunk(1400, ok(3, 299.0, -5000.0))
@@ -498,11 +514,12 @@ fn start_stopped_by_the_gate_is_explained_and_not_recorded() {
     let history = run_script(port, Storage::start(writer, QUEUE_CAPACITY), &requests);
     for at in [40, 2040] {
         let rejected = history.at(at);
-        assert_eq!(rejected.rejected_start, Some(NotReady::Taring));
+        let reason = FailedRequest::StartRejected(NotReady::Taring);
+        assert_eq!(rejected.failed_request, Some(reason));
         assert_eq!(samples(rejected), []);
     }
     let end = history.end();
-    assert_eq!(end.rejected_start, None);
+    assert_eq!(end.failed_request, None);
     assert_eq!(samples(end), [0]);
     assert_eq!(end.measurements[0].max_torque, None);
     let entries = entries.lock().unwrap();
@@ -521,7 +538,10 @@ fn start_without_an_arm_is_rejected_by_the_session() {
     let history = run_script(TestPort::ready(&clock), any_storage(), &requests);
     let end = history.end();
     let reason = NotReady::Session(Rejection::ArmNotSet);
-    assert_eq!(end.rejected_start, Some(reason));
+    assert_eq!(
+        end.failed_request,
+        Some(FailedRequest::StartRejected(reason))
+    );
     assert_eq!(samples(end), []);
 }
 
@@ -935,4 +955,380 @@ fn measurement_is_saved_only_after_the_disk_confirms_it() {
     assert!(end.storage.closed);
     assert_eq!(end.storage.waiting, None);
     assert!(end.storage.cause.is_none());
+}
+
+/// Runs the script with a real file, which must agree with its replay.
+fn run_recorded(
+    port: TestPort<'_>,
+    requests: &[(u64, OperatorRequest)],
+) -> (History, RecordedSession) {
+    let directory = TestDirectory::new();
+    let path = directory.file("session.krt");
+    let history = run_script(port, storage_in(&path), requests);
+    let recorded = read_session(&path).unwrap();
+    assert_eq!(replay_session(&recorded).mismatches(), []);
+    (history, recorded)
+}
+
+/// Tares in the file: "asked", "rejected", "sent" or "not sent", with their times.
+fn recorded_tares(recorded: &RecordedSession) -> Vec<(u64, &'static str)> {
+    let entries = recorded.entries.iter().filter_map(|entry| {
+        let text = match entry.record {
+            Record::Requested {
+                request: Request::Tare,
+                rejection,
+            } => match rejection {
+                None => "asked",
+                Some(Rejection::MeasurementActive) => "rejected",
+                Some(other) => panic!("{other:?}"),
+            },
+            Record::CommandSent { command, succeeded } => {
+                assert_eq!(command, DeviceCommand::Tare);
+                if succeeded { "sent" } else { "not sent" }
+            }
+            _ => return None,
+        };
+        Some((entry.at.as_millis() as u64, text))
+    });
+    entries.collect()
+}
+
+/// Whether a Start and a tare are possible, and the tare that is under way.
+fn availability(state: &SessionState) -> (bool, bool, Option<RequestedTare>) {
+    let start = state.readiness.is_ok();
+    (start, state.tare_allowed, state.requested_tare)
+}
+
+const READY: (bool, bool, Option<RequestedTare>) = (true, true, None);
+const AWAITED: (bool, bool, Option<RequestedTare>) = (false, false, Some(RequestedTare::Awaited));
+const UNCONFIRMED: (bool, bool, Option<RequestedTare>) =
+    (false, true, Some(RequestedTare::Unconfirmed));
+
+#[test]
+fn confirmed_tare_needs_two_readings_after_the_confirmation() {
+    let clock = Cell::new(Duration::ZERO);
+    // Two frames were on their way before the device read the request.
+    let port = TestPort::ready(&clock)
+        .chunk(1400, ok(3, 0.0, -35.0))
+        .chunk(1600, ok(4, 0.0, -35.0))
+        .chunk(1800, ok(5, 0.0, -35.0))
+        .chunk(2000, frame(6, "TARING", 900.0, 0.0))
+        .chunk(3500, "TARE_OK\r\n")
+        .chunk(3600, ok(14, 0.0, 0.0))
+        .chunk(3800, frame(15, "STALE", 0.0, 0.0))
+        .chunk(4000, ok(16, 0.0, 0.0))
+        .chunk(4200, ok(17, 0.0, 0.0));
+    let requests = [(0, SetArm(meters(0.5))), (1400, Tare), (4300, Disconnect)];
+    let (history, recorded) = run_recorded(port, &requests);
+    let tared = |indication| rounded(indication) == (None, Some("0.17".to_owned()));
+    let states = [
+        1380, 1400, 1600, 1800, 2000, 3500, 3600, 3800, 4000, 4180, 4200,
+    ];
+    for at in states {
+        let expected = match at {
+            // The state of 1400 ms is the one that the operator saw.
+            ..=1400 | 4200.. => READY,
+            _ => AWAITED,
+        };
+        assert_eq!(availability(history.at(at)), expected, "{at}");
+    }
+    let taring = history.at(2000);
+    assert_eq!(taring.rpm, now(900.0));
+    assert!(tared(taring.torque));
+    // The old values had another zero.
+    let confirmed = history.at(3500);
+    assert_eq!(confirmed.torque, Indication::default());
+    assert_eq!(confirmed.power, Indication::default());
+    assert_eq!(history.at(3600).torque.now.map(f64::abs), Some(0.0));
+    assert_eq!(recorded_tares(&recorded), [(1400, "asked"), (1400, "sent")]);
+}
+
+#[test]
+fn unconfirmed_tare_blocks_the_start_until_it_is_repeated() {
+    let clock = Cell::new(Duration::ZERO);
+    let mut port = TestPort::ready(&clock).chunk(1400, "TAR_OK\r\n");
+    for sequence in 7..=32 {
+        port = port.chunk(200 * u64::from(sequence), ok(sequence, 0.0, 0.0));
+    }
+    let port = port
+        .chunk(6500, "TARE_OK\r\n")
+        .chunk(6600, ok(33, 0.0, 0.0))
+        .chunk(6800, ok(34, 0.0, 0.0));
+    let requests = [
+        (0, SetArm(meters(0.5))),
+        (1200, Tare),
+        // Ignored, because the first one may still be confirmed.
+        (6100, Tare),
+        (6250, Start),
+        (6400, Tare),
+        (6900, Disconnect),
+    ];
+    let (history, recorded) = run_recorded(port, &requests);
+    assert_eq!(availability(history.at(6199)), AWAITED);
+    assert_eq!(history.at(6199).failed_request, None);
+    assert_eq!(availability(history.at(6200)), UNCONFIRMED);
+    let rejected = Some(FailedRequest::StartRejected(NotReady::Taring));
+    assert_eq!(history.at(6300).failed_request, rejected);
+    assert_eq!(history.at(6500).failed_request, None);
+    assert_eq!(availability(history.at(6500)), AWAITED);
+    assert_eq!(availability(history.at(6600)), AWAITED);
+    assert_eq!(availability(history.at(6800)), READY);
+    assert!(history.end().measurements.is_empty());
+    let sent = [
+        (1200, "asked"),
+        (1200, "sent"),
+        (6400, "asked"),
+        (6400, "sent"),
+    ];
+    assert_eq!(recorded_tares(&recorded), sent);
+}
+
+#[test]
+fn late_confirmation_counts() {
+    let clock = Cell::new(Duration::ZERO);
+    let mut port = TestPort::ready(&clock);
+    for sequence in 7..=35 {
+        let taring = frame(sequence, "TARING", 0.0, 0.0);
+        port = port.chunk(200 * u64::from(sequence), taring);
+    }
+    let port = port
+        .chunk(7100, "TARE_OK\r\n")
+        .chunk(7200, ok(36, 0.0, 0.0))
+        .chunk(7400, ok(37, 0.0, 0.0));
+    let requests = [(1200, Tare), (7500, Disconnect)];
+    let history = run_script(port, any_storage(), &requests);
+    assert_eq!(availability(history.at(7000)), UNCONFIRMED);
+    assert_eq!(availability(history.at(7100)), AWAITED);
+    assert_eq!(availability(history.at(7200)), AWAITED);
+    assert_eq!(availability(history.at(7400)), READY);
+}
+
+/// The sketch reads the second request before it can send two more readings.
+#[test]
+fn late_confirmation_of_the_first_tare_does_not_end_the_second_one() {
+    let clock = Cell::new(Duration::ZERO);
+    let mut port = TestPort::ready(&clock);
+    for sequence in 7..=32 {
+        let taring = frame(sequence, "TARING", 0.0, 0.0);
+        port = port.chunk(200 * u64::from(sequence), taring);
+    }
+    let port = port
+        .chunk(6420, "TARE_OK\r\n")
+        .chunk(6440, ok(33, 0.0, 0.0))
+        .chunk(6600, frame(34, "TARING", 0.0, 0.0))
+        .chunk(8400, "TARE_OK\r\n")
+        .chunk(8500, ok(43, 0.0, 0.0))
+        .chunk(8700, ok(44, 0.0, 0.0));
+    let requests = [(1200, Tare), (6400, Tare), (8800, Disconnect)];
+    let history = run_script(port, any_storage(), &requests);
+    let mut states = history.0.iter();
+    states.find(|state| state.requested_tare.is_some()).unwrap();
+    let ready = states.find(|state| state.readiness.is_ok()).unwrap();
+    assert_eq!(ready.at, ms(8700));
+}
+
+#[test]
+fn tare_that_was_not_sent_can_be_repeated_after_two_readings() {
+    let clock = Cell::new(Duration::ZERO);
+    let mut port = TestPort::ready(&clock)
+        .chunk(1400, ok(3, 0.0, 0.0))
+        .chunk(1600, ok(4, 0.0, 0.0))
+        .chunk(1800, frame(5, "TARING", 0.0, 0.0))
+        .chunk(2000, "TARE_OK\r\n")
+        .chunk(2020, ok(6, 0.0, 0.0))
+        .chunk(2200, ok(7, 0.0, 0.0));
+    port.write_results = [false].into();
+    let requests = [
+        // The second click of a double one keeps the explanation.
+        (1200, Tare),
+        (1200, Tare),
+        (1600, Tare),
+        (2300, Disconnect),
+    ];
+    let (history, recorded) = run_recorded(port, &requests);
+    let failed = history.at(1400);
+    assert_eq!(availability(failed), (false, false, None));
+    assert_eq!(failed.failed_request, Some(FailedRequest::TareNotSent));
+    let again = history.at(1600);
+    assert_eq!(availability(again), READY);
+    assert_eq!(again.failed_request, Some(FailedRequest::TareNotSent));
+    assert_eq!(history.at(1800).failed_request, None);
+    assert_eq!(availability(history.at(2200)), READY);
+    let sent = [
+        (1200, "asked"),
+        (1200, "not sent"),
+        (1600, "asked"),
+        (1600, "sent"),
+    ];
+    assert_eq!(recorded_tares(&recorded), sent);
+}
+
+#[test]
+fn failed_repetition_still_waits_for_the_first_tare() {
+    let clock = Cell::new(Duration::ZERO);
+    let mut port = TestPort::ready(&clock);
+    for sequence in 7..=34 {
+        port = port.chunk(200 * u64::from(sequence), ok(sequence, 0.0, 0.0));
+    }
+    let mut port = port
+        .chunk(6900, "TARE_OK\r\n")
+        .chunk(7000, ok(35, 0.0, 0.0))
+        .chunk(7200, ok(36, 0.0, 0.0));
+    port.write_results = [true, false].into();
+    let requests = [(1200, Tare), (6300, Tare), (7300, Disconnect)];
+    let (history, _) = run_recorded(port, &requests);
+    let failed = history.at(6800);
+    assert_eq!(availability(failed), UNCONFIRMED);
+    assert_eq!(failed.failed_request, Some(FailedRequest::TareNotSent));
+    assert_eq!(availability(history.at(7000)), AWAITED);
+    assert_eq!(availability(history.at(7200)), READY);
+}
+
+#[test]
+fn requests_of_one_moment_are_decided_in_their_order() {
+    use FailedRequest::{StartRejected, TareRejected};
+    let active = NotReady::Session(Rejection::MeasurementActive);
+    let sent = vec![(1200, "asked"), (1200, "sent")];
+    for (requests, failure, measurements, tares) in [
+        (
+            [Tare, Start],
+            Some(StartRejected(NotReady::Taring)),
+            0,
+            sent.clone(),
+        ),
+        (
+            [Start, Tare],
+            Some(TareRejected(active)),
+            1,
+            vec![(1200, "rejected")],
+        ),
+        ([Tare, Tare], None, 0, sent),
+    ] {
+        let clock = Cell::new(Duration::ZERO);
+        let port = TestPort::ready(&clock)
+            .chunk(1400, "TARE_OK\r\n")
+            .chunk(1500, ok(3, 0.0, 0.0))
+            .chunk(1700, ok(4, 0.0, 0.0));
+        let writes = Rc::clone(&port.writes);
+        let script = [
+            (0, SetArm(meters(0.5))),
+            (1200, requests[0]),
+            (1200, requests[1]),
+            (1800, Disconnect),
+        ];
+        let (history, recorded) = run_recorded(port, &script);
+        let end = history.at(1780);
+        assert_eq!(end.failed_request, failure, "{requests:?}");
+        // A rejected Start does not come back after the tare.
+        assert_eq!(end.measurements.len(), measurements, "{requests:?}");
+        assert_eq!(end.tare_allowed, measurements == 0, "{requests:?}");
+        assert_eq!(writes.get(), 1 - measurements, "{requests:?}");
+        assert_eq!(recorded_tares(&recorded), tares, "{requests:?}");
+    }
+}
+
+#[test]
+fn tare_in_a_measurement_is_rejected_for_the_measurement_also_without_a_reading() {
+    let clock = Cell::new(Duration::ZERO);
+    let port = TestPort::ready(&clock).chunk(1400, frame(3, "STALE", 0.0, 0.0));
+    let requests = [
+        (0, SetArm(meters(0.5))),
+        (1200, Start),
+        (1500, Tare),
+        (1600, Disconnect),
+    ];
+    let (history, recorded) = run_recorded(port, &requests);
+    let reason = NotReady::Session(Rejection::MeasurementActive);
+    assert_eq!(
+        history.end().failed_request,
+        Some(FailedRequest::TareRejected(reason))
+    );
+    assert_eq!(recorded_tares(&recorded), [(1500, "rejected")]);
+}
+
+#[test]
+fn tare_needs_a_ready_device_but_no_arm() {
+    let clock = Cell::new(Duration::ZERO);
+    let port = TestPort::ready(&clock)
+        .chunk(1400, frame(3, "STALE", 0.0, 0.0))
+        .chunk(1600, ok(4, 0.0, 0.0))
+        .chunk(2700, ok(9, 0.0, 0.0))
+        .chunk(2900, ok(10, 0.0, 0.0));
+    // Requests sent just after the button went out.
+    let requests = [
+        (0, Tare),
+        (1000, Tare),
+        (1400, Tare),
+        (2600, Tare),
+        (3000, Disconnect),
+    ];
+    let (history, recorded) = run_recorded(port, &requests);
+    let no_reading = NotReady::Session(Rejection::NoFreshReading);
+    for (at, allowed) in [
+        (0, false),
+        (1000, false),
+        (1200, true),
+        (1400, false),
+        (1600, true),
+        (2599, true),
+        (2600, false),
+        (2700, false),
+        (2900, true),
+    ] {
+        assert_eq!(history.at(at).tare_allowed, allowed, "{at}");
+    }
+    for (at, reason) in [
+        (1000, NotReady::Taring),
+        (1500, no_reading),
+        (2700, NotReady::Taring),
+    ] {
+        let expected = Some(FailedRequest::TareRejected(reason));
+        assert_eq!(history.at(at).failed_request, expected, "{at}");
+    }
+    assert_eq!(recorded_tares(&recorded), []);
+}
+
+#[test]
+fn restart_during_a_tare_ends_with_the_tare_of_the_device() {
+    let clock = Cell::new(Duration::ZERO);
+    let port = TestPort::ready(&clock)
+        .chunk(1400, frame(3, "TARING", 0.0, 0.0))
+        .chunk(2900, frame(0, "TARING", 0.0, 0.0))
+        .chunk(4900, "TARE_OK\r\n")
+        .chunk(5000, ok(10, 0.0, 0.0))
+        .chunk(5200, ok(11, 0.0, 0.0));
+    let requests = [(1200, Tare), (5300, Disconnect)];
+    let (history, recorded) = run_recorded(port, &requests);
+    assert_eq!(availability(history.at(5000)), AWAITED);
+    assert_eq!(availability(history.at(5200)), READY);
+    assert_eq!(recorded_tares(&recorded), [(1200, "asked"), (1200, "sent")]);
+}
+
+#[test]
+fn silent_device_gets_no_repeated_tare() {
+    let clock = Cell::new(Duration::ZERO);
+    let port = TestPort::ready(&clock)
+        .chunk(12_000, ok(60, 0.0, 0.0))
+        .chunk(12_200, ok(61, 0.0, 0.0));
+    let requests = [(1200, Tare), (12_300, Disconnect)];
+    let history = run_script(port, any_storage(), &requests);
+    let silent = history.at(11_900);
+    assert!(silent.silent && !silent.tare_allowed);
+    // Readings alone do not end a tare that the device has not confirmed.
+    for at in [12_000, 12_200] {
+        assert_eq!(availability(history.at(at)), UNCONFIRMED, "{at}");
+    }
+}
+
+#[test]
+fn lost_port_ends_the_session_during_a_tare() {
+    let clock = Cell::new(Duration::ZERO);
+    let mut port = TestPort::ready(&clock).chunk(1400, frame(3, "TARING", 0.0, 0.0));
+    port.fails_at = Some(ms(1500));
+    let (history, recorded) = run_recorded(port, &[(1200, Tare)]);
+    let end = history.end();
+    assert_eq!(end.phase, Phase::Closed(DisconnectReason::ConnectionLost));
+    assert!(end.storage.closed && !end.tare_allowed);
+    assert_eq!(end.at, ms(1500));
+    assert_eq!(recorded_tares(&recorded), [(1200, "asked"), (1200, "sent")]);
 }

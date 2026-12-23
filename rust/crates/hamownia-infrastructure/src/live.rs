@@ -9,13 +9,13 @@ mod storage;
 mod tare;
 
 pub use control::{
-    CurvePoint, Indication, MeasurementSummary, OperatorRequest, Peak, Phase, SessionState,
-    SharedState, StorageState, control,
+    CurvePoint, FailedRequest, Indication, MeasurementSummary, OperatorRequest, Peak, Phase,
+    SessionState, SharedState, StorageState, control,
 };
 pub use gate::{NotReady, StartGate};
 pub use probe::{ProbeReport, ProbeResult, probe};
 pub use storage::{BatchWriter, QUEUE_CAPACITY, Saved, Storage, StorageFailure, StorageOutcome};
-pub use tare::LineFormat;
+pub use tare::{LineFormat, RequestedTare};
 
 use crate::arduino_protocol::{Message, encode_command};
 use crate::recording::{EntryStore, Recording};

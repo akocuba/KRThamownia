@@ -1,9 +1,9 @@
-use super::tare::{LineFormat, TareMonitor};
+use super::tare::{LineFormat, RequestedTare, TareMonitor};
 use crate::arduino_protocol::DecodedLine;
 use hamownia_core::{Rejection, Session};
 use std::time::Duration;
 
-/// Decides whether an operator may start a measurement.
+/// Decides whether an operator may start a measurement or request a tare.
 ///
 /// The session alone would accept a frame sent before the restart that follows
 /// the connection. The end of the tare alone does not tell whether the last
@@ -14,7 +14,7 @@ pub struct StartGate {
     tare: TareMonitor,
 }
 
-/// Why a measurement cannot start now. The arm length is not checked here.
+/// Why a measurement or a tare cannot start now. The arm length is not checked here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotReady {
     /// The device may still tare, so the load must stay off.
@@ -46,17 +46,46 @@ impl StartGate {
         }
         session.readiness(at).map_err(NotReady::Session)
     }
+
+    /// A tare needs the same as a Start. An unconfirmed one may also be repeated
+    /// as long as the device sends anything.
+    pub fn check_tare(&self, session: &Session, at: Duration) -> Result<(), NotReady> {
+        let unconfirmed = self.tare.requested() == Some(RequestedTare::Unconfirmed);
+        if unconfirmed && !self.tare.is_silent(at) {
+            return Ok(());
+        }
+        self.check(session, at)
+    }
+
+    /// The tare requested by the operator, until a Start is possible after it.
+    pub fn requested_tare(&self) -> Option<RequestedTare> {
+        self.tare.requested()
+    }
+
+    /// Call after a tare allowed by [`StartGate::check_tare`] with the result of
+    /// the write.
+    pub fn tare_requested(&mut self, at: Duration, sent: bool) {
+        if sent {
+            self.tare.tare_sent(at);
+        } else {
+            self.tare.sending_failed_but_repeatable();
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::arduino_protocol::FrameDecoder;
-    use hamownia_core::{Command, Meters};
+    use hamownia_core::{Command, DeviceCommand, Event, Meters};
 
     const READY: Result<(), NotReady> = Ok(());
     const TARING: Result<(), NotReady> = Err(NotReady::Taring);
     const NO_READING: Result<(), NotReady> = Err(NotReady::Session(Rejection::NoFreshReading));
+
+    fn ms(value: u64) -> Duration {
+        Duration::from_millis(value)
+    }
 
     struct Device {
         gate: StartGate,
@@ -166,5 +195,30 @@ mod tests {
         assert_eq!(device.receive(2200, "2200 11 TARING"), TARING);
         assert_eq!(device.receive(2400, "2400 12 OK"), TARING);
         assert_eq!(device.receive(2600, "2600 13 OK"), READY);
+    }
+
+    #[test]
+    fn unconfirmed_tare_can_be_repeated_after_five_seconds_while_data_come() {
+        let mut device = Device::ready();
+        let session = &mut device.session;
+        session.execute(ms(2000), Command::Tare).unwrap();
+        let sent = Event::CommandSent {
+            command: DeviceCommand::Tare,
+            succeeded: true,
+        };
+        session.apply(ms(2000), sent);
+        device.gate.tare_requested(ms(2000), true);
+        assert_eq!(device.receive(6500, "6500 32 TARING"), TARING);
+        for (at, requested, allowed) in [
+            (6999, RequestedTare::Awaited, false),
+            (7000, RequestedTare::Unconfirmed, true),
+            (7499, RequestedTare::Unconfirmed, true),
+            (7500, RequestedTare::Unconfirmed, false),
+        ] {
+            assert_eq!(device.receive(at, ""), TARING, "{at}");
+            assert_eq!(device.gate.requested_tare(), Some(requested), "{at}");
+            let check = device.gate.check_tare(&device.session, ms(at));
+            assert_eq!(check.is_ok(), allowed, "{at}");
+        }
     }
 }

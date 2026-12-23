@@ -2,7 +2,8 @@
 
 use hamownia_core::{DisconnectReason, MeasurementStatus, Meters, Rejection};
 use hamownia_infrastructure::live::{
-    Indication, MeasurementSummary, NotReady, Peak, Phase, SessionState, StorageFailure,
+    FailedRequest, Indication, MeasurementSummary, NotReady, Peak, Phase, RequestedTare,
+    SessionState, StorageFailure,
 };
 use hamownia_infrastructure::session_file::SessionFileError;
 use std::time::Duration;
@@ -10,6 +11,7 @@ use std::time::Duration;
 /// The storage normally saves everything within about a second.
 const LATE_STORAGE: Duration = Duration::from_secs(3);
 const NO_VALUE: &str = "–";
+const TARING: &str = "Nie obciążaj, trwa tara";
 /// A lost digit of the device time looks the same as a restart.
 const RESTARTED: &str = "przerwany: restart płytki albo uszkodzona linia";
 
@@ -27,12 +29,14 @@ pub enum Connection<'a> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Screen {
     pub status: Message,
-    pub rejected_start: Option<String>,
+    /// Why the last Start or tare had no effect.
+    pub failed_request: Option<String>,
     pub storage: Option<Message>,
     pub can_connect: bool,
     pub can_disconnect: bool,
     pub can_start: bool,
     pub can_stop: bool,
+    pub can_tare: bool,
     /// During a measurement the arm field is locked and shows this text.
     pub locked_arm: Option<String>,
     pub rpm: Number,
@@ -106,9 +110,9 @@ pub fn describe(connection: Connection<'_>, arm: Option<Meters>) -> Screen {
     };
     Screen {
         status: describe_status(connection),
-        rejected_start: connected
-            .and_then(|state| state.rejected_start)
-            .map(|reason| format!("Start odrzucony: {}", describe_reason(reason))),
+        failed_request: connected
+            .and_then(|state| state.failed_request)
+            .map(describe_failed_request),
         storage: state.filter(|_| !broken).map(describe_storage),
         can_connect: match connection {
             Connection::None | Connection::Broken(_) => true,
@@ -118,6 +122,7 @@ pub fn describe(connection: Connection<'_>, arm: Option<Meters>) -> Screen {
         can_disconnect: connected.is_some(),
         can_start: ready && active.is_none() && arm.is_some(),
         can_stop: active.is_some(),
+        can_tare: connected.is_some_and(|state| state.tare_allowed),
         locked_arm: active.map(|measurement| decimal(measurement.arm.value())),
         rpm: number(|state| state.rpm, 0),
         torque: number(|state| state.torque, 2),
@@ -159,6 +164,9 @@ fn describe_status(connection: Connection<'_>) -> Message {
             Tone::Error,
             "Ten program płytki nie pozwala na pomiar: nie potwierdza tary ani świeżości wagi",
         ),
+        (Phase::Connected, None, Err(_)) if state.requested_tare.is_some() => {
+            describe_requested_tare(state.requested_tare)
+        }
         (Phase::Connected, None, Err(NotReady::Taring)) if interrupted => Message::new(
             Tone::Error,
             format!("Pomiar {RESTARTED}. Odciąż i poczekaj na tarę"),
@@ -166,9 +174,7 @@ fn describe_status(connection: Connection<'_>) -> Message {
         (Phase::Connected, None, Err(_)) if interrupted => {
             Message::new(Tone::Error, format!("Pomiar {RESTARTED}"))
         }
-        (Phase::Connected, None, Err(NotReady::Taring)) => {
-            Message::new(Tone::Warning, "Nie obciążaj, trwa tara")
-        }
+        (Phase::Connected, None, Err(NotReady::Taring)) => Message::new(Tone::Warning, TARING),
         (Phase::Connected, None, Err(reason)) => Message::new(
             Tone::Warning,
             format!("Niegotowy: {}", describe_reason(reason)),
@@ -178,6 +184,14 @@ fn describe_status(connection: Connection<'_>) -> Message {
         (Phase::Closed(DisconnectReason::ConnectionLost), ..) => {
             Message::new(Tone::Error, "Utracono połączenie z płytką")
         }
+    }
+}
+
+fn describe_requested_tare(tare: Option<RequestedTare>) -> Message {
+    if tare == Some(RequestedTare::Unconfirmed) {
+        Message::new(Tone::Error, "Brak potwierdzenia tary. Odciąż i ponów Tarę")
+    } else {
+        Message::new(Tone::Warning, TARING)
     }
 }
 
@@ -201,12 +215,24 @@ fn describe_missing_data(state: &SessionState) -> Option<Message> {
     })
 }
 
+fn describe_failed_request(request: FailedRequest) -> String {
+    match request {
+        FailedRequest::StartRejected(reason) => {
+            format!("Start odrzucony: {}", describe_reason(reason))
+        }
+        FailedRequest::TareRejected(reason) => {
+            format!("Tara odrzucona: {}", describe_reason(reason))
+        }
+        FailedRequest::TareNotSent => "Nie wysłano tary, ponów".to_owned(),
+    }
+}
+
 fn describe_reason(reason: NotReady) -> &'static str {
     match reason {
         NotReady::Taring => "trwa tara",
         NotReady::Session(rejection) => match rejection {
             Rejection::NotConnected => "brak połączenia",
-            Rejection::MeasurementActive => "pomiar już trwa",
+            Rejection::MeasurementActive => "trwa pomiar",
             Rejection::NoActiveMeasurement => "nie ma pomiaru",
             Rejection::ArmNotSet => "nie podano ramienia",
             Rejection::AwaitingConfirmation => "płytka nie potwierdziła polecenia",
@@ -444,6 +470,72 @@ mod tests {
             assert_eq!(screen.status.text, text);
             assert_eq!(screen.can_start, readiness.is_ok(), "{text}");
             assert!(!screen.can_stop && screen.can_disconnect && !screen.can_connect);
+        }
+    }
+
+    #[test]
+    fn tare_button_follows_the_session_and_needs_no_arm() {
+        let mut state = ready();
+        assert!(!describe_session(&state).can_tare);
+        state.tare_allowed = true;
+        assert!(describe(Connection::Session(&state), None).can_tare);
+        for connection in [
+            Connection::None,
+            Connection::Connecting(Some(&state)),
+            Connection::Broken(&state),
+        ] {
+            assert!(!describe(connection, state.arm).can_tare, "{connection:?}");
+        }
+        state.phase = Phase::Closing(DisconnectReason::Requested);
+        assert!(!describe_session(&state).can_tare);
+    }
+
+    #[test]
+    fn requested_tare_is_described_until_the_device_is_ready() {
+        // An earlier restart is not the reason of this tare.
+        let restarted = vec![measurement(1, MeasurementStatus::DeviceRestarted)];
+        for measurements in [Vec::new(), restarted] {
+            let mut state = SessionState {
+                readiness: Err(NotReady::Taring),
+                requested_tare: Some(RequestedTare::Awaited),
+                measurements,
+                ..ready()
+            };
+            let awaited = message(Tone::Warning, "Nie obciążaj, trwa tara");
+            assert_eq!(describe_session(&state).status, awaited);
+            state.requested_tare = Some(RequestedTare::Unconfirmed);
+            let text = "Brak potwierdzenia tary. Odciąż i ponów Tarę";
+            let screen = describe_session(&state);
+            assert_eq!(screen.status, message(Tone::Error, text));
+            assert!(!screen.can_start);
+            state.silent = true;
+            assert!(
+                (describe_session(&state).status.text).starts_with("Brak danych od"),
+                "{state:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn failed_start_and_tare_are_explained() {
+        let active = NotReady::Session(Rejection::MeasurementActive);
+        for (request, text) in [
+            (
+                FailedRequest::StartRejected(NotReady::Taring),
+                "Start odrzucony: trwa tara",
+            ),
+            (
+                FailedRequest::TareRejected(active),
+                "Tara odrzucona: trwa pomiar",
+            ),
+            (FailedRequest::TareNotSent, "Nie wysłano tary, ponów"),
+        ] {
+            let state = SessionState {
+                failed_request: Some(request),
+                ..ready()
+            };
+            let shown = describe_session(&state).failed_request;
+            assert_eq!(shown.as_deref(), Some(text));
         }
     }
 

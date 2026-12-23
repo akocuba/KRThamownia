@@ -50,6 +50,14 @@ pub enum LineFormat {
     Extended,
 }
 
+/// A tare sent on request, until the load is allowed after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestedTare {
+    Awaited,
+    /// The device did not confirm it in time, but still may.
+    Unconfirmed,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TareChange {
     Finished {
@@ -65,7 +73,7 @@ pub enum TareChange {
 impl TareMonitor {
     /// Call after every read, also one without data.
     pub fn check(&mut self, at: Duration) -> Option<TareChange> {
-        if self.finished && at - self.last_data >= MAX_GAP {
+        if self.finished && self.is_silent(at) {
             self.returns_after_silence = true;
             return self.invalidate(at);
         }
@@ -129,6 +137,32 @@ impl TareMonitor {
     pub fn sending_failed(&mut self) {
         self.stage = Stage::NotSent;
         self.restart_counting();
+    }
+
+    /// For a program whose operator may repeat the request. Unlike after
+    /// [`TareMonitor::sending_failed`], the next readings allow the load again,
+    /// unless an earlier request still waits for its confirmation.
+    pub fn sending_failed_but_repeatable(&mut self) {
+        if self.requested().is_none() {
+            self.stage = Stage::Startup;
+        }
+        self.restart_counting();
+    }
+
+    pub fn requested(&self) -> Option<RequestedTare> {
+        match self.stage {
+            Stage::Requested {
+                confirmed: false,
+                warned: true,
+                ..
+            } => Some(RequestedTare::Unconfirmed),
+            Stage::Requested { .. } if !self.finished => Some(RequestedTare::Awaited),
+            _ => None,
+        }
+    }
+
+    pub fn is_silent(&self, at: Duration) -> bool {
+        at - self.last_data >= MAX_GAP
     }
 
     /// Of the last reading.

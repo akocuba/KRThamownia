@@ -1,9 +1,10 @@
 use super::super::gate::NotReady;
 use super::super::storage::StorageFailure;
+use super::super::tare::RequestedTare;
 use crate::arduino_protocol::Message;
 use crate::recording::ReceivedLine;
 use hamownia_core::{
-    DisconnectReason, FrameDecision, Measurement, MeasurementStatus, Meters, Sample,
+    DeviceCommand, DisconnectReason, FrameDecision, Measurement, MeasurementStatus, Meters, Sample,
 };
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -26,8 +27,11 @@ pub struct SessionState {
     pub phase: Phase,
     /// Whether a Start would be accepted. The arm length is not checked here.
     pub readiness: Result<(), NotReady>,
-    /// Why the last Start was rejected. Cleared by the next accepted one.
-    pub rejected_start: Option<NotReady>,
+    /// Whether a tare would be sent now.
+    pub tare_allowed: bool,
+    pub requested_tare: Option<RequestedTare>,
+    /// The last Start or tare, if it failed.
+    pub failed_request: Option<FailedRequest>,
     pub arm: Option<Meters>,
     /// When any bytes came last. `None` before the first ones.
     pub last_data: Option<Duration>,
@@ -46,6 +50,14 @@ pub struct SessionState {
     /// Samples of the last measurement, in order.
     pub curve: Vec<CurvePoint>,
     pub storage: StorageState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailedRequest {
+    StartRejected(NotReady),
+    TareRejected(NotReady),
+    /// The port did not take it.
+    TareNotSent,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,7 +154,9 @@ impl Default for SessionState {
             at: Duration::ZERO,
             phase: Phase::Connected,
             readiness: Err(NotReady::Taring),
-            rejected_start: None,
+            tare_allowed: false,
+            requested_tare: None,
+            failed_request: None,
             arm: None,
             last_data: None,
             silent: false,
@@ -279,6 +293,10 @@ impl Indicators {
             self.power.withdrawn = true;
             return;
         }
+        // The previous values were calculated with another zero.
+        if line.line.content == Ok(Message::Confirmation(DeviceCommand::Tare)) {
+            self.forget_load();
+        }
         let (Ok(Message::Frame(frame)), Some(report)) = (line.line.content, line.report) else {
             return;
         };
@@ -300,7 +318,8 @@ impl Indicators {
         }
     }
 
-    /// Values calculated with the previous arm length must not be shown any more.
+    /// Values calculated with the previous arm length or zero must not be shown
+    /// any more.
     pub fn forget_load(&mut self) {
         self.torque = Reading::default();
         self.power = Reading::default();

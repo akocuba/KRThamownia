@@ -1,6 +1,6 @@
 //! Failures of the device and of the disk, one for each trial port.
 
-use crate::port::{Lines, PORT_NAME, lines};
+use crate::port::{Line, Lines, PORT_NAME, lines};
 use hamownia_desktop::NewFile;
 use hamownia_infrastructure::live::BatchWriter;
 use hamownia_infrastructure::session_file::{Entry, MeasurementResult, SessionFileError};
@@ -26,10 +26,12 @@ pub enum Fault {
     SlowStorage,
     NoData,
     OldFirmware,
+    UnconfirmedTare,
+    FailedTare,
 }
 
 impl Fault {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 11] = [
         Self::None,
         Self::Silence,
         Self::Restart,
@@ -39,6 +41,8 @@ impl Fault {
         Self::SlowStorage,
         Self::NoData,
         Self::OldFirmware,
+        Self::UnconfirmedTare,
+        Self::FailedTare,
     ];
 
     pub fn port_name(self) -> String {
@@ -52,6 +56,8 @@ impl Fault {
             Self::SlowStorage => "wolny zapis",
             Self::NoData => "brak danych",
             Self::OldFirmware => "stary program płytki",
+            Self::UnconfirmedTare => "tara bez potwierdzenia",
+            Self::FailedTare => "błąd wysyłki tary",
         };
         format!("{PORT_NAME}, {fault}")
     }
@@ -63,13 +69,16 @@ impl Fault {
         named.unwrap_or(Self::None)
     }
 
-    /// What the device sends. The port is lost when the lines end.
+    /// What the device sends without any request. The port is lost when the lines end.
     pub fn lines(self) -> Lines {
         let before = |end| lines().take_while(move |(at, _)| *at < end);
         match self {
-            Self::None | Self::FailedStorage | Self::NoFile | Self::SlowStorage => {
-                Box::new(lines())
-            }
+            Self::None
+            | Self::FailedStorage
+            | Self::NoFile
+            | Self::SlowStorage
+            | Self::UnconfirmedTare
+            | Self::FailedTare => Box::new(lines()),
             Self::Silence => Box::new(
                 lines().filter(|(at, _)| !(DEVICE_FAILURE..DEVICE_FAILURE + SILENCE).contains(at)),
             ),
@@ -80,10 +89,10 @@ impl Fault {
                 Box::new(before(DEVICE_FAILURE).chain(again))
             }
             Self::LostPort => Box::new(before(DEVICE_FAILURE)),
-            Self::NoData => Box::new(std::iter::once((Duration::MAX, String::new()))),
-            Self::OldFirmware => Box::new(lines().filter_map(|(at, line)| {
-                let (reading, _) = line.split_once(";MS")?;
-                Some((at, format!("{reading}\r\n")))
+            Self::NoData => Box::new(std::iter::once((Duration::MAX, Line::TareFinished))),
+            Self::OldFirmware => Box::new(lines().filter_map(|(at, line)| match line {
+                Line::Frame(frame) => Some((at, Line::Reading(frame))),
+                _ => None,
             })),
         }
     }

@@ -13,11 +13,14 @@ use egui_kittest::kittest::Queryable;
 use faults::Fault;
 use hamownia_core::{MeasurementStatus, Meters};
 use hamownia_desktop::{App, NewFile, Setup};
+use hamownia_infrastructure::live::OperatorRequest::{Disconnect, SetArm, Start, Stop, Tare};
 use hamownia_infrastructure::live::{
-    BatchWriter, OperatorRequest, QUEUE_CAPACITY, SessionState, SharedState, Storage, control,
+    BatchWriter, FailedRequest, OperatorRequest, QUEUE_CAPACITY, RequestedTare, SessionState,
+    SharedState, Storage, control,
 };
 use hamownia_infrastructure::serial::{DevicePort, Ports};
 use hamownia_infrastructure::session_file::{Entry, MeasurementResult, SessionFileError};
+use port::TrialDevice;
 use std::cell::Cell;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
@@ -32,14 +35,14 @@ impl BatchWriter for Nowhere {
 }
 
 /// Delivers the same lines without waiting for them.
-struct FastPort<'a, L> {
+struct FastPort<'a> {
     clock: &'a Cell<Duration>,
-    lines: L,
+    device: TrialDevice,
 }
 
-impl<L: Iterator<Item = (Duration, String)>> Read for FastPort<'_, L> {
+impl Read for FastPort<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let Some((at, line)) = self.lines.next() else {
+        let Some((at, line)) = self.device.next() else {
             return Err(io::ErrorKind::BrokenPipe.into());
         };
         self.clock.set(at);
@@ -48,9 +51,9 @@ impl<L: Iterator<Item = (Duration, String)>> Read for FastPort<'_, L> {
     }
 }
 
-impl<L> Write for FastPort<'_, L> {
+impl Write for FastPort<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        Ok(bytes.len())
+        self.device.receive(self.clock.get(), bytes)
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -58,7 +61,7 @@ impl<L> Write for FastPort<'_, L> {
     }
 }
 
-impl<L: Iterator<Item = (Duration, String)>> DevicePort for FastPort<'_, L> {
+impl DevicePort for FastPort<'_> {
     fn is_present(&mut self) -> bool {
         true
     }
@@ -66,24 +69,32 @@ impl<L: Iterator<Item = (Duration, String)>> DevicePort for FastPort<'_, L> {
 
 /// Two measurements as announced for the trial window. Calls `see` with every
 /// state and returns the last one.
-fn measure(fault: Fault, mut see: impl FnMut(&SessionState)) -> SessionState {
+fn measure(fault: Fault, see: impl FnMut(&SessionState)) -> SessionState {
+    let requests = [
+        (4, SetArm(Meters::new(0.5).unwrap())),
+        (4, Start),
+        (23, Stop),
+        (24, Start),
+        (43, Stop),
+        (44, Disconnect),
+    ];
+    run(fault, &requests, see)
+}
+
+/// The times of the requests are in seconds.
+fn run(
+    fault: Fault,
+    requests: &[(u64, OperatorRequest)],
+    mut see: impl FnMut(&SessionState),
+) -> SessionState {
     let clock = Cell::new(Duration::ZERO);
     let port = FastPort {
         clock: &clock,
-        lines: fault.lines(),
+        device: TrialDevice::new(fault),
     };
     let shared = SharedState::default();
     let mut state = SessionState::default();
-    let mut requests = [
-        (4, OperatorRequest::SetArm(Meters::new(0.5).unwrap())),
-        (4, OperatorRequest::Start),
-        (23, OperatorRequest::Stop),
-        (24, OperatorRequest::Start),
-        (43, OperatorRequest::Stop),
-        (44, OperatorRequest::Disconnect),
-    ]
-    .into_iter()
-    .peekable();
+    let mut requests = requests.iter().peekable();
     let storage = Storage::start(Nowhere, QUEUE_CAPACITY);
     control(
         port,
@@ -94,7 +105,7 @@ fn measure(fault: Fault, mut see: impl FnMut(&SessionState)) -> SessionState {
             shared.read(&mut state);
             see(&state);
             let due = requests.next_if(|(at, _)| Duration::from_secs(*at) <= state.at);
-            due.map(|(_, request)| request)
+            due.map(|(_, request)| *request)
         },
     );
     shared.read(&mut state);
@@ -111,6 +122,17 @@ fn weaker_and_stronger_run_have_the_announced_maxima() {
     });
     let ready_at = ready_at.unwrap();
     assert!((3..=4).contains(&ready_at.as_secs()), "{ready_at:?}");
+    // The second one contains 0.17 N·m of the drift.
+    assert_eq!(
+        maxima(&state),
+        [
+            "19.61 N·m, 6000 RPM, 24.43 KM, 10000 RPM",
+            "21.75 N·m, 6000 RPM, 27.12 KM, 10000 RPM",
+        ]
+    );
+}
+
+fn maxima(state: &SessionState) -> Vec<String> {
     let maxima = state.measurements.iter().map(|measurement| {
         let torque = measurement.max_torque.unwrap();
         let power = measurement.max_power.unwrap();
@@ -119,13 +141,62 @@ fn weaker_and_stronger_run_have_the_announced_maxima() {
             torque.value, torque.rpm, power.value, power.rpm
         )
     });
+    maxima.collect()
+}
+
+#[test]
+fn tare_removes_the_drift_from_the_next_measurement() {
+    let requests = [
+        (4, SetArm(Meters::new(0.5).unwrap())),
+        (4, Start),
+        (19, Stop),
+        (20, Tare),
+        (23, Start),
+        (43, Stop),
+        (44, Disconnect),
+    ];
+    let mut before = None;
+    let mut after = None;
+    let state = run(Fault::None, &requests, |state| {
+        let torque = state.torque.now.map(|value| format!("{value:.2}"));
+        match state.at.as_secs() {
+            19 => before = torque,
+            23 => after = torque,
+            _ => {}
+        }
+    });
+    assert_eq!(before.as_deref(), Some("0.17"));
+    assert_eq!(after.unwrap().trim_start_matches('-'), "0.00");
     assert_eq!(
-        maxima.collect::<Vec<_>>(),
+        maxima(&state),
         [
             "19.61 N·m, 6000 RPM, 24.43 KM, 10000 RPM",
             "21.57 N·m, 6000 RPM, 26.88 KM, 10000 RPM",
         ]
     );
+}
+
+/// The first tare fails in the announced way and the repeated one works.
+#[test]
+fn failed_tare_can_be_repeated() {
+    let requests = [(4, Tare), (11, Tare), (15, Disconnect)];
+    for fault in [Fault::UnconfirmedTare, Fault::FailedTare] {
+        let mut unconfirmed = false;
+        let mut not_sent = false;
+        let mut ready_at = Vec::new();
+        run(fault, &requests, |state| {
+            unconfirmed |= state.requested_tare == Some(RequestedTare::Unconfirmed);
+            not_sent |= state.failed_request == Some(FailedRequest::TareNotSent);
+            let second = state.at.as_secs();
+            if state.readiness.is_ok() && !ready_at.contains(&second) {
+                ready_at.push(second);
+            }
+        });
+        assert_eq!(unconfirmed, fault == Fault::UnconfirmedTare, "{fault:?}");
+        assert_eq!(not_sent, fault == Fault::FailedTare, "{fault:?}");
+        assert_eq!(ready_at.contains(&10), fault == Fault::FailedTare);
+        assert!(!ready_at.contains(&12) && ready_at.contains(&14));
+    }
 }
 
 /// Every failure of the device comes after the full first run, during the second.

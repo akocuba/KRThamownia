@@ -36,6 +36,10 @@ enum Device {
 struct Bench {
     device: Device,
     sequence: u32,
+    /// Sent before the next frame.
+    confirms_tare: bool,
+    tares: u32,
+    takes_requests: bool,
     port_opens: bool,
     opened: u32,
     has_disk: bool,
@@ -82,6 +86,11 @@ impl Read for Shared {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         thread::sleep(Duration::from_millis(10));
         let mut bench = self.get();
+        if std::mem::take(&mut bench.confirms_tare) {
+            let line = b"TARE_OK\r\n";
+            buffer[..line.len()].copy_from_slice(line);
+            return Ok(line.len());
+        }
         let state = match bench.device {
             Device::Sending => "OK",
             Device::Taring => "TARING",
@@ -98,6 +107,12 @@ impl Read for Shared {
 
 impl Write for Shared {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let mut bench = self.get();
+        if !bench.takes_requests {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        assert_eq!(bytes, b"t");
+        bench.tares += 1;
         Ok(bytes.len())
     }
 
@@ -155,6 +170,9 @@ impl Window {
         let bench = Shared(Arc::new(Mutex::new(Bench {
             device: Device::Sending,
             sequence: 0,
+            confirms_tare: false,
+            tares: 0,
+            takes_requests: true,
             port_opens: true,
             opened: 0,
             has_disk: true,
@@ -478,4 +496,50 @@ fn measurements_without_a_file_are_marked_from_the_beginning() {
     window.wait_for("Rozłączono");
     window.click("Połącz");
     assert!(window.shows("Pomiar 1 nie jest zapisany i zniknie z ekranu. Pliku sesji nie ma."));
+}
+
+#[test]
+fn tare_button_waits_for_the_device_and_is_off_in_a_measurement() {
+    let mut window = Window::connected("tare");
+    window.click("Tara");
+    window.wait_for("Nie obciążaj, trwa tara");
+    // Readings go on, but the device has not confirmed the tare.
+    for _ in 0..20 {
+        window.pass();
+        thread::sleep(Duration::from_millis(5));
+    }
+    window.click("Tara");
+    window.harness.key_press(Key::F5);
+    window.pass();
+    assert!(window.shows("Nie obciążaj, trwa tara") && !window.shows("Pomiar 1"));
+    assert_eq!(window.bench.get().tares, 1);
+
+    window.bench.get().confirms_tare = true;
+    window.wait_for("Gotowy");
+    window.start(1);
+    window.click("Tara");
+    window.stop(1);
+    assert_eq!(window.bench.get().tares, 1);
+    assert!(!window.shows("Tara odrzucona"));
+    window.click("Rozłącz");
+    window.wait_for("Sesja zapisana");
+    let recorded = window.read_file(1);
+    assert_eq!(recorded.results.len(), 1);
+    assert!(agrees_with_replay(&recorded));
+}
+
+#[test]
+fn tare_that_was_not_sent_is_explained_until_the_next_one() {
+    let mut window = Window::connected("tare-not-sent");
+    window.bench.get().takes_requests = false;
+    window.click("Tara");
+    window.wait_for("Nie wysłano tary, ponów");
+    window.wait_for("Gotowy");
+    assert!(window.shows("Nie wysłano tary, ponów"));
+    window.bench.get().takes_requests = true;
+    window.click("Tara");
+    window.wait_for("Nie obciążaj, trwa tara");
+    assert!(!window.shows("Nie wysłano tary, ponów"));
+    window.bench.get().confirms_tare = true;
+    window.wait_for("Gotowy");
 }

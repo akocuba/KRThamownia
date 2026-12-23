@@ -4,20 +4,21 @@ mod state;
 mod store;
 
 pub use state::{
-    CurvePoint, Indication, MeasurementSummary, Peak, Phase, SessionState, SharedState,
-    StorageState,
+    CurvePoint, FailedRequest, Indication, MeasurementSummary, Peak, Phase, SessionState,
+    SharedState, StorageState,
 };
 
 use super::gate::{NotReady, StartGate};
 use super::silence::SilenceMonitor;
 use super::storage::Storage;
-use super::tare::LineFormat;
+use super::tare::{LineFormat, RequestedTare};
 use super::{PRESENCE_INTERVAL, READ_BUFFER, read_available};
+use crate::arduino_protocol::encode_command;
 use crate::recording::Recording;
 use crate::serial::DevicePort;
 use crate::session_file::{Request, SessionFileError};
 use hamownia_core::{
-    DisconnectReason, FrameDecision, Measurement, MeasurementStatus, Meters, Rejection,
+    DisconnectReason, Effect, FrameDecision, MeasurementStatus, Meters, Rejection,
 };
 use state::{CurveBreaks, Indicators};
 use std::convert::Infallible;
@@ -31,6 +32,8 @@ pub enum OperatorRequest {
     SetArm(Meters),
     Start,
     Stop,
+    /// Sends one tare. The operator repeats it when the device does not confirm.
+    Tare,
     /// Stops an active measurement and ends the session.
     Disconnect,
 }
@@ -62,7 +65,7 @@ pub fn control<P: DevicePort>(
         last_data: None,
         indicators: Indicators::default(),
         curve_breaks: CurveBreaks::default(),
-        rejected_start: None,
+        failed_request: None,
         shared,
     };
     control.publish(now(), Phase::Connected);
@@ -80,7 +83,7 @@ struct Control<'a> {
     last_data: Option<Duration>,
     indicators: Indicators,
     curve_breaks: CurveBreaks,
-    rejected_start: Option<NotReady>,
+    failed_request: Option<FailedRequest>,
     shared: &'a SharedState,
 }
 
@@ -98,6 +101,7 @@ impl Control<'_> {
                     OperatorRequest::SetArm(arm) => self.set_arm(now(), arm),
                     OperatorRequest::Start => self.start(now()),
                     OperatorRequest::Stop => self.stop(now()),
+                    OperatorRequest::Tare => self.tare(port, now),
                     OperatorRequest::Disconnect => return DisconnectReason::Requested,
                 }
             }
@@ -136,8 +140,8 @@ impl Control<'_> {
             .gate
             .check(self.recording.session(), at)
             .and_then(|()| stored(self.recording.start(at)).map_err(NotReady::Session));
-        self.rejected_start = decision.err();
-        if self.rejected_start.is_none() {
+        self.failed_request = decision.err().map(FailedRequest::StartRejected);
+        if decision.is_ok() {
             self.silence.measurement_started();
             self.curve_breaks = CurveBreaks::default();
         }
@@ -146,6 +150,43 @@ impl Control<'_> {
     fn stop(&mut self, at: Duration) {
         // The measurement may have just ended on its own.
         let _ = stored(self.recording.request(at, Request::Stop));
+    }
+
+    /// During a measurement the session rejects a tare, so the file shows it. A
+    /// tare stopped by the gate never reaches the session.
+    fn tare(&mut self, port: &mut impl DevicePort, now: &mut impl FnMut() -> Duration) {
+        let at = now();
+        let allowed = self.gate.check_tare(self.recording.session(), at);
+        if let Err(reason) = allowed
+            && !self.is_measuring()
+        {
+            // The second click of a double one changes nothing.
+            let is_repeated = self.gate.requested_tare() == Some(RequestedTare::Awaited)
+                || self.failed_request == Some(FailedRequest::TareNotSent);
+            if !is_repeated {
+                self.failed_request = Some(FailedRequest::TareRejected(reason));
+            }
+            return;
+        }
+        match stored(self.recording.request(at, Request::Tare)) {
+            Ok(Some(Effect::Send(command))) => {
+                let sent = port.write_all(encode_command(command)).is_ok();
+                let at = now();
+                stored(self.recording.command_sent(at, command, sent));
+                self.gate.tare_requested(at, sent);
+                self.failed_request = (!sent).then_some(FailedRequest::TareNotSent);
+            }
+            Ok(None) => {}
+            Err(rejection) => {
+                let reason = NotReady::Session(rejection);
+                self.failed_request = Some(FailedRequest::TareRejected(reason));
+            }
+        }
+    }
+
+    fn is_measuring(&self) -> bool {
+        let last = self.recording.session().measurements().last();
+        last.is_some_and(|last| last.status() == MeasurementStatus::Active)
     }
 
     fn receive(&mut self, at: Duration, bytes: &[u8]) {
@@ -165,8 +206,7 @@ impl Control<'_> {
 
     /// Stops an active measurement, unless the lost connection ends it.
     fn close(&mut self, at: Duration, reason: DisconnectReason) {
-        let status = (self.recording.session().measurements().last()).map(Measurement::status);
-        if status == Some(MeasurementStatus::Active) && reason == DisconnectReason::Requested {
+        if self.is_measuring() && reason == DisconnectReason::Requested {
             self.stop(at);
         }
         stored(self.recording.disconnect(at, reason));
@@ -180,6 +220,7 @@ impl Control<'_> {
 
     fn publish(&mut self, at: Duration, phase: Phase) {
         let storage = self.recording.store_mut().state(at);
+        let measuring = self.is_measuring();
         let session = self.recording.session();
         let readiness = if phase == Phase::Connected {
             self.gate.check(session, at)
@@ -190,7 +231,11 @@ impl Control<'_> {
             state.at = at;
             state.phase = phase;
             state.readiness = readiness;
-            state.rejected_start = self.rejected_start;
+            state.tare_allowed = phase == Phase::Connected
+                && !measuring
+                && self.gate.check_tare(session, at).is_ok();
+            state.requested_tare = self.gate.requested_tare();
+            state.failed_request = self.failed_request;
             state.arm = session.arm();
             state.last_data = self.last_data;
             state.silent = phase == Phase::Connected && self.silence.is_silent();

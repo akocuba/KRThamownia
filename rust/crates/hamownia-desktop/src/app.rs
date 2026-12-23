@@ -262,7 +262,7 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
             }
         });
         draw_message(ui, &screen.status, 22.0);
-        for problem in [&self.problem, &screen.rejected_start]
+        for problem in [&self.problem, &screen.failed_request]
             .into_iter()
             .flatten()
         {
@@ -330,10 +330,9 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
         ui.add_space(8.0);
         self.draw_arm(ui, screen);
         ui.add_space(8.0);
+        let button =
+            |text: &str| Button::new(RichText::new(text).size(20.0)).min_size([150.0, 44.0].into());
         ui.horizontal(|ui| {
-            let button = |text: &str| {
-                Button::new(RichText::new(text).size(20.0)).min_size([150.0, 44.0].into())
-            };
             let start = button(&format!("Start ({})", START_KEY.name()));
             if ui.add_enabled(screen.can_start, start).clicked() {
                 self.start();
@@ -342,6 +341,13 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
             if ui.add_enabled(screen.can_stop, stop).clicked() {
                 self.send(OperatorRequest::Stop);
             }
+        });
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            if (ui.add_enabled(screen.can_tare, button("Tara"))).clicked() {
+                self.send(OperatorRequest::Tare);
+            }
+            ui.label("Taruj bez obciążenia");
         });
         ui.separator();
         draw_number(ui, "Obroty", "RPM", &screen.rpm);

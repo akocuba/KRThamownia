@@ -17,15 +17,121 @@ const RESTARTED: Duration = Duration::from_millis(1500);
 const TARE_FRAMES: u32 = 10;
 /// Frames of one run together with the pauses around it, 20 s.
 const RUN_FRAMES: u32 = 100;
+const TARE_FINISHED: &str = "TARE_OK\r\n";
+/// From the first pause between the runs the load cell without any load shows
+/// 35 g, until the next tare. Only on the port without a failure.
+const DRIFT_START: Duration = Duration::from_millis(18_600);
+const DRIFT: f64 = -35.0;
 
 /// Lines with their times since the connection.
-pub type Lines = Box<dyn Iterator<Item = (Duration, String)>>;
+pub type Lines = Box<dyn Iterator<Item = (Duration, Line)>>;
+
+pub enum Line {
+    Frame(Frame),
+    /// The same in the RPM/G format.
+    Reading(Frame),
+    TareFinished,
+}
+
+pub struct Frame {
+    device_ms: u32,
+    sequence: u32,
+    /// The tare at startup.
+    taring: bool,
+    rpm: f64,
+    load: f64,
+}
+
+/// Gives lines with their times and answers the requests for a tare.
+pub struct TrialDevice {
+    fault: Fault,
+    lines: Lines,
+    /// When the requested tare began.
+    tare: Option<Duration>,
+    requested_tares: u32,
+    zero: f64,
+}
+
+impl TrialDevice {
+    pub fn new(fault: Fault) -> Self {
+        Self {
+            fault,
+            lines: fault.lines(),
+            tare: None,
+            requested_tares: 0,
+            zero: 0.0,
+        }
+    }
+
+    pub fn receive(&mut self, at: Duration, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.contains(&b't') {
+            self.requested_tares += 1;
+            if self.fault == Fault::FailedTare && self.requested_tares == 1 {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            self.tare = Some(at);
+        }
+        Ok(bytes.len())
+    }
+
+    fn weigh(&mut self, at: Duration, frame: &Frame) -> String {
+        if frame.taring {
+            // A restarted device forgets the request.
+            self.tare = None;
+            self.zero = 0.0;
+            return describe(frame, "TARING", 0.0);
+        }
+        let drifts = self.fault == Fault::None && at >= DRIFT_START;
+        let load = frame.load + if drifts { DRIFT } else { 0.0 };
+        let confirmation = match self.tare {
+            Some(began) if at < began + TARE_FRAMES * FRAME_INTERVAL => {
+                return describe(frame, "TARING", 0.0);
+            }
+            Some(_) => {
+                self.tare = None;
+                self.zero = load;
+                if self.fault == Fault::UnconfirmedTare && self.requested_tares == 1 {
+                    // One letter was lost on the way.
+                    "TAR_OK\r\n"
+                } else {
+                    TARE_FINISHED
+                }
+            }
+            None => "",
+        };
+        confirmation.to_owned() + &describe(frame, "OK", load - self.zero)
+    }
+}
+
+impl Iterator for TrialDevice {
+    type Item = (Duration, String);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let (at, line) = self.lines.next()?;
+        let text = match line {
+            Line::Frame(frame) => self.weigh(at, &frame),
+            Line::Reading(Frame { rpm, load, .. }) => format!("RPM:{rpm:.1};G:{load:.1}\r\n"),
+            Line::TareFinished => TARE_FINISHED.to_owned(),
+        };
+        Some((at, text))
+    }
+}
+
+fn describe(frame: &Frame, state: &str, load: f64) -> String {
+    let Frame {
+        rpm,
+        device_ms,
+        sequence,
+        ..
+    } = frame;
+    format!("RPM:{rpm:.1};G:{load:.1};MS:{device_ms};SEQ:{sequence};STATE:{state}\r\n")
+}
 
 pub struct TrialPorts;
 
 pub struct TrialPort {
     connected: Instant,
-    lines: Lines,
+    device: TrialDevice,
     /// The line that has not come yet.
     next: Option<(Duration, String)>,
     /// Bytes that did not fit in the buffer of the reader.
@@ -46,7 +152,7 @@ impl Ports for TrialPorts {
     fn open(&self, name: &str) -> Result<(TrialPort, PortInfo), PortError> {
         let port = TrialPort {
             connected: Instant::now(),
-            lines: Fault::of_port(name).lines(),
+            device: TrialDevice::new(Fault::of_port(name)),
             next: None,
             rest: VecDeque::new(),
         };
@@ -61,12 +167,21 @@ impl Ports for TrialPorts {
 }
 
 /// Every line with its time since the connection. They never end.
-pub fn lines() -> impl Iterator<Item = (Duration, String)> {
+pub fn lines() -> impl Iterator<Item = (Duration, Line)> {
+    let frame = |device_ms, sequence, taring, (rpm, load)| {
+        Line::Frame(Frame {
+            device_ms,
+            sequence,
+            taring,
+            rpm,
+            load,
+        })
+    };
     let before_restart = (
         Duration::from_millis(10),
-        frame(60_000, 300, "OK", (0.0, 0.0)),
+        frame(60_000, 300, false, (0.0, 0.0)),
     );
-    let tare = (0..TARE_FRAMES).map(|sequence| (sequence, "TARING", (0.0, 0.0)));
+    let tare = (0..TARE_FRAMES).map(|sequence| (sequence, true, (0.0, 0.0)));
     let confirmed = RESTARTED + TARE_FRAMES * FRAME_INTERVAL;
     let runs = (TARE_FRAMES..).map(|sequence| {
         let index = sequence - TARE_FRAMES;
@@ -75,22 +190,18 @@ pub fn lines() -> impl Iterator<Item = (Duration, String)> {
         } else {
             1.1
         };
-        (sequence, "OK", reading(index % RUN_FRAMES, strength))
+        (sequence, false, reading(index % RUN_FRAMES, strength))
     });
-    let numbered = |(sequence, state, reading)| {
+    let numbered = move |(sequence, taring, reading)| {
         let since_restart = sequence * FRAME_INTERVAL;
         let device_ms = 200 * sequence;
-        let line = frame(device_ms, sequence, state, reading);
+        let line = frame(device_ms, sequence, taring, reading);
         (RESTARTED + since_restart, line)
     };
     std::iter::once(before_restart)
         .chain(tare.map(numbered))
-        .chain([(confirmed, "TARE_OK\r\n".to_owned())])
+        .chain([(confirmed, Line::TareFinished)])
         .chain(runs.map(numbered))
-}
-
-fn frame(device_ms: u32, sequence: u32, state: &str, (rpm, load): (f64, f64)) -> String {
-    format!("RPM:{rpm:.1};G:{load:.1};MS:{device_ms};SEQ:{sequence};STATE:{state}\r\n")
 }
 
 /// RPM and grams at one frame of a run. The torque is highest at 6000 RPM and
@@ -117,7 +228,7 @@ fn reading(index: u32, strength: f64) -> (f64, f64) {
 impl Read for TrialPort {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         if self.rest.is_empty() {
-            let next = self.next.take().or_else(|| self.lines.next());
+            let next = self.next.take().or_else(|| self.device.next());
             let Some((at, line)) = next else {
                 return Err(io::ErrorKind::BrokenPipe.into());
             };
@@ -135,7 +246,7 @@ impl Read for TrialPort {
 
 impl Write for TrialPort {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        Ok(bytes.len())
+        self.device.receive(self.connected.elapsed(), bytes)
     }
 
     fn flush(&mut self) -> io::Result<()> {

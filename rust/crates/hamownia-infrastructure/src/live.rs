@@ -51,7 +51,9 @@ pub enum Notice {
         at: Duration,
         progress: Progress,
     },
-    SilenceBegan,
+    SilenceBegan {
+        measuring: bool,
+    },
     /// Contains the whole time without data.
     SilenceEnded(Duration),
     LoadAllowed {
@@ -207,7 +209,9 @@ impl<P: DevicePort, S: EntryStore> Live<'_, P, S> {
         let at = now();
         if self.silence.check(at) == Some(SilenceChange::Began) {
             self.silences += 1;
-            notify(Notice::SilenceBegan);
+            notify(Notice::SilenceBegan {
+                measuring: self.measurement().is_some(),
+            });
         }
         if let Some(change) = self.tare_monitor.check(at) {
             self.notify_tare(change, notify);
@@ -237,6 +241,7 @@ impl<P: DevicePort, S: EntryStore> Live<'_, P, S> {
                     (self.recording.start(now())).map_err(|_| RecordingEnd::StorageStopped)?;
                 // After a rejection the next frame gives another chance.
                 if decision.is_ok() {
+                    self.silence.measurement_started();
                     notify(Notice::MeasurementStarted);
                 }
                 Ok(())
@@ -306,11 +311,12 @@ impl<P: DevicePort, S: EntryStore> Live<'_, P, S> {
     }
 
     /// While a requested tare has not been sent, the end of the startup tare
-    /// matters to the program only.
+    /// matters to the program only. After the Start nothing is said about the
+    /// load, because the measurement needs it and a restart ends the recording.
     fn notify_tare(&self, change: TareChange, notify: &mut impl FnMut(Notice)) {
         let notice = match change {
             TareChange::Unconfirmed => Notice::TareUnconfirmed,
-            _ if self.tare == TareRequest::NotReached => return,
+            _ if self.tare == TareRequest::NotReached || self.measurement().is_some() => return,
             TareChange::Finished { load, format } => Notice::LoadAllowed { load, format },
             TareChange::Invalidated => Notice::LoadForbidden,
         };

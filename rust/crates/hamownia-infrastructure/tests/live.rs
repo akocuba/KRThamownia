@@ -4,7 +4,7 @@
 mod common;
 
 use common::TestDirectory;
-use hamownia_core::{DisconnectReason, MeasurementStatus, Meters};
+use hamownia_core::{DisconnectReason, Grams, MeasurementStatus, Meters};
 use hamownia_infrastructure::live::{
     BatchWriter, LineFormat, Notice, ProbeResult, RecordingEnd, RecordingOptions, RecordingReport,
     Storage, StorageFailure, TareRequest, probe, record,
@@ -285,6 +285,45 @@ fn measurement_starts_with_the_permission_and_lasts_the_given_time() {
 }
 
 #[test]
+fn break_in_a_measurement_says_nothing_about_the_load() {
+    let clock = Cell::new(Duration::ZERO);
+    let samples = [loaded_frame(12), loaded_frame(13)].concat();
+    let port = || {
+        TestPort::new(&clock)
+            .chunk(1000, frame(10, "OK"))
+            .chunk(1200, frame(11, "OK"))
+            .chunk(4200, samples.clone())
+            .chunk(5000, frame(14, "OK"))
+    };
+    let allowed = (1200, load_allowed(LineFormat::Extended));
+    let recorded = run(&mut port(), measuring(4));
+    assert_eq!(
+        recorded.notices(),
+        [
+            allowed.clone(),
+            (1200, Notice::MeasurementStarted),
+            (2200, Notice::SilenceBegan { measuring: true }),
+            (4200, Notice::SilenceEnded(ms(3000))),
+        ]
+    );
+    assert_eq!(recorded.report.end, RecordingEnd::DurationReached);
+    assert_eq!(recorded.report.silences, 1);
+    assert_eq!(recorded.results[0].samples.len(), 2);
+
+    // Without a measurement the same break may mean a restart with a tare.
+    clock.set(Duration::ZERO);
+    let recorded = run(&mut port(), for_seconds(5));
+    let after_break = Notice::LoadAllowed {
+        load: Grams::new(-1000.0).unwrap(),
+        format: LineFormat::Extended,
+    };
+    assert_eq!(
+        recorded.notices(),
+        [allowed, (2200, Notice::LoadForbidden), (4200, after_break),]
+    );
+}
+
+#[test]
 fn measurement_waits_for_its_start_at_most_thirty_seconds() {
     let clock = Cell::new(Duration::ZERO);
     let ready_from = |at: u64| {
@@ -423,6 +462,11 @@ fn interrupted_measurement_ends_the_recording_with_its_result() {
             panic!("expected one result");
         };
         assert_eq!((result.status, result.samples.len()), (status, samples));
+        let expected = [
+            (1200, load_allowed(LineFormat::Extended)),
+            (1200, Notice::MeasurementStarted),
+        ];
+        assert_eq!(recorded.notices(), expected);
     }
 }
 
@@ -507,7 +551,7 @@ fn silence_does_not_end_the_recording() {
         recorded.notices(),
         [
             (10_000, load_allowed(LineFormat::RpmG)),
-            (13_000, Notice::SilenceBegan),
+            (13_000, Notice::SilenceBegan { measuring: false }),
             (13_000, Notice::LoadForbidden),
             (15_200, Notice::SilenceEnded(ms(3_200))),
         ]
@@ -518,7 +562,10 @@ fn silence_does_not_end_the_recording() {
 
     clock.set(Duration::ZERO);
     let recorded = run(&mut TestPort::new(&clock), for_seconds(60));
-    assert_eq!(recorded.notices(), [(10_000, Notice::SilenceBegan)]);
+    assert_eq!(
+        recorded.notices(),
+        [(10_000, Notice::SilenceBegan { measuring: false })]
+    );
     assert_eq!(recorded.report.progress.bytes, 0);
 }
 
@@ -598,7 +645,10 @@ fn extended_tare_does_not_tolerate_a_longer_silence() {
     let recorded = run(&mut port, with_tare(15));
     assert_eq!(
         recorded.notices(),
-        [(12_400, Notice::TareSent), (13_500, Notice::SilenceBegan)]
+        [
+            (12_400, Notice::TareSent),
+            (13_500, Notice::SilenceBegan { measuring: false })
+        ]
     );
 }
 

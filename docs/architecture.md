@@ -282,7 +282,7 @@ hamownia-cli record PORT PLIK [--duration SEKUNDY] [--arm METRY] [--tare] [--jso
 | Koniec | Upływ `--duration` (1–86400 pełnych sekund od połączenia) albo Enter, co nastąpi pierwsze. Po terminie nie zaczyna się nowy odczyt, a dane z odczytu już trwającego zostają |
 | Brak terminala | Wymagany `--duration`. Linia na wejściu działa jak Enter, a sam koniec wejścia nie kończy nagrania. W terminalu Ctrl+Z działa jak Enter |
 | Istniejący plik | Odmowa przed otwarciem portu. Gdy portu nie da się otworzyć, plik nie powstaje |
-| Cisza | Jedno ostrzeżenie, nagranie trwa. Limit to 1 s, ale nie wcześniej niż 10 s od połączenia, a w RPM/G nie wcześniej niż 5 s po wysłaniu tary, bo stary firmware podczas niej milczy. Ten wyjątek jest tymczasowy i zniknie razem z obsługą RPM/G na żywo. Podczas ciszy program co sekundę sprawdza, czy system nadal wykazuje port |
+| Cisza | Jedno ostrzeżenie, nagranie trwa. Limit to 1 s, ale przed Startem nie wcześniej niż 10 s od połączenia, a w RPM/G nie wcześniej niż 5 s po wysłaniu tary, bo stary firmware podczas niej milczy. Ten wyjątek jest tymczasowy i zniknie razem z obsługą RPM/G na żywo. Podczas ciszy program co sekundę sprawdza, czy system nadal wykazuje port |
 | Błąd lub zniknięcie portu | Plik zamknięty z powodem `connection_lost`. Program nie łączy się ponownie |
 | Błąd zapisu | Nagranie się kończy i nic więcej nie jest dopisywane. Komunikat podaje ostatnie zapisane zdarzenie. Plik pozostaje niezamknięty |
 | Pełna kolejka zapisu (10 000 porcji) | Odbiór się kończy, a program zapisuje kolejkę przez najwyżej 10 s. Plik pozostaje niezamknięty |
@@ -304,6 +304,7 @@ Po komunikacie sekunda ciszy, cofnięcie SEQ lub ramka TARING może oznaczać re
 |---|---|
 | Start | Sam, razem z „można obciążyć”, gdy ostatnia linia jest ramką `STATE:OK`. Z `--tare` dopiero po potwierdzeniu wysłanej tary. `--duration` liczy się od Startu |
 | Brak gotowości przez 30 s od połączenia | Koniec nagrania, `not_ready` i kod 4. Dotyczy też RPM/G, które nie ma stanu. Plik jest zamknięty, bez pomiaru |
+| Przerwa w danych po Starcie | Po 1 s ostrzeżenie, że urządzenie nie przysyła danych, a pomiar trwa. Od Startu program nie pisze „odciąż” ani „można obciążyć”, bo pomiar wymaga obciążenia |
 | Upływ czasu lub Enter | Stop, zapis wyniku, rozłączenie, kod 0. Enter przed Startem kończy nagranie bez pomiaru, także z kodem 0 |
 | Utrata połączenia lub restart płytki | Pomiar kończy się z wynikiem do tej chwili, a z nim nagranie. Kod 4 |
 | Błąd zapisu | Koniec od razu, kod 3. Podsumowanie pokazuje wynik policzony do tej chwili z dopiskiem „wynik niezapisany” |
@@ -321,7 +322,7 @@ W JSON odpowiedź `devices` ma pole `ports`, `probe` pole `probe`, a `record` po
 | `recording.closed` | Czy zapisano koniec sesji |
 | `recording.format`, `probe.format` | `rpm_g`, `extended`, `null` bez rozpoznanych odczytów. Mieszane formaty: w `recording` `mixed`, w `probe` `null` |
 | `recording.tare` | `not_requested`, `not_reached` (nie wysłano), `sending_failed`, `sent` (bez potwierdzenia), `confirmed` |
-| `recording.load_allowed` | Czy na końcu obowiązywał komunikat „można obciążyć” |
+| `recording.load_allowed` | Czy na końcu był spełniony warunek „można obciążyć”. Po Starcie liczony tak samo, choć komunikatów nie widać |
 | `recording.measurement` | Tylko z `--arm`. `null`, gdy pomiar się nie rozpoczął. `status`, `arm_m`, `started_at_us`, `ended_at_us`, `sample_count`, `skipped`, `max_torque` i `max_power` mają nazwy i jednostki jak w `replay`. `result_saved` mówi, czy wynik jest w pliku |
 
 Testy procesu używają programu `examples/test_port.rs`. To te same polecenia, ale z portami opisanymi w plikach tekstowych. Wydawany program nie zawiera portu testowego. O wyniku testu z prawdziwym programem lub wątkiem decyduje stan albo kolejność, np. dane zatwierdzone w pliku, a nie szybkość komputera. Reguły czasu, np. zatwierdzanie co sekundę, sprawdzamy na symulowanym zegarze. Limit czasu służy w takim teście tylko do przerwania zawieszonego programu.

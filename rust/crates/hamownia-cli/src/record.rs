@@ -185,7 +185,10 @@ fn describe_notice(notice: &Notice) -> String {
                 last_line.escape_debug()
             )
         }
-        Notice::SilenceBegan => "Uwaga: urządzenie nie przysyła danych. Nagranie trwa.".to_owned(),
+        Notice::SilenceBegan { measuring } => {
+            let lasting = if *measuring { "Pomiar" } else { "Nagranie" };
+            format!("Uwaga: urządzenie nie przysyła danych. {lasting} trwa.")
+        }
         Notice::SilenceEnded(silence) => format!("Dane wróciły po {} s.", tenths(*silence)),
         Notice::LoadAllowed {
             load,
@@ -507,6 +510,19 @@ mod tests {
                 assert_eq!(outcome.to_json()["closed"], false);
                 assert!(outcome.to_text().unwrap().contains("Zapis: niezamknięty"));
             }
+        }
+    }
+
+    #[test]
+    fn silence_is_described_with_what_goes_on() {
+        for (measuring, text) in [
+            (
+                false,
+                "Uwaga: urządzenie nie przysyła danych. Nagranie trwa.",
+            ),
+            (true, "Uwaga: urządzenie nie przysyła danych. Pomiar trwa."),
+        ] {
+            assert_eq!(describe_notice(&Notice::SilenceBegan { measuring }), text);
         }
     }
 

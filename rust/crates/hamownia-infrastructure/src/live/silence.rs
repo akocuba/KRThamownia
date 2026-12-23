@@ -8,7 +8,7 @@ const LIMIT: Duration = Duration::from_secs(1);
 const RPM_G_TARE: Duration = Duration::from_secs(5);
 
 /// Reports each silence of the device once. Times count from the connection.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct SilenceMonitor {
     last_data: Duration,
     /// No silence is reported before this time.
@@ -23,11 +23,21 @@ pub enum SilenceChange {
     Ended(Duration),
 }
 
+impl Default for SilenceMonitor {
+    fn default() -> Self {
+        Self {
+            last_data: Duration::ZERO,
+            tolerated_until: FIRST_WARNING,
+            warned: false,
+        }
+    }
+}
+
 impl SilenceMonitor {
     /// Call after every read, also one without data.
     pub fn check(&mut self, at: Duration) -> Option<SilenceChange> {
         let limit = (self.last_data + LIMIT).max(self.tolerated_until);
-        let begins = !self.warned && at >= limit.max(FIRST_WARNING);
+        let begins = !self.warned && at >= limit;
         self.warned |= begins;
         begins.then_some(SilenceChange::Began)
     }
@@ -40,7 +50,12 @@ impl SilenceMonitor {
     }
 
     pub fn rpm_g_tare_sent(&mut self, at: Duration) {
-        self.tolerated_until = at + RPM_G_TARE;
+        self.tolerated_until = self.tolerated_until.max(at + RPM_G_TARE);
+    }
+
+    /// The device has finished its startup, so every silence matters.
+    pub fn measurement_started(&mut self) {
+        self.tolerated_until = Duration::ZERO;
     }
 
     pub fn is_silent(&self) -> bool {
@@ -82,6 +97,15 @@ mod tests {
         assert_eq!(monitor.receive(ms(23_200)), Some(ended));
         assert_eq!(monitor.check(ms(24_199)), None);
         assert_eq!(monitor.check(ms(24_200)), BEGAN);
+    }
+
+    #[test]
+    fn started_measurement_ends_the_tolerance_of_the_startup() {
+        let mut monitor = SilenceMonitor::default();
+        monitor.receive(ms(1_400));
+        monitor.measurement_started();
+        assert_eq!(monitor.check(ms(2_399)), None);
+        assert_eq!(monitor.check(ms(2_400)), BEGAN);
     }
 
     #[test]

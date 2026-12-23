@@ -331,9 +331,9 @@ GDY TARA SIĘ NIE UDA
    podane przy każdym z nich. Minus przy G nie jest błędem.
 
    GDY POMIAR SIĘ NIE UDA
-     Gdy silnik pracuje, najpierw go wyłącz. Zapisz komunikat. Pomiar powtórz
-     najwyżej raz, pod nową nazwą, od odciążenia tensometru. Przy drugim
-     niepowodzeniu zakończ ten krok.
+     Gdy program wypisze "Błąd:", a silnik pracuje, najpierw wyłącz silnik.
+     Zapisz komunikat. Pomiar powtórz najwyżej raz, pod nową nazwą, od
+     odciążenia tensometru. Przy drugim niepowodzeniu zakończ ten krok.
      * brak "Pomiar rozpoczęty": nie włączaj silnika. Program sam skończy po
        około 30 s z komunikatem "nie było warunków do Startu". Pomiaru nie ma,
        odebrane dane są w pliku.

@@ -452,7 +452,7 @@ Zachowujemy surowe porcje, pierwotne próbki z wartościami wejściowymi (w tym 
 
 Każda porcja ma pozycję w strumieniu bajtów odebranych od początku sesji. Próbka i diagnostyka konkretnej ramki wskazują dokładny zakres jej bajtów w tym strumieniu. Zakres może przecinać granice porcji. Przy luce w SEQ nie przypisujemy bajtów brakującej ramce. Test sprawdza odzyskanie identycznych bajtów dla podzielonej ramki oraz kilku ramek w jednej porcji.
 
-Diagnostyka obejmuje również okresy poza pomiarami. Wynik pierwotny zawiera liczbę ramek pominiętych z każdego powodu, bez powodu dla pojedynczej ramki. Powód dla ramki podaje ponowna analiza według bieżących reguł. Przyjęcie wynika z istnienia próbki. Ostrzeżenie może dotyczyć także przyjętej próbki.
+Diagnostyka obejmuje również okresy poza pomiarami. Zachowujemy pierwotne oznaczenia odczytu jako podejrzanego. Wynik pierwotny zawiera liczbę ramek pominiętych z każdego powodu, bez powodu dla pojedynczej ramki. Powód dla ramki podaje ponowna analiza według bieżących reguł. Przyjęcie wynika z istnienia próbki. Ostrzeżenie może dotyczyć także przyjętej próbki.
 
 CLI udostępni wyjaśnienie pochodzenia wybranej próbki (polecenie `explain`). Pokaże źródłowe bajty, zinterpretowane wartości, ustawienia, walidację, wzory, wartości pośrednie i wynik. Rozróżni dane utrwalone od odtworzonych i wskaże brak źródła lub niedostępność historycznego algorytmu. Przy innym progu RPM test sprawdzi, czy polecenie odróżnia zapisaną próbkę od ramki pominiętej w ponownej analizie, a pierwotne liczniki pominięć pokazuje obok nowych.
 

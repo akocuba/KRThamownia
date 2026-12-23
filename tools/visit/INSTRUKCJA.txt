@@ -15,9 +15,8 @@ ZABIERZ
 ZASADY
   * Każde połączenie restartuje płytkę, a płytka sama robi tarę, czyli
     zeruje wagę. Ty niczego nie zerujesz, a nagrywarka tylko czeka na koniec.
-  * Przed każdym nagraniem odciąż tensometr. To znaczy: silnik wyłączony, bez
-    ciężarka i nic dodatkowo nie naciska na ramię. Samo ramię zostaje na
-    miejscu, także gdy leży na wadze. Tara wlicza je w zero.
+  * Przed każdym nagraniem odciąż tensometr. To znaczy: silnik wyłączony
+    i bez ciężarka. Ramię zostaw tak, jak jest ustawione do pomiaru.
   * Ciężar połóż lub silnik włącz dopiero po komunikacie "Można obciążyć",
     gdy podane G jest bliskie 0. Inaczej postąp według "GDY TARA SIĘ NIE UDA".
   * Nie klikaj w oknie poleceń, gdy coś w nim działa. Zaznaczenie tekstu
@@ -59,6 +58,8 @@ GDY TARA SIĘ NIE UDA
    cmd i naciśnij Enter.
 
 2. PORT
+   Zrób zdjęcie ramienia i wagi. Zapisz, czy ramię w spoczynku, bez ciężarka
+   i przy wyłączonym silniku, naciska na wagę.
    Zrób zdjęcie płytki i przewodów. Porównaj piny: DOUT 6, SCK 5, Hall 2.
    Inne piny: zapisz je, zrób kroki 3-5 i nie wgrywaj nowego programu.
    Podłącz płytkę, silnik wyłączony.

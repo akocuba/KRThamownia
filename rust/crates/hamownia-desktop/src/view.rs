@@ -1,0 +1,446 @@
+//! Draws the parts of [`Screen`] that only inform the operator.
+
+use crate::paint::{announce, cut, fit, fit_parts, fit_path, put, slanted};
+use crate::screen::{Maxima, Message, NO_VALUE, Number, Row, Screen, Tone};
+use crate::theme::{
+    GREEN, GREEN_TEXT, GRID, ORANGE, PANEL, PLATE_OFF, POWER, Places, RED, RED_TEXT, TEXT,
+    TEXT_DIM, TEXT_OFF, TORQUE, YELLOW, bold, narrow, narrow_bold, regular,
+};
+use eframe::egui::text::{LayoutJob, TextWrapping};
+use eframe::egui::{
+    Align2, Color32, FontId, Galley, Painter, Rect, ScrollArea, Stroke, Ui, UiBuilder, pos2, vec2,
+};
+use std::path::Path;
+use std::sync::Arc;
+
+/// The state and, below it, why the last operation failed.
+pub fn draw_status(ui: &mut Ui, places: &Places, screen: &Screen, problems: &[&str]) {
+    let (place, u) = (places.status, places.unit);
+    let (fill, color) = match screen.status.tone {
+        Tone::Good if screen.can_stop => (GREEN, Color32::WHITE),
+        Tone::Plain | Tone::Good => (TEXT, PANEL),
+        // Red is for what has ended. A measurement that lasts can still be saved.
+        Tone::Error if !screen.can_stop => (RED, Color32::WHITE),
+        Tone::Warning | Tone::Error => (YELLOW, PANEL),
+    };
+    slanted(ui.painter(), place, 2.2 * u, fill);
+    let inside = Rect::from_min_max(
+        place.min + vec2(3.2, 0.3) * u,
+        place.max - vec2(2.6, 0.3) * u,
+    );
+    let texts: Vec<_> = std::iter::once(screen.status.text.as_str())
+        .chain(problems.iter().copied())
+        .collect();
+    let galleys = fit_status(ui.painter(), &texts, color, inside.size().into(), u);
+    let height: f32 = galleys.iter().map(|galley| galley.size().y).sum();
+    let mut top = inside.center().y - height / 2.0;
+    for (text, galley) in texts.into_iter().zip(galleys) {
+        let at = pos2(inside.left(), top);
+        top = put(ui, at, Align2::LEFT_TOP, text, galley).bottom();
+    }
+}
+
+/// The largest letters with which all the texts have room in the box.
+fn fit_status(
+    painter: &Painter,
+    texts: &[&str],
+    color: Color32,
+    [width, height]: [f32; 2],
+    u: f32,
+) -> Vec<Arc<Galley>> {
+    let lay_out = |title: f32, detail: f32, rows: usize| -> Vec<_> {
+        let texts = texts.iter().enumerate().map(|(number, text)| {
+            let font = match number {
+                0 => narrow_bold(title * u),
+                _ => narrow(detail * u),
+            };
+            let mut job = LayoutJob::simple((*text).to_owned(), font, color, width);
+            job.wrap = TextWrapping {
+                max_rows: rows,
+                ..TextWrapping::wrap_at_width(width)
+            };
+            painter.layout_job(job)
+        });
+        texts.collect()
+    };
+    let sizes = [
+        (2.7, 1.45),
+        (2.3, 1.45),
+        (2.0, 1.35),
+        (1.7, 1.25),
+        (1.5, 1.15),
+    ];
+    for (title, detail) in sizes {
+        let galleys = lay_out(title, detail, usize::MAX);
+        if galleys.iter().map(|galley| galley.size().y).sum::<f32>() <= height {
+            return galleys;
+        }
+    }
+    // Two problems at once with long explanations of the system.
+    lay_out(1.5, 1.15, if texts.len() > 2 { 1 } else { 2 })
+}
+
+pub fn draw_numbers(ui: &mut Ui, places: &Places, screen: &Screen) {
+    let maximum = |of: fn(&Maxima) -> &String| {
+        let maximum = screen.maxima.as_ref().map(of);
+        maximum
+            .filter(|text| *text != NO_VALUE)
+            .map(|text| format!("maks. {text}"))
+    };
+    let arm = screen.arm.as_deref();
+    let plates = [
+        ("RPM teraz", &screen.rpm, None, None),
+        (
+            "Moment teraz, N·m",
+            &screen.torque,
+            arm,
+            maximum(|maxima| &maxima.torque),
+        ),
+        (
+            "Moc teraz, KM",
+            &screen.power,
+            arm,
+            maximum(|maxima| &maxima.power),
+        ),
+    ];
+    for (place, (title, number, arm, maximum)) in places.plates.into_iter().zip(plates) {
+        let plate = Plate {
+            title,
+            number,
+            arm,
+            maximum,
+            measuring: screen.can_stop,
+        };
+        plate.draw(ui, place, places.unit);
+    }
+}
+
+struct Plate<'a> {
+    title: &'a str,
+    number: &'a Number,
+    /// The length with which the number was calculated.
+    arm: Option<&'a str>,
+    maximum: Option<String>,
+    measuring: bool,
+}
+
+impl Plate<'_> {
+    fn draw(self, ui: &mut Ui, place: Rect, u: f32) {
+        let missing = self.number.now == NO_VALUE;
+        let (fill, color) = if missing {
+            (PLATE_OFF, TEXT)
+        } else {
+            (ORANGE, PANEL)
+        };
+        cut(ui.painter(), place, vec2(1.1, 2.6) * u, fill);
+        let inside = place.shrink2(vec2(1.4, 0.8) * u);
+
+        let title = fit(
+            ui.painter(),
+            self.title,
+            &regular(1.6 * u),
+            color,
+            inside.width(),
+        );
+        let title = put(ui, inside.left_top(), Align2::LEFT_TOP, self.title, title);
+        if let Some(arm) = self.arm {
+            let width = inside.right() - title.right() - 0.6 * u;
+            let galley = fit(ui.painter(), arm, &narrow(1.35 * u), color, width);
+            let at = pos2(inside.right(), title.center().y);
+            put(ui, at, Align2::RIGHT_CENTER, arm, galley);
+        }
+
+        if missing {
+            // A shape and not a letter, so that it stands level with the text.
+            let line = Rect::from_min_max(
+                inside.right_center() - vec2(4.6, 0.48) * u,
+                inside.right_center() + vec2(0.0, 0.48) * u,
+            );
+            ui.painter().rect_filled(line, 0.0, TEXT_OFF);
+            announce(ui, line, NO_VALUE);
+            if let Some(last) = &self.number.last {
+                let color = if self.measuring { YELLOW } else { TEXT };
+                let width = line.left() - inside.left() - u;
+                let galley = fit(ui.painter(), last, &regular(1.9 * u), color, width);
+                put(ui, inside.left_center(), Align2::LEFT_CENTER, last, galley);
+            }
+        } else {
+            let now = &self.number.now;
+            let galley = fit(
+                ui.painter(),
+                now,
+                &narrow_bold(8.2 * u),
+                color,
+                inside.width(),
+            );
+            put(ui, inside.right_center(), Align2::RIGHT_CENTER, now, galley);
+        }
+
+        if let Some(maximum) = self.maximum {
+            let font = regular(1.45 * u);
+            let galley = fit(
+                ui.painter(),
+                &maximum,
+                &font,
+                color,
+                inside.width() - 0.4 * u,
+            );
+            put(
+                ui,
+                inside.left_bottom(),
+                Align2::LEFT_BOTTOM,
+                &maximum,
+                galley,
+            );
+        }
+    }
+}
+
+/// The exact results of the last measurement. Its headings are also the legend
+/// of the chart, which this way covers no curve.
+pub fn draw_maxima(ui: &mut Ui, places: &Places, maxima: Option<&Maxima>) {
+    let (place, u) = (places.maxima, places.unit);
+    let columns = [0.0, 33.5, 51.0].map(|x| place.left() + x * u);
+    let widths = [32.0, 16.5, place.width() / u - 51.0].map(|width| width * u);
+    let small = regular(1.2 * u);
+
+    let title = "Wartości maksymalne";
+    let galley = fit(ui.painter(), title, &small, TEXT_DIM, widths[0]);
+    put(
+        ui,
+        pos2(columns[0], place.top()),
+        Align2::LEFT_TOP,
+        title,
+        galley,
+    );
+    for (x, title, color) in [(columns[1], "Moment", TORQUE), (columns[2], "Moc", POWER)] {
+        let galley = fit(ui.painter(), title, &small, TEXT_DIM, 8.0 * u);
+        let at = pos2(x + 3.4 * u, place.top());
+        let title = put(ui, at, Align2::LEFT_TOP, title, galley);
+        let line = [
+            pos2(x, title.center().y),
+            pos2(x + 2.6 * u, title.center().y),
+        ];
+        ui.painter()
+            .line_segment(line, Stroke::new(0.42 * u, color));
+    }
+
+    let y = place.bottom() - 1.2 * u;
+    let font = regular(1.5 * u);
+    let Some(maxima) = maxima else {
+        let text = "Nie ma jeszcze pomiaru";
+        let galley = fit(ui.painter(), text, &font, TEXT_DIM, widths[0]);
+        put(ui, pos2(columns[0], y), Align2::LEFT_CENTER, text, galley);
+        return;
+    };
+    let galley = fit(ui.painter(), &maxima.title, &font, TEXT, widths[0]);
+    put(
+        ui,
+        pos2(columns[0], y),
+        Align2::LEFT_CENTER,
+        &maxima.title,
+        galley,
+    );
+    for (number, text) in [(1, &maxima.torque), (2, &maxima.power)] {
+        let (value, rest) = text.split_at(text.find(' ').unwrap_or(text.len()));
+        let parts = [(value, bold(1.7 * u)), (rest, regular(1.35 * u))];
+        let galley = fit_parts(ui.painter(), &parts, TEXT, widths[number]);
+        put(
+            ui,
+            pos2(columns[number], y),
+            Align2::LEFT_CENTER,
+            text,
+            galley,
+        );
+    }
+}
+
+/// All measurements of the session. The newest three are visible at once.
+pub fn draw_rows(ui: &mut Ui, places: &Places, rows: &[Row]) {
+    let (place, u) = (places.rows, places.unit);
+    let above = place.top() - 0.4 * u;
+    (ui.painter()).hline(place.x_range(), above, Stroke::new(0.08 * u, GRID));
+    let columns = [0.0, 9.0, 19.0, 28.5, 43.0, 58.0, place.width() / u - 1.0];
+    ui.scope_builder(UiBuilder::new().max_rect(place), |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let area = ScrollArea::vertical()
+            .auto_shrink(false)
+            .stick_to_bottom(true);
+        area.show(ui, |ui| {
+            for row in rows {
+                let size = vec2(ui.available_width(), place.height() / 3.0);
+                let (_, line) = ui.allocate_space(size);
+                let texts = [&row.title, &row.arm, &row.samples, &row.torque, &row.power];
+                let texts = texts.map(|text| (text, TEXT));
+                let saved = (&row.saved.text, color_on_dark(row.saved.tone));
+                for ((text, color), edges) in
+                    texts.into_iter().chain([saved]).zip(columns.windows(2))
+                {
+                    let width = (edges[1] - edges[0] - 0.8) * u;
+                    let galley = fit(ui.painter(), text, &regular(1.2 * u), color, width);
+                    let at = line.left_center() + vec2(edges[0] * u, 0.0);
+                    put(ui, at, Align2::LEFT_CENTER, text, galley);
+                }
+            }
+        });
+    });
+}
+
+/// The state of the saving and the file below it.
+pub fn draw_storage(ui: &mut Ui, place: Rect, u: f32, storage: &Message, file: Option<&Path>) {
+    let mut color = color_on_dark(storage.tone);
+    let mut inside = place;
+    if storage.tone == Tone::Error {
+        // Must be seen from a distance, also when the rest of the screen is calm.
+        ui.painter().rect_filled(place, 0.0, RED);
+        inside = place.shrink2(vec2(1.0, 0.3) * u);
+        color = Color32::WHITE;
+    }
+    let text = &storage.text;
+    let parts = split_storage(text, u, storage.tone == Tone::Error);
+    let galley = fit_parts(ui.painter(), &parts, color, inside.width());
+    let Some(file) = file else {
+        put(ui, inside.left_center(), Align2::LEFT_CENTER, text, galley);
+        return;
+    };
+    let first = put(ui, inside.left_top(), Align2::LEFT_TOP, text, galley);
+    let color = match storage.tone {
+        Tone::Error => Color32::WHITE,
+        _ => TEXT_DIM,
+    };
+    let text = format!("Plik: {}", file.display());
+    let galley = fit_path(ui.painter(), &text, &narrow(1.2 * u), color, inside.width());
+    let at = pos2(inside.left(), inside.bottom().max(first.bottom()));
+    put(ui, at, Align2::LEFT_BOTTOM, &text, galley);
+}
+
+/// What has happened stands out from its details.
+fn split_storage(text: &str, u: f32, failed: bool) -> [(&str, FontId); 2] {
+    let end = if failed {
+        text.find(['.', '('])
+    } else {
+        text.find(',')
+    };
+    let (what, details) = text.split_at(end.unwrap_or(text.len()));
+    if failed {
+        [(what, bold(1.7 * u)), (details, narrow(1.45 * u))]
+    } else {
+        [(what, bold(1.35 * u)), (details, regular(1.35 * u))]
+    }
+}
+
+pub fn color_on_dark(tone: Tone) -> Color32 {
+    match tone {
+        Tone::Plain => TEXT,
+        Tone::Good => GREEN_TEXT,
+        Tone::Warning => YELLOW,
+        Tone::Error => RED_TEXT,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::screen::{Connection, describe};
+    use crate::theme::{Look, windows_font};
+    use eframe::egui::{Context, Pos2, RawInput, Shape};
+
+    /// The longest texts of every place at the same time.
+    fn longest() -> Screen {
+        let message = |tone, text: &str| Message {
+            tone,
+            text: text.to_owned(),
+        };
+        let missing = || Number {
+            now: NO_VALUE.to_owned(),
+            last: Some("ostatnio -123,45".to_owned()),
+        };
+        let row = |number| Row {
+            title: format!("Pomiar {number}"),
+            arm: "ramię 0,525 m".to_owned(),
+            samples: "próbki: 1234".to_owned(),
+            torque: "101,25 N·m przy 10000 RPM".to_owned(),
+            power: "101,25 KM przy 10000 RPM".to_owned(),
+            saved: message(Tone::Plain, "czeka na zapis"),
+        };
+        Screen {
+            status: message(
+                Tone::Error,
+                "Pomiar przerwany: restart płytki albo uszkodzona linia. \
+                 Odciąż i poczekaj na tarę",
+            ),
+            storage: Some(message(
+                Tone::Error,
+                "BŁĄD ZAPISU. W pliku dane do 1234,5 s (zapis nie nadążał za danymi)",
+            )),
+            rpm: Number {
+                now: "10000".to_owned(),
+                last: None,
+            },
+            torque: missing(),
+            power: missing(),
+            arm: Some("ramię 0,525 m".to_owned()),
+            maxima: Some(Maxima {
+                title: "Pomiar 12, przerwany: restart płytki albo uszkodzona linia".to_owned(),
+                torque: "101,25 N·m przy 10000 RPM".to_owned(),
+                power: "101,25 KM przy 10000 RPM".to_owned(),
+            }),
+            measurements: vec![row(10), row(11), row(12)],
+            ..describe(Connection::None, None)
+        }
+    }
+
+    #[test]
+    fn longest_texts_are_whole_and_stay_in_their_places() {
+        let screen = longest();
+        let problem = "Tara odrzucona: płytka nie potwierdziła polecenia";
+        for font in [windows_font(), None] {
+            for size in [[1280.0, 720.0], [1600.0, 900.0]] {
+                let window = Rect::from_min_size(Pos2::ZERO, size.into());
+                let places = Places::new(window);
+                let mut look = Look::new(font.clone());
+                let ctx = Context::default();
+                let mut galleys = Vec::new();
+                for _ in 0..3 {
+                    let input = RawInput {
+                        screen_rect: Some(window),
+                        ..RawInput::default()
+                    };
+                    let mut output = ctx.run_ui(input, |ui| {
+                        if !look.prepare(ui.ctx(), places.unit) {
+                            return;
+                        }
+                        draw_status(ui, &places, &screen, &[problem]);
+                        draw_numbers(ui, &places, &screen);
+                        draw_maxima(ui, &places, screen.maxima.as_ref());
+                        draw_rows(ui, &places, &screen.measurements);
+                        let left = places.footer.left() + 52.0 * places.unit;
+                        let place = places.footer.with_min_x(left);
+                        let file = Path::new("C:/Sesje/2026-12-23 14-44-12 (2).krt");
+                        if let Some(storage) = &screen.storage {
+                            draw_storage(ui, place, places.unit, storage, Some(file));
+                        }
+                    });
+                    output.textures_delta.clear();
+                    let texts = output
+                        .shapes
+                        .into_iter()
+                        .filter_map(|shape| match shape.shape {
+                            Shape::Text(text) => Some((text.visual_bounding_rect(), text.galley)),
+                            _ => None,
+                        });
+                    galleys = texts.collect();
+                }
+                assert!(galleys.len() > 30, "{}", galleys.len());
+                let mut parts = vec![places.status, places.maxima, places.rows, places.footer];
+                parts.extend(places.plates);
+                for (place, galley) in galleys {
+                    let text = galley.text();
+                    assert!(!galley.elided, "{font:?} {size:?}: {text}");
+                    let inside = (parts.iter()).any(|part| part.expand(1.0).contains_rect(place));
+                    assert!(inside, "{font:?} {size:?}: {text} {place:?}");
+                }
+            }
+        }
+    }
+}

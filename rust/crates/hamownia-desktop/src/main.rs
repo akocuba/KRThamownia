@@ -2,7 +2,7 @@
 // The released program has no console window of its own.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use hamownia_desktop::{Setup, create_dated_file};
+use hamownia_desktop::{Setup, create_dated_file, windows_font};
 use hamownia_infrastructure::serial::SystemPorts;
 use std::env;
 
@@ -14,5 +14,6 @@ fn main() -> eframe::Result {
         create_file: Box::new(move |info| create_dated_file(&directory, info)),
         banner: None,
         session_ended: Box::new(|_| {}),
+        font: windows_font(),
     })
 }

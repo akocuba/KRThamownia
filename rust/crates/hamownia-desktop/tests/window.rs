@@ -5,7 +5,7 @@ use eframe::egui::{
     Context, Event, FontId, FullOutput, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape,
     pos2, vec2,
 };
-use hamownia_desktop::{App, Setup, create_first_free};
+use hamownia_desktop::{App, Setup, create_first_free, windows_font};
 use hamownia_infrastructure::replay::replay_session;
 use hamownia_infrastructure::serial::{DevicePort, PortDescription, PortError, Ports};
 use hamownia_infrastructure::session_file::{PortInfo, Record, read_session};
@@ -107,6 +107,7 @@ impl Window {
             session_ended: Box::new(move |file: &Path| {
                 reported.borrow_mut().push(file.to_owned());
             }),
+            font: windows_font(),
         });
         let mut window = Self {
             app,

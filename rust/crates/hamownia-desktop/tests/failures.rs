@@ -5,7 +5,7 @@ use eframe::egui::accesskit::Role;
 use eframe::egui::{Key, Ui, ViewportCommand, ViewportEvent, ViewportId, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use hamownia_desktop::{App, NewFile, Setup, create_first_free};
+use hamownia_desktop::{App, NewFile, Setup, create_first_free, windows_font};
 use hamownia_infrastructure::live::BatchWriter;
 use hamownia_infrastructure::replay::replay_session;
 use hamownia_infrastructure::serial::{DevicePort, PortDescription, PortError, Ports};
@@ -201,6 +201,7 @@ impl Window {
             }),
             banner: None,
             session_ended: Box::new(|_| {}),
+            font: windows_font(),
         });
         let draw = |ui: &mut Ui, app: &mut App<Shared>| {
             app.update(ui.ctx());

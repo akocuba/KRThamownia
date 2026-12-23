@@ -12,7 +12,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use faults::Fault;
 use hamownia_core::{MeasurementStatus, Meters};
-use hamownia_desktop::{App, NewFile, Setup};
+use hamownia_desktop::{App, NewFile, Setup, windows_font};
 use hamownia_infrastructure::live::OperatorRequest::{Disconnect, SetArm, Start, Stop, Tare};
 use hamownia_infrastructure::live::{
     BatchWriter, FailedRequest, OperatorRequest, QUEUE_CAPACITY, RequestedTare, SessionState,
@@ -251,6 +251,7 @@ fn every_trial_port_can_be_chosen_without_scrolling() {
         }),
         banner: None,
         session_ended: Box::new(|_| {}),
+        font: windows_font(),
     });
     let draw = |ui: &mut Ui, app: &mut App<port::TrialPorts>| app.draw(ui);
     let builder = Harness::builder().with_size(vec2(1280.0, 720.0));

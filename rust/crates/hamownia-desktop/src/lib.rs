@@ -6,12 +6,17 @@
 mod app;
 mod arm;
 mod build;
+mod chart;
 mod files;
 mod link;
+mod paint;
 mod screen;
+mod theme;
+mod view;
 
 pub use app::{App, Setup};
 pub use files::{NewFile, create_dated_file, create_first_free};
+pub use theme::windows_font;
 
 use eframe::egui;
 use hamownia_infrastructure::serial::Ports;

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 /// The storage normally saves everything within about a second.
 const LATE_STORAGE: Duration = Duration::from_secs(3);
-const NO_VALUE: &str = "–";
+pub const NO_VALUE: &str = "–";
 const TARING: &str = "Nie obciążaj, trwa tara";
 /// A lost digit of the device time looks the same as a restart.
 const RESTARTED: &str = "przerwany: restart płytki albo uszkodzona linia";

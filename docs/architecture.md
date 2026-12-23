@@ -604,7 +604,11 @@ Każdy pomiar otrzymuje nazwę domyślną z numerem i godziną rozpoczęcia, np.
 
 `hamownia-desktop` buduje widok na podstawie ostatniego potwierdzonego `Snapshot`. Po wysłaniu Start może wyświetlić oczekiwanie. Aktywny pomiar pokazuje dopiero po potwierdzeniu przez logikę aplikacji. Test obejmuje odmowę Startu oraz przerwanie pomiaru bez kliknięcia Stop.
 
-Dziś pakiet ma jeden prosty widok pomiaru z portem, ramieniem, liczbami, maksimami, listą pomiarów, wykresem i stanem zapisu. `link` uruchamia wątek, który otwiera port, tworzy plik i prowadzi pętlę `control`. `screen` zamienia `SessionState` na gotowe teksty i dostępność przycisków, dlatego stany ekranu sprawdzamy bez okna. `app` rysuje ten opis i wysyła polecenia.
+Dziś pakiet ma jeden prosty widok pomiaru z portem, ramieniem, liczbami, maksimami, listą pomiarów, wykresem i stanem zapisu. `link` uruchamia wątek, który otwiera port, tworzy plik i prowadzi pętlę `control`. `screen` zamienia `SessionState` na gotowe teksty i dostępność przycisków, dlatego stany ekranu sprawdzamy bez okna. `app` rysuje pola i przyciski oraz wysyła polecenia, `view` rysuje resztę opisu, a `chart` wykres.
+
+Kolory, czcionki i położenia są w `theme`. Rozmiary liczymy w jednostkach, których okno 1600×900 ma 100×56,25, więc mniejsze okno pokazuje ten sam układ. Tekst rysowany w ustalonym miejscu nie odsuwa sąsiadów, dlatego `paint` daje mu dozwoloną szerokość: za długi najpierw się zmniejsza, potem traci koniec, a całość widać po najechaniu myszą. Test w `view` sprawdza najdłuższe teksty w obu rozmiarach i z obiema czcionkami. Bahnschrift czytamy z katalogu Windows i nie dołączamy pliku. Logo `assets/logo-krt.png` to biały kształt przygotowany raz z `docs/prototyp-gui/makiety/zasoby/krt.svg`, a kolor nadaje program.
+
+Osie wykresu obejmują co najmniej 14 000 RPM i 35 N·m lub KM. Rosną do okrągłej wartości dopiero wtedy, gdy przebieg je przekroczy. Kreskowanie obejmuje RPM między końcem jednej części linii a początkiem następnej.
 
 `hamownia-desktop.exe` używa portów COM i zapisuje sesje w `Dokumenty\Hamownia\Sesje`, np. `2026-12-23 14-41-12.krt`. Godzina jest lokalnym początkiem sesji. Zajęta nazwa dostaje dopisek ` (2)`. Program szuka katalogu `Documents` w profilu użytkownika, więc nie uwzględnia Dokumentów przeniesionych w inne miejsce, np. do OneDrive. Bez pliku łączy się i mierzy, ale od początku pokazuje „BEZ ZAPISU” z przyczyną.
 
@@ -617,6 +621,12 @@ cargo run --locked --manifest-path rust\Cargo.toml -p hamownia-desktop --example
 ```
 
 Port `PRÓBNY` powtarza na zmianę słabszy i mocniejszy przebieg. Po pierwszym przebiegu jego waga pokazuje bez obciążenia 35 g, aż do tary. Wszystkie porty odpowiadają na tarę. Na portach `PRÓBNY, tara bez potwierdzenia` i `PRÓBNY, błąd wysyłki tary` pierwsza próba się nie udaje, a następna działa. Pozostałe porty na liście pokazują po jednej awarii, np. `PRÓBNY, cisza` lub `PRÓBNY, błąd zapisu`. Program dla operatora ich nie zawiera. Okno ma stały napis o danych próbnych, a pliki `PROBNE 0001.krt` i następne trafiają do `rust\target\probne`. Nazwa portu zostaje w pliku, więc `replay` ją wypisuje także po zmianie nazwy pliku.
+
+Ten sam przykład zapisuje zrzuty okna do oceny wyglądu. Sam prowadzi pomiar, nie używa myszy ani klawiatury i zamyka się po ostatnim zrzucie. Słowo `przebieg` można zastąpić przez `cisza` lub `awaria`, a na końcu dopisać `maly` (1280×720) i `czcionka-zastepcza`:
+
+```powershell
+cargo run --locked --manifest-path rust\Cargo.toml -p hamownia-desktop --example test_window -- zrzuty rust\target\zrzuty przebieg
+```
 
 `UiState` przechowuje wybrany widok, widoczność serii, przybliżenie i roboczą treść edytowanej notatki. Zmiana widoku nie wpływa na pomiar. Operacje pomiarowe z GUI, skrótów i CLI przechodzą przez ten sam mechanizm `Command`. Ostateczną decyzję o dopuszczeniu operacji podejmuje `hamownia-core`.
 

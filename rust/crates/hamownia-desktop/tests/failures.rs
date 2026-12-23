@@ -790,8 +790,14 @@ fn second_click_of_a_double_one_does_not_reverse_the_first() {
     window.click("Połącz");
     window.wait_for("Gotowy");
     window.click("Rozłącz");
-    window.wait_for("Rozłączono");
     let first = window.clicked_at;
+    let started = Instant::now();
+    // Few passes also here, because a slow disk may delay the end of the session.
+    while !window.shows("Rozłączono") {
+        assert!(started.elapsed() < HANG_GUARD);
+        thread::sleep(Duration::from_millis(100));
+        window.pass();
+    }
     while window.time() < first + 0.35 {
         window.pass();
     }

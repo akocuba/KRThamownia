@@ -307,7 +307,7 @@ Po komunikacie sekunda ciszy, cofnięcie SEQ lub ramka TARING może oznaczać re
 | Przerwa w danych po Starcie | Po 1 s ostrzeżenie, że urządzenie nie przysyła danych, a pomiar trwa. Od Startu program nie pisze „odciąż” ani „można obciążyć”, bo pomiar wymaga obciążenia |
 | Upływ czasu lub Enter | Stop, zapis wyniku, rozłączenie, kod 0. Enter przed Startem kończy nagranie bez pomiaru, także z kodem 0, chyba że nie przyszedł żaden bajt (`no_data`, kod 4) |
 | Utrata połączenia lub restart płytki | Pomiar kończy się z wynikiem do tej chwili, a z nim nagranie. Kod 4 |
-| Błąd zapisu | Koniec od razu, kod 3. Podsumowanie pokazuje wynik policzony do tej chwili z dopiskiem „wynik niezapisany”. Gdy błąd dotyczy tylko końca sesji, wynik jest w pliku i dopisku nie ma |
+| Błąd zapisu | Koniec od razu, kod 3. Podsumowanie pokazuje wynik policzony do tej chwili z dopiskiem „wynik niezapisany”. Gdy błąd dotyczy tylko końca sesji, wynik jest w pliku i dopisku nie ma. Gdy zapis nie skończył się w 10 s, dopisek mówi, że nie wiadomo, i każe sprawdzić plik przez `replay`. Po utracie połączenia może zabraknąć samego wyniku, a plik jest wtedy zamknięty |
 | Zero, liczba ujemna lub tekst zamiast ramienia | `invalid_arguments` i kod 2, przed otwarciem portu i utworzeniem pliku |
 
 Pomiar w CLI można powtórzyć, dlatego błąd zapisu i restart płytki kończą od razu całe nagranie. W GUI pomiar i podgląd trwają mimo błędu zapisu ([Zakres i trwałość zapisu](#zakres-i-trwałość-zapisu)), a po restarcie rejestracja trwa dalej ([Cykl życia pomiaru](#cykl-życia-pomiaru)).

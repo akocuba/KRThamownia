@@ -199,7 +199,7 @@ Początkowy limit oczekiwania na odczyt wynosi 20 ms. Po upływie limitu bez dan
 
 Właściciel pomiaru nadaje wejściom rosnący numer w ramach sesji zgodnie z kolejnością obsługi. Numer odróżnia także wejścia z tym samym czasem. Zachowujemy osobno czas odbioru i SEQ urządzenia. Po odebraniu porcji bajtów przekazujemy jej kopię do kolejki zapisu przed parsowaniem. Parser może korzystać z oryginalnego bufora. To prosty punkt wyjścia przy obecnej przepustowości portu.
 
-Kanały mają ograniczoną pojemność. Polecenia Start i Stop oraz istotne błędy nie mogą znikać bez informacji dla operatora. Zaczynamy od `std::thread` i ograniczonych kolejek `std::sync::mpsc::sync_channel`. Wątek pomiarowy przekazuje dane do zapisu przez `try_send`. Zwykła kolejka FIFO nie zastępuje starszego stanu najnowszym. Sposób dostarczania `Snapshot` oraz pojemności kolejek pozostają do ustalenia. Dodatkową bibliotekę kanałów rozważymy przy wykazanej potrzebie.
+Kanały mają ograniczoną pojemność. Polecenia Start i Stop oraz istotne błędy nie mogą znikać bez informacji dla operatora. Zaczynamy od `std::thread` i ograniczonych kolejek `std::sync::mpsc::sync_channel`. Wątek pomiarowy przekazuje dane do zapisu przez `try_send`. Zwykła kolejka FIFO nie zastępuje starszego stanu najnowszym. Dodatkową bibliotekę kanałów rozważymy przy wykazanej potrzebie.
 
 Jeżeli kolejka zapisu jest pełna, `Measurement Thread` zgłasza błąd zapisu bez czekania na wolne miejsce. Kończy przekazywanie danych do ciągłej rejestracji tej sesji i oznacza zapis jako niekompletny. Zachowujemy już utrwalone dane. Późniejsze potwierdzenie zapisu wcześniejszej porcji nie usuwa ostrzeżenia. Pomiar i podgląd trwają zgodnie z [zasadami obsługi błędu zapisu](#rejestracja-i-odzyskiwanie). Nie wznawiamy rejestracji automatycznie.
 
@@ -207,17 +207,19 @@ Test zatrzymuje odbiorcę małej kolejki, doprowadza do jej przepełnienia i spr
 
 GUI odświeża się niezależnie od odbioru. Osobno otrzymuje aktualny stan (`Snapshot`) oraz kolejne porcje próbek wykresu (`Sample Batch`). Nowsze wskazanie może zastąpić poprzednie. Pominięcie pośredniego odświeżenia nie usuwa próbek z historii. Początkowy cel do sprawdzenia podczas pracy to do 20–30 odświeżeń na sekundę przy zmieniających się danych.
 
+Pętlą pomiaru dla okna jest `control` z `live/control.rs`. Stan (`SessionState`) i próbki krzywej są pod jednym `Mutex` w `SharedState`, dlatego nie trzeba łączyć dwóch kolejek. Okno kopiuje cały stan i tylko te próbki, których jeszcze nie ma. Pętla `record` jest osobna, bo kończy się po restarcie płytki i po błędzie zapisu, a `control` działa dalej. Czytanie portu, cisza, tara, zapis i `Recording` są wspólne. Po odbiorze etapu 3 ocenimy, czy przenieść `record` na wspólną pętlę.
+
 Wczytanie wyniku historycznego do porównania podczas pomiaru powinno być możliwe bez ponownego przetworzenia całego strumienia. Na początek nie tworzymy stałego `Analysis Thread`. Sprawdzimy responsywność na realistycznych plikach. Kosztowna analiza nie powinna blokować `Measurement Thread`.
 
 ### Zgodność GUI i CLI
 
-Oba programy korzystają ze wspólnej implementacji `Replay`, parsera i `Analysis`. CLI może przetwarzać plik sekwencyjnie w jednym wątku. Dla automatycznych testów i diagnostyki CLI ma też umożliwiać wykrywanie portów, sprawdzenie urządzenia i rejestrację sesji przez ten sam runtime co GUI. Dany port otwiera jeden proces naraz. Zajęty port zgłaszamy wywołującemu. Analiza pliku działa bez otwierania portu i bez komunikacji z działającym GUI.
+Oba programy korzystają ze wspólnej implementacji `Replay`, parsera i `Analysis`. CLI może przetwarzać plik sekwencyjnie w jednym wątku. Dla automatycznych testów i diagnostyki CLI ma też umożliwiać wykrywanie portów, sprawdzenie urządzenia i rejestrację sesji przez te same moduły co GUI. Dany port otwiera jeden proces naraz. Zajęty port zgłaszamy wywołującemu. Analiza pliku działa bez otwierania portu i bez komunikacji z działającym GUI.
 
 Interfejsy odpowiadają za dobór wejścia i prezentację, a wspólne biblioteki za reguły i domyślne ustawienia pomiarowe. Automatyczny test przechodzi przez oba interfejsy dla tej samej sekwencji wejść i wersji algorytmu. Sprawdza zgodność ustawień domyślnych oraz porównuje przyjęte próbki, ich czasy, powody pominięć, maksima i ostrzeżenia przed formatowaniem wyników. Powtarzamy test z jawnie podaną konfiguracją. Pierwotny wynik historyczny i ponowna analiza z innymi ustawieniami mogą się różnić.
 
 ### Potwierdzenie zapisu i Graceful Shutdown
 
-Rozróżniamy przyjęcie do kolejki, zapis do pliku, udaną synchronizację z nośnikiem i błąd. Potwierdzenia synchronizacji mogą być zbiorcze. Samo wysłanie wiadomości do `Storage Thread` nie uprawnia GUI do pokazania „Zapisano”.
+Rozróżniamy przyjęcie do kolejki, zapis do pliku, udaną synchronizację z nośnikiem i błąd. Potwierdzenia synchronizacji mogą być zbiorcze. Samo wysłanie wiadomości do `Storage Thread` nie uprawnia GUI do pokazania „Zapisano”. W `StorageState` „zapisane” oznacza transakcję SQLite zakończoną z `synchronous = FULL`, osobno dla ostatniego zdarzenia, liczby wyników pomiarów i końca sesji. Pole `waiting` podaje wiek najstarszych danych, które jeszcze na to czekają. Po pierwszym błędzie pole `failed` zostaje ustawione do końca sesji, także gdy później zatwierdzą się wcześniejsze porcje.
 
 Przy normalnym zamykaniu kończymy aktywny pomiar, zatrzymujemy odbiór i przekazujemy ostatnie dane sesji. `Storage Thread` opróżnia kolejkę i synchronizuje plik. Po potwierdzeniu wyniku aplikacja zwalnia zasoby i kończy pracę wątków. Po udanym zapisie GUI zamyka się bez pytania. Podczas oczekiwania pozostaje responsywne i pokazuje postęp. Jeśli zapis się nie udał, operator może zapisać dostępne wyniki w innym miejscu, zamknąć mimo ostrzeżenia lub anulować zamknięcie okna. Anulowanie nie wznawia zakończonego pomiaru. Zapis odzyskanych wyników nie przywraca brakujących bajtów sesji.
 

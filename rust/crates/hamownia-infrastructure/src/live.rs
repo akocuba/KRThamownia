@@ -1,12 +1,17 @@
 //! Receives data from a connected device: a recording to a file and a short
 //! check of the device. Times count from the connection.
 
+mod control;
 mod gate;
 mod probe;
 mod silence;
 mod storage;
 mod tare;
 
+pub use control::{
+    CurvePoint, Indication, MeasurementSummary, OperatorRequest, Peak, Phase, SessionState,
+    SharedState, StorageState, control,
+};
 pub use gate::{NotReady, StartGate};
 pub use probe::{ProbeReport, ProbeResult, probe};
 pub use storage::{BatchWriter, QUEUE_CAPACITY, Saved, Storage, StorageFailure, StorageOutcome};

@@ -104,6 +104,11 @@ impl Storage {
         }
     }
 
+    /// The part committed until now.
+    pub fn saved(&self) -> Saved {
+        *self.saved.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Waits until everything accepted is saved.
     pub fn finish(mut self) -> StorageOutcome {
         // A missing sender means that an entry did not fit in the queue.
@@ -119,8 +124,10 @@ impl Storage {
             Some(Ok(Err(error))) => Some(StorageFailure::Write(error)),
             _ => overloaded.then_some(StorageFailure::Overloaded { unfinished }),
         };
-        let saved = *self.saved.lock().unwrap_or_else(PoisonError::into_inner);
-        StorageOutcome { saved, failure }
+        StorageOutcome {
+            saved: self.saved(),
+            failure,
+        }
     }
 
     fn send(&mut self, item: Item) -> Result<(), Rejected> {

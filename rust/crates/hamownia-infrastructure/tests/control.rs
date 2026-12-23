@@ -1,0 +1,736 @@
+//! Sessions controlled by an operator, with a simulated port and clock.
+#![cfg(test)]
+
+mod common;
+
+use common::TestDirectory;
+use hamownia_core::{DisconnectReason, MeasurementStatus, Meters, Rejection};
+use hamownia_infrastructure::live::OperatorRequest::{Disconnect, SetArm, Start, Stop};
+use hamownia_infrastructure::live::{
+    BatchWriter, CurvePoint, Indication, NotReady, OperatorRequest, Phase, QUEUE_CAPACITY,
+    SessionState, SharedState, Storage, StorageFailure, control,
+};
+use hamownia_infrastructure::replay::replay_session;
+use hamownia_infrastructure::serial::DevicePort;
+use hamownia_infrastructure::session_file::{
+    ApplicationInfo, Entry, MeasurementResult, Record, Request, SessionFileError, SessionInfo,
+    SessionWriter, read_session,
+};
+use std::cell::Cell;
+use std::collections::VecDeque;
+use std::io::{self, Read, Write};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, SystemTime};
+
+/// Only ends a test that hangs. No rule depends on it.
+const HANG_GUARD: Duration = Duration::from_secs(60);
+
+fn ms(value: u64) -> Duration {
+    Duration::from_millis(value)
+}
+
+fn meters(value: f64) -> Meters {
+    Meters::new(value).unwrap()
+}
+
+fn frame(sequence: u32, state: &str, rpm: f64, load: f64) -> Vec<u8> {
+    let device_ms = 200 * sequence;
+    format!("RPM:{rpm:.1};G:{load:.1};MS:{device_ms};SEQ:{sequence};STATE:{state}\r\n").into_bytes()
+}
+
+fn ok(sequence: u32, rpm: f64, load: f64) -> Vec<u8> {
+    frame(sequence, "OK", rpm, load)
+}
+
+/// Delivers chunks at given times. The clock moves only during reads.
+struct TestPort<'a> {
+    clock: &'a Cell<Duration>,
+    chunks: VecDeque<(Duration, Vec<u8>)>,
+    /// After the chunks, a loaded frame comes every 200 ms.
+    endless: bool,
+    /// The time from which reads fail, if they ever do.
+    fails_at: Option<Duration>,
+    present: bool,
+    /// Permits the writes of the storage as soon as the port is released.
+    permit: Option<Sender<()>>,
+}
+
+impl<'a> TestPort<'a> {
+    fn new(clock: &'a Cell<Duration>) -> Self {
+        Self {
+            clock,
+            chunks: VecDeque::new(),
+            endless: false,
+            fails_at: None,
+            present: true,
+            permit: None,
+        }
+    }
+
+    /// Ready at 1200 ms, with SEQ 2.
+    fn ready(clock: &'a Cell<Duration>) -> Self {
+        Self::new(clock)
+            .chunk(1000, ok(1, 0.0, 0.0))
+            .chunk(1200, ok(2, 0.0, 0.0))
+    }
+
+    fn endless(clock: &'a Cell<Duration>) -> Self {
+        Self {
+            endless: true,
+            ..Self::new(clock)
+        }
+    }
+
+    fn chunk(mut self, at_ms: u64, bytes: impl AsRef<[u8]>) -> Self {
+        self.chunks.push_back((ms(at_ms), bytes.as_ref().to_vec()));
+        self
+    }
+}
+
+impl Read for TestPort<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let end = self.clock.get() + ms(20);
+        if let Some(at) = self.fails_at.filter(|at| *at <= end) {
+            self.clock.set(at.max(self.clock.get()));
+            return Err(io::Error::other("unplugged"));
+        }
+        if self.endless && self.chunks.is_empty() {
+            let sequence = (self.clock.get().as_millis() / 200 + 1) as u32;
+            let at = 200 * u64::from(sequence);
+            self.chunks
+                .push_back((ms(at), ok(sequence, 3000.0, -1000.0)));
+        }
+        if self.chunks.front().is_none_or(|(at, _)| *at > end) {
+            self.clock.set(end);
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        let (at, bytes) = self.chunks.pop_front().unwrap();
+        self.clock.set(at.max(self.clock.get()));
+        buffer[..bytes.len()].copy_from_slice(&bytes);
+        Ok(bytes.len())
+    }
+}
+
+impl Write for TestPort<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl DevicePort for TestPort<'_> {
+    fn is_present(&mut self) -> bool {
+        self.present
+    }
+}
+
+/// Keeps everything it gets. With `permits`, every write waits for one, and all
+/// writes are permitted once the sender is dropped.
+#[derive(Default)]
+struct TestWriter {
+    entries: Arc<Mutex<Vec<Entry>>>,
+    permits: Option<Receiver<()>>,
+    fails: bool,
+}
+
+impl BatchWriter for TestWriter {
+    fn append(
+        &mut self,
+        entries: &[Entry],
+        _: &[MeasurementResult],
+    ) -> Result<(), SessionFileError> {
+        if let Some(permits) = &self.permits {
+            let _ = permits.recv_timeout(HANG_GUARD);
+        }
+        if self.fails {
+            return Err(SessionFileError::Database("disk full".to_owned()));
+        }
+        self.entries.lock().unwrap().extend_from_slice(entries);
+        Ok(())
+    }
+}
+
+fn any_storage() -> Storage {
+    Storage::start(TestWriter::default(), QUEUE_CAPACITY)
+}
+
+/// Every state seen by the screen, in order. The last one is the end.
+struct History(Vec<SessionState>);
+
+impl History {
+    /// The last state published until this time.
+    fn at(&self, at_ms: u64) -> &SessionState {
+        let mut states = self.0.iter().rev();
+        states.find(|state| state.at <= ms(at_ms)).unwrap()
+    }
+
+    fn end(&self) -> &SessionState {
+        self.0.last().unwrap()
+    }
+}
+
+/// `decide` sees each new state and may answer with a request. It is asked again
+/// until it has none.
+fn run(
+    port: TestPort<'_>,
+    storage: Storage,
+    mut decide: impl FnMut(&SessionState) -> Option<OperatorRequest>,
+) -> History {
+    let clock = port.clock;
+    let shared = SharedState::default();
+    let mut state = SessionState::default();
+    let mut history = Vec::new();
+    control(
+        port,
+        storage,
+        &shared,
+        || clock.get(),
+        || {
+            shared.read(&mut state);
+            history.push(state.clone());
+            decide(&state)
+        },
+    );
+    shared.read(&mut state);
+    history.push(state);
+    History(history)
+}
+
+fn run_script(
+    port: TestPort<'_>,
+    storage: Storage,
+    requests: &[(u64, OperatorRequest)],
+) -> History {
+    let mut requests = requests.iter().peekable();
+    run(port, storage, |state| {
+        let due = requests.next_if(|(at, _)| ms(*at) <= state.at);
+        due.map(|(_, request)| *request)
+    })
+}
+
+fn now(value: f64) -> Indication {
+    Indication {
+        now: Some(value),
+        last: Some(value),
+    }
+}
+
+fn past(value: f64) -> Indication {
+    Indication {
+        now: None,
+        last: Some(value),
+    }
+}
+
+/// Two decimals, as shown to the operator.
+fn rounded(indication: Indication) -> (Option<String>, Option<String>) {
+    let text = |value: f64| format!("{value:.2}");
+    (indication.now.map(text), indication.last.map(text))
+}
+
+fn samples(state: &SessionState) -> Vec<usize> {
+    let measurements = state.measurements.iter();
+    measurements
+        .map(|measurement| measurement.samples)
+        .collect()
+}
+
+#[test]
+fn two_measurements_in_one_file_agree_with_the_replay() {
+    let directory = TestDirectory::new();
+    let path = directory.file("session.krt");
+    let application = ApplicationInfo {
+        version: "1".to_owned(),
+        commit: None,
+        dirty: None,
+        profile: "test".to_owned(),
+    };
+    let info = SessionInfo::new(application, SystemTime::now(), None);
+    let storage = Storage::start(SessionWriter::create(&path, &info).unwrap(), QUEUE_CAPACITY);
+    let clock = Cell::new(Duration::ZERO);
+    let port = TestPort::ready(&clock)
+        .chunk(1400, ok(3, 299.0, -5000.0))
+        .chunk(1600, ok(4, 300.0, -1000.0))
+        .chunk(1800, ok(5, 6000.0, -4000.0))
+        .chunk(2000, ok(6, 10_000.0, -3500.0))
+        .chunk(2200, ok(7, 13_000.0, -6000.0))
+        .chunk(2400, ok(8, 13_000.0, -6000.0))
+        .chunk(2600, ok(9, 3000.0, -1000.0));
+    let history = run_script(
+        port,
+        storage,
+        &[
+            (0, SetArm(meters(0.5))),
+            (1200, Start),
+            (2000, Stop),
+            (2200, SetArm(meters(0.6))),
+            (2400, Start),
+            (2600, Stop),
+            (2800, Disconnect),
+        ],
+    );
+
+    let between = history.at(2200);
+    assert_eq!(between.rpm, now(13_000.0));
+    let first = between.measurements[0];
+    assert_eq!((first.number, first.samples), (1, 3));
+    assert_eq!(first.status, MeasurementStatus::Stopped);
+    let (torque, power) = (first.max_torque.unwrap(), first.max_power.unwrap());
+    assert_eq!(format!("{:.2} {}", torque.value, torque.rpm), "19.61 6000");
+    assert_eq!(format!("{:.2} {}", power.value, power.rpm), "24.43 10000");
+    assert_eq!(between.curve.len(), 3);
+
+    let end = history.end();
+    assert_eq!(end.phase, Phase::Closed(DisconnectReason::Requested));
+    assert!(end.storage.closed && !end.storage.failed);
+    assert_eq!(end.measurements[0], first);
+    assert_eq!(end.measurements[1].arm, meters(0.6));
+    assert!(end.measurements.iter().all(|m| end.is_saved(m)));
+
+    let recorded = read_session(&path).unwrap();
+    let replay = replay_session(&recorded);
+    assert_eq!(replay.mismatches(), []);
+    let replayed: Vec<_> = replay.results().map(|(_, result)| result).collect();
+    assert_eq!(replayed, recorded.results);
+    assert_eq!(recorded.results.len(), 2);
+    for (summary, result) in end.measurements.iter().zip(&recorded.results) {
+        assert_eq!(summary.samples, result.samples.len());
+        let peak = |peak: hamownia_infrastructure::live::Peak| (peak.value, peak.rpm);
+        assert_eq!(
+            summary.max_torque.map(peak),
+            result.max_torque.map(|sample| (sample.torque, sample.rpm))
+        );
+        assert_eq!(
+            summary.max_power.map(peak),
+            result.max_power.map(|sample| (sample.power, sample.rpm))
+        );
+    }
+    let curve_of = |result: &MeasurementResult| {
+        let samples = result.samples.iter().map(|sample| CurvePoint {
+            rpm: sample.rpm,
+            torque: sample.torque,
+            power: sample.power,
+        });
+        samples.collect::<Vec<_>>()
+    };
+    assert_eq!(between.curve, curve_of(&recorded.results[0]));
+    assert_eq!(end.curve, curve_of(&recorded.results[1]));
+}
+
+#[test]
+fn next_start_clears_the_curve_and_keeps_the_previous_result() {
+    let clock = Cell::new(Duration::ZERO);
+    let port = TestPort::ready(&clock)
+        .chunk(1400, ok(3, 6000.0, -4000.0))
+        .chunk(1600, ok(4, 5000.0, -1000.0))
+        .chunk(2000, ok(5, 3000.0, -1000.0));
+    let requests = [
+        (0, SetArm(meters(0.5))),
+        (1200, Start),
+        (1600, Stop),
+        (1700, Start),
+        (2100, Disconnect),
+    ];
+    let history = run_script(port, any_storage(), &requests);
+    let first = history.at(1700).measurements[0];
+    let started = history.at(1760);
+    assert_eq!(started.measurements[0], first);
+    let second = started.active_measurement().unwrap();
+    assert_eq!((second.number, second.samples), (2, 0));
+    assert_eq!((second.max_torque, second.max_power), (None, None));
+    assert_eq!(started.curve, []);
+    // The indications belong to the device, not to a measurement.
+    assert_eq!(started.rpm, now(5000.0));
+    assert_eq!(history.end().curve.len(), 1);
+    // Disconnecting works like Stop.
+    let ended = history.end().measurements[1].status;
+    assert_eq!(ended, MeasurementStatus::Stopped);
+}
+
+#[test]
+fn line_belongs_to_a_measurement_by_its_end() {
+    let clock = Cell::new(Duration::ZERO);
+    let (before, after) = (ok(3, 3000.0, -1000.0), ok(4, 4000.0, -2000.0));
+    let port = TestPort::ready(&clock)
+        .chunk(1300, &before[..10])
+        .chunk(1400, &before[10..])
+        .chunk(1500, &after[..10])
+        .chunk(1600, &after[10..]);
+    let requests = [
+        (0, SetArm(meters(0.5))),
+        (1300, Start),
+        (1500, Stop),
+        (1700, Disconnect),
+    ];
+    let history = run_script(port, any_storage(), &requests);
+    let end = history.end();
+    assert_eq!(samples(end), [1]);
+    assert_eq!(end.curve[0].rpm, 3000.0);
+    // The later line is still shown.
+    assert_eq!(history.at(1600).rpm, now(4000.0));
+}
+
+#[test]
+fn reading_is_current_for_less_than_a_second() {
+    let clock = Cell::new(Duration::ZERO);
+    let port = TestPort::ready(&clock)
+        .chunk(1400, ok(3, 3000.0, -1000.0))
+        // Bytes without the end of a line are not a reading.
+        .chunk(2399, "R")
+        .chunk(2400, "P")
+        .chunk(2600, "M\r\n")
+        .chunk(2800, ok(10, 3100.0, -1000.0));
+    let requests = [(0, SetArm(meters(0.5))), (2900, Disconnect)];
+    let history = run_script(port, any_storage(), &requests);
+
+    let current = history.at(2399);
+    assert_eq!(current.rpm, now(3000.0));
+    let torque = (Some("4.90".to_owned()), Some("4.90".to_owned()));
+    assert_eq!(rounded(current.torque), torque);
+    assert_eq!(current.readiness, Ok(()));
+
+    let old = history.at(2400);
+    assert_eq!(old.rpm, past(3000.0));
+    assert_eq!(rounded(old.torque), (None, torque.1));
+    assert_eq!(rounded(old.power), (None, Some("2.09".to_owned())));
+    let too_old = NotReady::Session(Rejection::ReadingTooOld);
+    assert_eq!(old.readiness, Err(too_old));
+    assert_eq!(history.at(2800).rpm, now(3100.0));
+}
+
+#[test]
+fn frame_without_a_load_withdraws_the_torque_but_not_the_speed() {
+    for state in ["STALE", "TARING"] {
+        let clock = Cell::new(Duration::ZERO);
+        let port = TestPort::ready(&clock)
+            .chunk(1400, ok(3, 3000.0, -1000.0))
+            .chunk(1600, frame(4, state, 3100.0, -1000.0))
+            // A reused number does not bring the load back.
+            .chunk(1700, frame(4, "OK", 9000.0, -9000.0))
+            .chunk(1800, ok(5, 3200.0, -2000.0));
+        let requests = [(0, SetArm(meters(0.5))), (1900, Disconnect)];
+        let history = run_script(port, any_storage(), &requests);
+        for at in [1600, 1700] {
+            let withdrawn = history.at(at);
+            assert_eq!(withdrawn.rpm, now(3100.0), "{state}");
+            let last = (None, Some("4.90".to_owned()));
+            assert_eq!(rounded(withdrawn.torque), last, "{state}");
+            assert_eq!(withdrawn.power.now, None, "{state}");
+        }
+        let torque = Some("9.81".to_owned());
+        assert_eq!(
+            rounded(history.at(1800).torque),
+            (torque.clone(), torque),
+            "{state}"
+        );
+    }
+}
+
+#[test]
+fn arm_changes_between_measurements_only() {
+    let clock = Cell::new(Duration::ZERO);
+    let port = TestPort::ready(&clock)
+        .chunk(1400, ok(3, 3000.0, -1000.0))
+        .chunk(1600, ok(4, 3000.0, -1000.0))
+        .chunk(2000, ok(5, 3000.0, -1000.0));
+    let requests = [
+        (1200, SetArm(meters(0.5))),
+        (1200, Start),
+        (1500, SetArm(meters(0.6))),
+        (1600, Stop),
+        // The same length changes nothing on the screen.
+        (1700, SetArm(meters(0.5))),
+        (1800, SetArm(meters(0.6))),
+        (2100, Disconnect),
+    ];
+    let history = run_script(port, any_storage(), &requests);
+    // Before the arm length is known, only the speed is shown.
+    let unknown = history.at(1200);
+    assert_eq!(unknown.rpm, now(0.0));
+    assert_eq!(unknown.torque, Indication::default());
+    let active = history.at(1600);
+    assert_eq!(active.arm, Some(meters(0.5)));
+    assert_eq!(rounded(active.torque).0.unwrap(), "4.90");
+    assert_eq!(rounded(history.at(1760).torque).0.unwrap(), "4.90");
+    let changed = history.at(1860);
+    assert_eq!(changed.arm, Some(meters(0.6)));
+    assert_eq!(changed.torque, Indication::default());
+    assert_eq!(changed.power, Indication::default());
+    assert_eq!(changed.rpm, now(3000.0));
+    assert_eq!(changed.measurements[0].arm, meters(0.5));
+    assert_eq!(rounded(history.at(2000).torque).0.unwrap(), "5.88");
+}
+
+#[test]
+fn start_stopped_by_the_gate_is_explained_and_not_recorded() {
+    let clock = Cell::new(Duration::ZERO);
+    let writer = TestWriter::default();
+    let entries = Arc::clone(&writer.entries);
+    // The first frame comes from before the restart. The session would accept it.
+    let port = TestPort::new(&clock)
+        .chunk(10, ok(300, 0.0, 0.0))
+        .chunk(1000, frame(0, "TARING", 0.0, 0.0))
+        .chunk(1800, "TARE_OK\r\n")
+        .chunk(2000, ok(2, 0.0, 0.0))
+        .chunk(2200, ok(3, 0.0, 0.0));
+    let requests = [
+        (0, SetArm(meters(0.5))),
+        (10, Start),
+        (2000, Start),
+        (2200, Start),
+        (2300, Disconnect),
+    ];
+    let history = run_script(port, Storage::start(writer, QUEUE_CAPACITY), &requests);
+    for at in [40, 2040] {
+        let rejected = history.at(at);
+        assert_eq!(rejected.rejected_start, Some(NotReady::Taring));
+        assert_eq!(samples(rejected), []);
+    }
+    let end = history.end();
+    assert_eq!(end.rejected_start, None);
+    assert_eq!(samples(end), [0]);
+    assert_eq!(end.measurements[0].max_torque, None);
+    let entries = entries.lock().unwrap();
+    let starts = entries.iter().filter(|entry| {
+        let record = &entry.record;
+        matches!(record, Record::Requested { request, .. } if matches!(request, Request::Start(_)))
+    });
+    let times: Vec<_> = starts.map(|entry| entry.at).collect();
+    assert_eq!(times, [ms(2200)]);
+}
+
+#[test]
+fn start_without_an_arm_is_rejected_by_the_session() {
+    let clock = Cell::new(Duration::ZERO);
+    let requests = [(1200, Start), (1300, Disconnect)];
+    let history = run_script(TestPort::ready(&clock), any_storage(), &requests);
+    let end = history.end();
+    let reason = NotReady::Session(Rejection::ArmNotSet);
+    assert_eq!(end.rejected_start, Some(reason));
+    assert_eq!(samples(end), []);
+}
+
+#[test]
+fn restart_ends_the_measurement_but_not_the_session() {
+    let clock = Cell::new(Duration::ZERO);
+    let port = TestPort::ready(&clock)
+        .chunk(1400, ok(3, 3000.0, -1000.0))
+        .chunk(1600, ok(0, 3000.0, -1000.0))
+        .chunk(1800, ok(1, 3000.0, -1000.0))
+        .chunk(2000, ok(2, 4000.0, -1000.0));
+    let requests = [
+        (0, SetArm(meters(0.5))),
+        (1200, Start),
+        (1800, Start),
+        (2100, Disconnect),
+    ];
+    let history = run_script(port, any_storage(), &requests);
+    let restarted = history.at(1600);
+    let first = restarted.measurements[0];
+    assert_eq!(first.status, MeasurementStatus::DeviceRestarted);
+    assert_eq!(first.samples, 1);
+    assert_eq!(restarted.readiness, Err(NotReady::Taring));
+    assert_eq!(restarted.phase, Phase::Connected);
+    assert_eq!(samples(history.end()), [1, 1]);
+}
+
+#[test]
+fn lost_connection_ends_the_session_and_keeps_the_result() {
+    for vanishes in [false, true] {
+        let clock = Cell::new(Duration::ZERO);
+        let mut port = TestPort::ready(&clock).chunk(1400, ok(3, 3000.0, -1000.0));
+        if vanishes {
+            port.present = false;
+        } else {
+            port.fails_at = Some(ms(1500));
+        }
+        let requests = [(0, SetArm(meters(0.5))), (1200, Start)];
+        let history = run_script(port, any_storage(), &requests);
+        let end = history.end();
+        assert_eq!(end.at, ms(if vanishes { 2400 } else { 1500 }));
+        assert_eq!(end.phase, Phase::Closed(DisconnectReason::ConnectionLost));
+        assert_eq!(
+            end.measurements[0].status,
+            MeasurementStatus::ConnectionLost
+        );
+        assert!(end.measurements[0].max_torque.is_some());
+        assert_eq!(end.rpm, past(3000.0));
+        let not_connected = NotReady::Session(Rejection::NotConnected);
+        assert_eq!(end.readiness, Err(not_connected));
+        assert!(end.storage.closed);
+    }
+}
+
+#[test]
+fn port_is_released_before_the_wait_for_the_disk() {
+    let clock = Cell::new(Duration::ZERO);
+    let (permit, permits) = channel();
+    let writer = TestWriter {
+        permits: Some(permits),
+        ..TestWriter::default()
+    };
+    let mut port = TestPort::ready(&clock);
+    port.permit = Some(permit);
+    let storage = Storage::start(writer, QUEUE_CAPACITY);
+    let started = std::time::Instant::now();
+    let history = run_script(port, storage, &[(1300, Disconnect)]);
+    assert!(started.elapsed() < HANG_GUARD);
+    assert!(history.end().storage.closed);
+}
+
+/// Requests made one after another, each when its condition is met. The real
+/// time passes slower than the simulated one, because the storage uses it.
+fn run_steps(clock: &Cell<Duration>, storage: Storage, mut steps: Vec<Step<'_>>) -> History {
+    steps.reverse();
+    let started = std::time::Instant::now();
+    run(TestPort::endless(clock), storage, |state| {
+        assert!(started.elapsed() < HANG_GUARD, "{state:?}");
+        thread::sleep(ms(1));
+        if (steps.last_mut()).is_some_and(|step| (step.0)(state)) {
+            steps.pop().map(|step| step.1)
+        } else {
+            None
+        }
+    })
+}
+
+struct Step<'a>(Box<dyn FnMut(&SessionState) -> bool + 'a>, OperatorRequest);
+
+fn when<'a>(
+    condition: impl FnMut(&SessionState) -> bool + 'a,
+    request: OperatorRequest,
+) -> Step<'a> {
+    Step(Box::new(condition), request)
+}
+
+fn is_ready(state: &SessionState) -> bool {
+    state.readiness.is_ok()
+}
+
+fn last_samples(state: &SessionState) -> usize {
+    state.measurements.last().map_or(0, |last| last.samples)
+}
+
+/// The failure comes in the first measurement. Each one gets samples after it.
+fn check_two_measurements_despite_a_failure(history: &History) {
+    let failed = history.0.iter().position(|state| state.storage.failed);
+    let (before, after) = history.0.split_at(failed.unwrap());
+    assert!(after.iter().all(|state| state.storage.failed));
+    assert_eq!(after[0].measurements.len(), 1);
+    assert!(after[0].active_measurement().is_some());
+    let end = history.end();
+    assert!(end.measurements[0].samples >= samples(before.last().unwrap())[0] + 3);
+    assert_eq!(end.measurements.len(), 2);
+    for measurement in &end.measurements {
+        assert_eq!(measurement.status, MeasurementStatus::Stopped);
+        assert!(!end.is_saved(measurement));
+    }
+    assert_eq!(end.curve.len(), end.measurements[1].samples);
+    assert!(!end.storage.closed);
+}
+
+/// Stop three samples after the failure, then another measurement.
+fn steps_after_a_failure<'a>(seen: &'a Cell<usize>) -> Vec<Step<'a>> {
+    vec![
+        when(is_ready, SetArm(meters(0.5))),
+        when(is_ready, Start),
+        when(
+            |state| {
+                if !state.storage.failed {
+                    seen.set(last_samples(state));
+                }
+                last_samples(state) >= seen.get() + 3
+            },
+            Stop,
+        ),
+        when(is_ready, Start),
+        when(|state| last_samples(state) >= 2, Stop),
+    ]
+}
+
+#[test]
+fn measurements_go_on_after_a_failed_write() {
+    let clock = Cell::new(Duration::ZERO);
+    let writer = TestWriter {
+        fails: true,
+        ..TestWriter::default()
+    };
+    let seen = Cell::new(0);
+    let mut steps = steps_after_a_failure(&seen);
+    steps.push(when(|_| true, Disconnect));
+    let history = run_steps(&clock, Storage::start(writer, QUEUE_CAPACITY), steps);
+    check_two_measurements_despite_a_failure(&history);
+    let end = history.end();
+    assert_eq!(end.storage.saved_until, Duration::ZERO);
+    assert!(matches!(
+        end.storage.cause.as_deref(),
+        Some(StorageFailure::Write(SessionFileError::Database(text))) if text == "disk full"
+    ));
+}
+
+#[test]
+fn later_saves_do_not_hide_an_overloaded_storage() {
+    let clock = Cell::new(Duration::ZERO);
+    let (permit, permits) = channel();
+    let writer = TestWriter {
+        permits: Some(permits),
+        ..TestWriter::default()
+    };
+    let mut permit = Some(permit);
+    let seen = Cell::new(0);
+    let mut steps = steps_after_a_failure(&seen);
+    steps.push(when(
+        |state| {
+            // The disk answers only now, and the accepted entries are saved.
+            permit = None;
+            state.storage.saved_until > Duration::ZERO && state.storage.cause.is_some()
+        },
+        Disconnect,
+    ));
+    let history = run_steps(&clock, Storage::start(writer, 3), steps);
+    check_two_measurements_despite_a_failure(&history);
+    assert!(matches!(
+        history.end().storage.cause.as_deref(),
+        Some(StorageFailure::Overloaded { unfinished: false })
+    ));
+}
+
+#[test]
+fn measurement_is_saved_only_after_the_disk_confirms_it() {
+    let clock = Cell::new(Duration::ZERO);
+    let (permit, permits) = channel();
+    let writer = TestWriter {
+        permits: Some(permits),
+        ..TestWriter::default()
+    };
+    let mut permit = Some(permit);
+    let steps = vec![
+        when(is_ready, SetArm(meters(0.5))),
+        when(is_ready, Start),
+        when(|state| last_samples(state) >= 2, Stop),
+        when(
+            |state| {
+                let measurement = &state.measurements[0];
+                if permit.is_some() && state.storage.waiting >= Some(ms(4000)) {
+                    assert_eq!(measurement.status, MeasurementStatus::Stopped);
+                    assert!(!state.is_saved(measurement));
+                    assert_eq!(state.storage.saved_until, Duration::ZERO);
+                    assert!(!state.storage.failed);
+                    permit = None;
+                }
+                state.is_saved(measurement)
+            },
+            Disconnect,
+        ),
+    ];
+    let history = run_steps(&clock, Storage::start(writer, QUEUE_CAPACITY), steps);
+    let end = history.end();
+    assert!(end.storage.closed);
+    assert_eq!(end.storage.waiting, None);
+    assert!(end.storage.cause.is_none());
+}

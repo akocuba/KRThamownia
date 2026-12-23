@@ -244,6 +244,7 @@ fn add_stripes(stripes: &mut Vec<Shape>, band: Rect, spacing: f32, stroke: Strok
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::paint::tests::draw_shapes;
     use eframe::egui::Color32;
 
     fn point(rpm: f64, starts_line: bool) -> CurvePoint {
@@ -327,5 +328,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn only_a_chart_with_a_break_is_hatched() {
+        let count = |curve: &[CurvePoint], until| {
+            let shapes = draw_shapes([1280.0, 720.0], None, |ui, u| {
+                chart(curve, until).draw(ui, ui.max_rect(), u);
+            });
+            let color = YELLOW.gamma_multiply(0.7);
+            let stripes = shapes.iter().filter(
+                |shape| matches!(shape, Shape::LineSegment { stroke, .. } if stroke.color == color),
+            );
+            stripes.count()
+        };
+        let whole = [point(1000.0, true), point(6000.0, false)];
+        let broken = [point(1000.0, true), point(6000.0, true)];
+        assert_eq!(count(&whole, None), 0);
+        assert!(count(&broken, None) > 10);
+        assert!(count(&whole, Some(9000.0)) > 10);
     }
 }

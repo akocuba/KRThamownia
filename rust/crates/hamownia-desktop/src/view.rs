@@ -28,10 +28,18 @@ pub fn draw_status(ui: &mut Ui, places: &Places, screen: &Screen, problems: &[&s
         place.min + vec2(3.2, 0.3) * u,
         place.max - vec2(2.6, 0.3) * u,
     );
+    // Must not be lost on the ground of a calm state.
+    let problem_color = if fill == TEXT { RED } else { color };
     let texts: Vec<_> = std::iter::once(screen.status.text.as_str())
         .chain(problems.iter().copied())
         .collect();
-    let galleys = fit_status(ui.painter(), &texts, color, inside.size().into(), u);
+    let galleys = fit_status(
+        ui.painter(),
+        &texts,
+        [color, problem_color],
+        inside.size().into(),
+        u,
+    );
     let height: f32 = galleys.iter().map(|galley| galley.size().y).sum();
     let mut top = inside.center().y - height / 2.0;
     for (text, galley) in texts.into_iter().zip(galleys) {
@@ -44,15 +52,15 @@ pub fn draw_status(ui: &mut Ui, places: &Places, screen: &Screen, problems: &[&s
 fn fit_status(
     painter: &Painter,
     texts: &[&str],
-    color: Color32,
+    [color, problem_color]: [Color32; 2],
     [width, height]: [f32; 2],
     u: f32,
 ) -> Vec<Arc<Galley>> {
     let lay_out = |title: f32, detail: f32, rows: usize| -> Vec<_> {
         let texts = texts.iter().enumerate().map(|(number, text)| {
-            let font = match number {
-                0 => narrow_bold(title * u),
-                _ => narrow(detail * u),
+            let (font, color) = match number {
+                0 => (narrow_bold(title * u), color),
+                _ => (narrow_bold(detail * u), problem_color),
             };
             let mut job = LayoutJob::simple((*text).to_owned(), font, color, width);
             job.wrap = TextWrapping {
@@ -63,13 +71,7 @@ fn fit_status(
         });
         texts.collect()
     };
-    let sizes = [
-        (2.7, 1.45),
-        (2.3, 1.45),
-        (2.0, 1.35),
-        (1.7, 1.25),
-        (1.5, 1.15),
-    ];
+    let sizes = [(2.7, 1.7), (2.3, 1.6), (2.0, 1.4), (1.7, 1.25), (1.5, 1.15)];
     for (title, detail) in sizes {
         let galleys = lay_out(title, detail, usize::MAX);
         if galleys.iter().map(|galley| galley.size().y).sum::<f32>() <= height {
@@ -166,14 +168,16 @@ impl Plate<'_> {
             }
         } else {
             let now = &self.number.now;
+            // A comma reaches low, almost to the maximum.
+            let at = inside.right_center() - vec2(0.0, 0.2 * u);
             let galley = fit(
                 ui.painter(),
                 now,
-                &narrow_bold(8.2 * u),
+                &narrow_bold(7.8 * u),
                 color,
                 inside.width(),
             );
-            put(ui, inside.right_center(), Align2::RIGHT_CENTER, now, galley);
+            put(ui, at, Align2::RIGHT_CENTER, now, galley);
         }
 
         if let Some(maximum) = self.maximum {
@@ -341,9 +345,10 @@ pub fn color_on_dark(tone: Tone) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::paint::tests::{colors_of, draw_shapes, has_ground};
     use crate::screen::{Connection, describe};
-    use crate::theme::{Look, windows_font};
-    use eframe::egui::{Context, Pos2, RawInput, Shape};
+    use crate::theme::windows_font;
+    use eframe::egui::{Pos2, Shape};
 
     /// The longest texts of every place at the same time.
     fn longest() -> Screen {
@@ -395,42 +400,33 @@ mod tests {
         let screen = longest();
         let problem = "Tara odrzucona: płytka nie potwierdziła polecenia";
         for font in [windows_font(), None] {
-            for size in [[1280.0, 720.0], [1600.0, 900.0]] {
-                let window = Rect::from_min_size(Pos2::ZERO, size.into());
-                let places = Places::new(window);
-                let mut look = Look::new(font.clone());
-                let ctx = Context::default();
-                let mut galleys = Vec::new();
-                for _ in 0..3 {
-                    let input = RawInput {
-                        screen_rect: Some(window),
-                        ..RawInput::default()
-                    };
-                    let mut output = ctx.run_ui(input, |ui| {
-                        if !look.prepare(ui.ctx(), places.unit) {
-                            return;
-                        }
-                        draw_status(ui, &places, &screen, &[problem]);
-                        draw_numbers(ui, &places, &screen);
-                        draw_maxima(ui, &places, screen.maxima.as_ref());
-                        draw_rows(ui, &places, &screen.measurements);
-                        let left = places.footer.left() + 52.0 * places.unit;
-                        let place = places.footer.with_min_x(left);
-                        let file = Path::new("C:/Sesje/2026-12-23 14-44-12 (2).krt");
-                        if let Some(storage) = &screen.storage {
-                            draw_storage(ui, place, places.unit, storage, Some(file));
-                        }
-                    });
-                    output.textures_delta.clear();
-                    let texts = output
-                        .shapes
-                        .into_iter()
-                        .filter_map(|shape| match shape.shape {
-                            Shape::Text(text) => Some((text.visual_bounding_rect(), text.galley)),
-                            _ => None,
-                        });
-                    galleys = texts.collect();
-                }
+            // Also a small window, other proportions and a screen scaled to 150%.
+            for size in [
+                [1280.0, 720.0],
+                [1600.0, 900.0],
+                [960.0, 540.0],
+                [910.0, 480.0],
+                [1024.0, 768.0],
+                [1920.0, 800.0],
+            ] {
+                let places = Places::new(Rect::from_min_size(Pos2::ZERO, size.into()));
+                let shapes = draw_shapes(size, font.clone(), |ui, _| {
+                    draw_status(ui, &places, &screen, &[problem]);
+                    draw_numbers(ui, &places, &screen);
+                    draw_maxima(ui, &places, screen.maxima.as_ref());
+                    draw_rows(ui, &places, &screen.measurements);
+                    let left = places.footer.left() + 52.0 * places.unit;
+                    let place = places.footer.with_min_x(left);
+                    let file = Path::new("C:/Sesje/2026-12-23 14-44-12 (2).krt");
+                    if let Some(storage) = &screen.storage {
+                        draw_storage(ui, place, places.unit, storage, Some(file));
+                    }
+                });
+                let texts = shapes.into_iter().filter_map(|shape| match shape {
+                    Shape::Text(text) => Some((text.visual_bounding_rect(), text.galley)),
+                    _ => None,
+                });
+                let galleys: Vec<_> = texts.collect();
                 assert!(galleys.len() > 30, "{}", galleys.len());
                 let mut parts = vec![places.status, places.maxima, places.rows, places.footer];
                 parts.extend(places.plates);
@@ -441,6 +437,61 @@ mod tests {
                     assert!(inside, "{font:?} {size:?}: {text} {place:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn colors_tell_a_failure_from_a_correct_state() {
+        let draw = |tone, text: &str, file: Option<&Path>| {
+            let message = Message {
+                tone,
+                text: text.to_owned(),
+            };
+            draw_shapes([1280.0, 720.0], None, |ui, u| {
+                let place = Rect::from_min_size(pos2(500.0, 600.0), vec2(600.0, 50.0));
+                draw_storage(ui, place, u, &message, file);
+            })
+        };
+        let file = Path::new("C:/1.krt");
+        for text in [
+            "BŁĄD ZAPISU. W pliku dane do 3 s",
+            "BEZ ZAPISU (brak miejsca)",
+        ] {
+            let shapes = draw(Tone::Error, text, Some(file));
+            assert!(has_ground(&shapes, RED));
+            assert_eq!(colors_of(&shapes, "B"), [Color32::WHITE]);
+            assert_eq!(colors_of(&shapes, "Plik"), [Color32::WHITE]);
+        }
+        for (tone, color) in [
+            (Tone::Plain, TEXT),
+            (Tone::Good, GREEN_TEXT),
+            (Tone::Warning, YELLOW),
+        ] {
+            let shapes = draw(tone, "Zapis", None);
+            assert!(!has_ground(&shapes, RED));
+            assert_eq!(colors_of(&shapes, "Zapis"), [color]);
+        }
+    }
+
+    #[test]
+    fn problem_is_seen_on_every_ground_of_the_state() {
+        let states = [
+            (Tone::Plain, false, TEXT, RED),
+            (Tone::Good, true, GREEN, Color32::WHITE),
+            (Tone::Warning, false, YELLOW, PANEL),
+            (Tone::Error, false, RED, Color32::WHITE),
+            // A measurement that lasts is not lost yet.
+            (Tone::Error, true, YELLOW, PANEL),
+        ];
+        for (tone, can_stop, ground, problem) in states {
+            let mut screen = longest();
+            screen.status.tone = tone;
+            screen.can_stop = can_stop;
+            let shapes = draw_shapes([1280.0, 720.0], None, |ui, _| {
+                draw_status(ui, &Places::new(ui.max_rect()), &screen, &["Nie wysłano"]);
+            });
+            assert!(has_ground(&shapes, ground), "{tone:?} {can_stop}");
+            assert_eq!(colors_of(&shapes, "Nie"), [problem], "{tone:?} {can_stop}");
         }
     }
 }

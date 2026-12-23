@@ -20,7 +20,7 @@ fn main() -> eframe::Result {
     if let Some((first, rest)) = arguments.split_first() {
         let done = (first == "zrzuty").then(|| shots::run(rest)).flatten();
         return done.unwrap_or_else(|| {
-            eprintln!("{}", shots::USAGE);
+            eprintln!("{}\nSceny: {}", shots::USAGE, shots::SCENES);
             Ok(())
         });
     }

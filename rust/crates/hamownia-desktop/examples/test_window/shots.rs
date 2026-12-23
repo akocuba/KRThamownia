@@ -6,23 +6,35 @@ use crate::faults::Fault;
 use crate::port::{TrialPort, TrialPorts};
 use eframe::egui::{
     ColorImage, Context, Event, IconData, Id, Key, Modifiers, RawInput, Ui, ViewportBuilder,
+    ViewportCommand,
 };
 use eframe::icon_data::IconDataExt;
 use hamownia_desktop::{App, Setup, create_first_free, windows_font};
-use hamownia_infrastructure::serial::{PortDescription, PortError, Ports};
+use hamownia_infrastructure::serial::{DevicePort, PortDescription, PortError, Ports};
 use hamownia_infrastructure::session_file::PortInfo;
 use std::collections::VecDeque;
 use std::fs;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process;
+use std::thread;
 use std::time::{Duration, Instant};
 
-pub const USAGE: &str = "zrzuty KATALOG przebieg|cisza|awaria [maly] [czcionka-zastepcza]";
+pub const USAGE: &str = "zrzuty KATALOG SCENA [1280x720] [skala=1.25] [czcionka-zastepcza]";
+
+/// Every scene saves one or more moments.
+pub const SCENES: &str = "przebieg cisza awaria laczenie nieudane tara tara-bez-potwierdzenia \
+    tara-niewyslana bez-pliku stary-program brak-danych utrata rozlaczenie skala wiele ramie \
+    lista pytania zapisuje fokus";
 
 enum Step {
-    Connect,
-    TypeArm,
+    /// Puts the focus on a button drawn by the window.
+    Focus(&'static str),
+    /// The same and Enter.
+    Choose(&'static str),
+    TypeArm(&'static str),
     Press(Key),
+    CloseWindow,
     Save(&'static str),
     End,
 }
@@ -30,25 +42,39 @@ enum Step {
 /// Steps with their seconds since the opening of the window.
 type Plan = Vec<(f32, Step)>;
 
+#[derive(Clone, Copy, PartialEq)]
+enum Opening {
+    AtOnce,
+    Slow,
+    Refused,
+}
+
+struct Scene {
+    device: Fault,
+    disk: Fault,
+    opening: Opening,
+    lists_all_ports: bool,
+    arm: &'static str,
+    /// Multiplies RPM of the simulated engine.
+    speed: f64,
+    connects: bool,
+    plan: Plan,
+}
+
+struct Options {
+    /// In points, so a scaled window has more pixels.
+    size: [f32; 2],
+    scale: f32,
+    own_letters: bool,
+}
+
 /// `None` when the arguments are wrong.
 pub fn run(arguments: &[String]) -> Option<eframe::Result> {
-    let [directory, plan, options @ ..] = arguments else {
+    let [directory, scene, options @ ..] = arguments else {
         return None;
     };
-    let (port, disk, plan) = choose_plan(plan)?;
-    let has = |name: &str| options.iter().any(|option| option == name);
-    let size = if has("maly") {
-        [1280.0, 720.0]
-    } else {
-        [1600.0, 900.0]
-    };
-    let own_letters = has("czcionka-zastepcza");
-    let name = format!(
-        "{}x{}{}",
-        size[0],
-        size[1],
-        if own_letters { "-zastepcza" } else { "" }
-    );
+    let scene = choose_scene(scene)?;
+    let options = read_options(options)?;
     let sessions = std::env::temp_dir().join(format!("hamownia-zrzuty-{}", process::id()));
     for new in [Path::new(directory), &sessions] {
         if let Err(error) = fs::create_dir_all(new) {
@@ -56,109 +82,328 @@ pub fn run(arguments: &[String]) -> Option<eframe::Result> {
             return None;
         }
     }
-    let files = sessions.clone();
+    let (files, disk) = (sessions.clone(), scene.disk);
     let app = App::new(Setup {
-        ports: OnePort(port),
+        ports: ScenePorts {
+            device: scene.device,
+            opening: scene.opening,
+            lists_all: scene.lists_all_ports,
+            speed: scene.speed,
+        },
         create_file: Box::new(move |info| {
             let names = (1..).map(|number: u32| format!("PROBNE {number:04}.krt"));
             disk.apply_to(create_first_free(&files, names, info))
         }),
         banner: Some("DANE PRÓBNE, nie ze stanowiska".to_owned()),
         session_ended: Box::new(|_| {}),
-        font: windows_font().filter(|_| !own_letters),
+        font: windows_font().filter(|_| !options.own_letters),
     });
     let shots = Shots {
         app,
-        steps: plan.into(),
+        steps: complete_plan(scene.arm, scene.connects, scene.plan).into(),
         opened: Instant::now(),
         directory: PathBuf::from(directory),
-        name,
+        name: options.name(),
         sessions,
     };
+    let scale = options.scale;
     let options = eframe::NativeOptions {
         // The window must not take the keyboard from the one in use.
         viewport: ViewportBuilder::default()
-            .with_inner_size(size)
+            .with_inner_size(options.size.map(|side| side * scale))
             .with_active(false),
         ..eframe::NativeOptions::default()
     };
     Some(eframe::run_native(
         "Hamownia KRT, zrzuty",
         options,
-        Box::new(|_| Ok(Box::new(shots))),
+        Box::new(move |creation| {
+            // The same number of pixels in a point as with the scaling of Windows.
+            creation.egui_ctx.set_zoom_factor(scale);
+            Ok(Box::new(shots))
+        }),
     ))
 }
 
-/// The failure of the device, of the disk and what the operator does.
-fn choose_plan(name: &str) -> Option<(Fault, Fault, Plan)> {
-    use Step::{Connect, End, Press, Save, TypeArm};
-    let mut plan = vec![
-        (0.5, Save("przed-polaczeniem")),
-        (0.8, Connect),
-        (1.2, TypeArm),
-    ];
-    let (port, disk, rest) = match name {
-        "przebieg" => (
-            Fault::None,
-            Fault::None,
-            vec![
-                (5.0, Save("gotowy")),
-                (5.3, Press(Key::F5)),
-                (15.5, Save("pomiar-trwa")),
-                (19.0, Press(Key::F8)),
-                (21.0, Save("po-pomiarze")),
-            ],
-        ),
-        "cisza" => (
-            Fault::Silence,
-            Fault::None,
-            vec![
-                (5.3, Press(Key::F5)),
-                (19.0, Press(Key::F8)),
-                (24.0, Press(Key::F5)),
-                (35.0, Save("cisza-w-pomiarze")),
-                (39.0, Save("po-ciszy")),
-            ],
-        ),
-        // The longest state of the device together with the failure of the disk.
-        "awaria" => (
-            Fault::Restart,
-            Fault::FailedStorage,
-            vec![
-                (5.3, Press(Key::F5)),
-                (19.0, Press(Key::F8)),
-                (24.0, Press(Key::F5)),
-                (34.0, Save("restart-i-blad-zapisu")),
-            ],
-        ),
-        _ => return None,
+fn read_options(arguments: &[String]) -> Option<Options> {
+    let mut options = Options {
+        size: [1600.0, 900.0],
+        scale: 1.0,
+        own_letters: false,
     };
-    let last = rest.last().map_or(0.0, |(at, _)| *at);
-    plan.extend(rest);
-    plan.push((last + 1.0, End));
-    Some((port, disk, plan))
+    for argument in arguments {
+        if argument == "czcionka-zastepcza" {
+            options.own_letters = true;
+        } else if let Some(scale) = argument.strip_prefix("skala=") {
+            options.scale = scale.parse().ok()?;
+        } else {
+            let (width, height) = argument.split_once('x')?;
+            options.size = [width.parse().ok()?, height.parse().ok()?];
+        }
+    }
+    Some(options)
 }
 
-/// The window chooses the only port on its own.
-struct OnePort(Fault);
+impl Options {
+    fn name(&self) -> String {
+        let [width, height] = self.size;
+        let mut name = format!("{width}x{height}");
+        if self.scale != 1.0 {
+            name += &format!("-skala{}", 100.0 * self.scale);
+        }
+        if self.own_letters {
+            name += "-zastepcza";
+        }
+        name
+    }
+}
 
-impl Ports for OnePort {
-    type Port = TrialPort;
+fn complete_plan(arm: &'static str, connects: bool, rest: Plan) -> Plan {
+    let mut plan = Vec::new();
+    if connects {
+        plan.push((0.8, Step::Choose("Połącz")));
+        plan.push((1.2, Step::TypeArm(arm)));
+    }
+    let last = rest.last().map_or(0.0, |(at, _)| *at);
+    plan.extend(rest);
+    plan.sort_by(|(first, _), (second, _)| first.total_cmp(second));
+    plan.push((last + 1.0, Step::End));
+    plan
+}
 
+/// What the device and the disk do and what the operator does.
+fn choose_scene(name: &str) -> Option<Scene> {
+    use Step::{Choose, CloseWindow, Focus, Press, Save};
+    let (start, stop) = (|| Press(Key::F5), || Press(Key::F8));
+    let usual = |plan| Scene {
+        device: Fault::None,
+        disk: Fault::None,
+        opening: Opening::AtOnce,
+        lists_all_ports: false,
+        arm: "0,5",
+        speed: 1.0,
+        connects: true,
+        plan,
+    };
+    let failing = |fault, plan| Scene {
+        device: fault,
+        disk: fault,
+        ..usual(plan)
+    };
+    // The failure of the device comes in the second run.
+    let second_run = |rest: Plan| {
+        let mut plan = vec![(5.3, start()), (19.0, stop()), (24.0, start())];
+        plan.extend(rest);
+        plan
+    };
+    let scene = match name {
+        "przebieg" => usual(vec![
+            (0.5, Save("przed-polaczeniem")),
+            (5.0, Save("gotowy")),
+            (5.3, start()),
+            (15.5, Save("pomiar-trwa")),
+            (19.0, stop()),
+            (21.0, Save("po-pomiarze")),
+        ]),
+        "cisza" => failing(
+            Fault::Silence,
+            second_run(vec![
+                (35.0, Save("cisza-w-pomiarze")),
+                (39.0, Save("po-ciszy")),
+            ]),
+        ),
+        // The longest state of the device together with the failure of the disk.
+        "awaria" => Scene {
+            disk: Fault::FailedStorage,
+            ..failing(
+                Fault::Restart,
+                second_run(vec![(34.0, Save("restart-i-blad-zapisu"))]),
+            )
+        },
+        "laczenie" => Scene {
+            opening: Opening::Slow,
+            ..usual(vec![(1.8, Save("laczenie"))])
+        },
+        "nieudane" => Scene {
+            opening: Opening::Refused,
+            ..usual(vec![(2.0, Save("nieudane-polaczenie"))])
+        },
+        "tara" => usual(vec![
+            (3.0, Save("tara-po-polaczeniu")),
+            (5.5, Choose("Tara")),
+            (6.5, Save("tara-w-toku")),
+        ]),
+        "tara-bez-potwierdzenia" => failing(
+            Fault::UnconfirmedTare,
+            vec![
+                (5.5, Choose("Tara")),
+                (11.5, Save("tara-bez-potwierdzenia")),
+            ],
+        ),
+        "tara-niewyslana" => failing(
+            Fault::FailedTare,
+            vec![(5.5, Choose("Tara")), (6.8, Save("tara-niewyslana"))],
+        ),
+        "bez-pliku" => failing(
+            Fault::NoFile,
+            vec![(5.3, start()), (14.0, Save("bez-zapisu"))],
+        ),
+        "stary-program" => failing(Fault::OldFirmware, vec![(4.0, Save("stary-program"))]),
+        "brak-danych" => failing(
+            Fault::NoData,
+            vec![(3.0, Save("czekam-na-dane")), (14.0, Save("brak-danych"))],
+        ),
+        "utrata" => failing(
+            Fault::LostPort,
+            second_run(vec![(34.0, Save("utrata-portu"))]),
+        ),
+        "rozlaczenie" => usual(vec![
+            (5.3, start()),
+            (12.0, stop()),
+            (13.0, Choose("Rozłącz")),
+            (14.5, Save("po-rozlaczeniu")),
+        ]),
+        "skala" => Scene {
+            arm: "1,2",
+            speed: 1.6,
+            ..usual(vec![(5.3, start()), (16.5, Save("przekroczona-skala"))])
+        },
+        "wiele" => {
+            let mut plan = Vec::new();
+            for number in 0..5_u8 {
+                let at = 7.0 + 2.0 * f32::from(number);
+                plan.extend([(at, start()), (at + 1.5, stop())]);
+            }
+            plan.push((17.5, Save("wiele-pomiarow")));
+            usual(plan)
+        }
+        "ramie" => Scene {
+            arm: "0,5 cm",
+            ..usual(vec![(5.5, Save("bledne-ramie"))])
+        },
+        "lista" => Scene {
+            lists_all_ports: true,
+            connects: false,
+            ..usual(vec![
+                (0.8, Press(Key::Tab)),
+                (1.2, Press(Key::Enter)),
+                (2.0, Save("lista-portow")),
+            ])
+        },
+        "pytania" => failing(
+            Fault::FailedStorage,
+            vec![
+                (5.3, start()),
+                (15.0, stop()),
+                (15.5, Choose("Rozłącz")),
+                (17.0, Choose("Połącz")),
+                (18.0, Save("pytanie-przy-polaczeniu")),
+                (18.5, Choose("Anuluj")),
+                (19.5, CloseWindow),
+                (20.5, Save("pytanie-przy-zamykaniu")),
+            ],
+        ),
+        "zapisuje" => failing(
+            Fault::SlowStorage,
+            vec![
+                (5.3, start()),
+                (10.0, CloseWindow),
+                (11.5, Save("zapisuje")),
+                (16.0, Save("zapisuje-dlugo")),
+            ],
+        ),
+        "fokus" => usual(vec![
+            (5.0, Focus("Tara")),
+            (5.5, Save("fokus-tara")),
+            (5.6, Focus("Start (F5)")),
+            (6.1, Save("fokus-start")),
+            (6.3, start()),
+            (6.8, Focus("Stop (F8)")),
+            (7.3, Save("fokus-stop")),
+        ]),
+        _ => return None,
+    };
+    Some(scene)
+}
+
+struct ScenePorts {
+    device: Fault,
+    opening: Opening,
+    lists_all: bool,
+    speed: f64,
+}
+
+impl Ports for ScenePorts {
+    type Port = ScenePort;
+
+    /// The window chooses the only port on its own.
     fn list(&self) -> Result<Vec<PortDescription>, PortError> {
+        if self.lists_all {
+            return TrialPorts.list();
+        }
         Ok(vec![PortDescription {
-            name: self.0.port_name(),
+            name: self.device.port_name(),
             usb_id: None,
         }])
     }
 
-    fn open(&self, name: &str) -> Result<(TrialPort, PortInfo), PortError> {
-        TrialPorts.open(name)
+    fn open(&self, name: &str) -> Result<(ScenePort, PortInfo), PortError> {
+        match self.opening {
+            Opening::AtOnce => {}
+            Opening::Slow => thread::sleep(Duration::from_secs(3)),
+            Opening::Refused => {
+                let reason = "urządzenie jest zajęte albo zostało odłączone, odmowa dostępu";
+                return Err(PortError(reason.to_owned()));
+            }
+        }
+        let (port, info) = TrialPorts.open(name)?;
+        let speed = self.speed;
+        Ok((ScenePort { port, speed }, info))
+    }
+}
+
+struct ScenePort {
+    port: TrialPort,
+    speed: f64,
+}
+
+impl Read for ScenePort {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let count = self.port.read(buffer)?;
+        // The simulated port gives one whole line at a time.
+        let faster = std::str::from_utf8(&buffer[..count]).ok().and_then(|line| {
+            let (rpm, rest) = line.strip_prefix("RPM:")?.split_once(';')?;
+            let rpm = self.speed * rpm.parse::<f64>().ok()?;
+            Some(format!("RPM:{rpm:.1};{rest}"))
+        });
+        match faster {
+            Some(line) if line.len() <= buffer.len() => {
+                buffer[..line.len()].copy_from_slice(line.as_bytes());
+                Ok(line.len())
+            }
+            _ => Ok(count),
+        }
+    }
+}
+
+impl Write for ScenePort {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.port.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.port.flush()
+    }
+}
+
+impl DevicePort for ScenePort {
+    fn is_present(&mut self) -> bool {
+        self.port.is_present()
     }
 }
 
 struct Shots {
-    app: App<OnePort>,
+    app: App<ScenePorts>,
     steps: VecDeque<(f32, Step)>,
     opened: Instant,
     directory: PathBuf,
@@ -170,22 +415,27 @@ impl eframe::App for Shots {
     fn raw_input_hook(&mut self, ctx: &Context, input: &mut RawInput) {
         // The real pointer may be anywhere.
         input.events.clear();
+        // The focus is drawn only in an active window.
+        input.focused = true;
         let now = self.opened.elapsed().as_secs_f32();
-        let due = self.steps.front().is_some_and(|(at, _)| *at <= now);
+        // A minimized window has no picture, so the scene waits for its return.
+        let minimized = input.viewport().minimized == Some(true);
+        let due = !minimized && self.steps.front().is_some_and(|(at, _)| *at <= now);
         let Some((_, step)) = self.steps.pop_front_if(|_| due) else {
             return;
         };
         match step {
-            Step::Connect => {
-                let button = Id::unique(("button", "Połącz"));
-                ctx.memory_mut(|memory| memory.request_focus(button));
+            Step::Focus(label) => focus(ctx, label),
+            Step::Choose(label) => {
+                focus(ctx, label);
                 input.events.extend(press(Key::Enter));
             }
-            Step::TypeArm => {
+            Step::TypeArm(arm) => {
                 ctx.memory_mut(|memory| memory.request_focus(Id::unique("arm")));
-                input.events.push(Event::Text("0,5".to_owned()));
+                input.events.push(Event::Text(arm.to_owned()));
                 input.events.extend(press(Key::Enter));
             }
+            Step::CloseWindow => ctx.send_viewport_cmd(ViewportCommand::Close),
             Step::Press(key) => input.events.extend(press(key)),
             Step::Save(moment) => {
                 let file = format!("{moment}-{}.png", self.name);
@@ -208,6 +458,10 @@ impl eframe::App for Shots {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         self.app.draw(ui);
     }
+}
+
+fn focus(ctx: &Context, label: &str) {
+    ctx.memory_mut(|memory| memory.request_focus(Id::unique(("button", label))));
 }
 
 fn press(key: Key) -> [Event; 2] {

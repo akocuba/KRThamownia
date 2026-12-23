@@ -4,7 +4,7 @@
 //! width it may use. Too long ones get smaller and then lose their end, which
 //! is shown under the pointer.
 
-use crate::theme::{self, LINE, PANEL, TEXT, TEXT_OFF};
+use crate::theme::{self, FOCUS, LINE, PANEL, TEXT, TEXT_OFF};
 use eframe::egui::accesskit::Role;
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
 use eframe::egui::{
@@ -128,7 +128,7 @@ impl Button<'_> {
             Look::Filled(fill) => (fill, PANEL),
             Look::Outlined => (Color32::TRANSPARENT, TEXT),
         };
-        let chosen = response.hovered() || response.has_focus();
+        let chosen = response.hovered();
         let border = match self.look {
             _ if !self.enabled => LINE,
             Look::Outlined if chosen => theme::ORANGE,
@@ -139,6 +139,12 @@ impl Button<'_> {
         if chosen || fill == Color32::TRANSPARENT {
             let width = 1.0 + 0.03 * place.height();
             painter.rect_stroke(place, 0.0, Stroke::new(width, border), StrokeKind::Inside);
+        }
+        if response.has_focus() {
+            // Outside of the button, so that it is seen on every color of it.
+            let width = 0.045 * place.height().max(60.0);
+            let ring = Stroke::new(width, FOCUS);
+            painter.rect_stroke(place.expand(1.5 * width), 0.0, ring, StrokeKind::Outside);
         }
         let label = self.lay_out_label(painter, place, color);
         let hint = self.hint.map(|hint| {
@@ -193,4 +199,123 @@ pub fn cut(painter: &Painter, place: Rect, corner: Vec2, fill: Color32) {
         place.left_bottom(),
     ];
     painter.add(Shape::convex_polygon(points, fill, Stroke::NONE));
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use crate::theme::{Look as Theme, unit_of};
+    use eframe::egui::{Context, RawInput};
+    use std::path::PathBuf;
+
+    /// Everything drawn in a window of this size, from the bottom to the top.
+    pub fn draw_shapes(
+        size: [f32; 2],
+        font: Option<PathBuf>,
+        mut draw: impl FnMut(&mut Ui, f32),
+    ) -> Vec<Shape> {
+        let window = Rect::from_min_size(Pos2::ZERO, size.into());
+        let unit = unit_of(window);
+        let mut theme = Theme::new(font);
+        let ctx = Context::default();
+        let mut shapes = Vec::new();
+        // The first pass only loads the letters and measures.
+        for _ in 0..3 {
+            let input = RawInput {
+                screen_rect: Some(window),
+                focused: true,
+                ..RawInput::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                if theme.prepare(ui.ctx(), unit) {
+                    draw(ui, unit);
+                }
+            });
+            output.textures_delta.clear();
+            shapes.clear();
+            for shape in output.shapes {
+                flatten(shape.shape, &mut shapes);
+            }
+        }
+        shapes
+    }
+
+    fn flatten(shape: Shape, all: &mut Vec<Shape>) {
+        match shape {
+            Shape::Vec(shapes) => shapes.into_iter().for_each(|shape| flatten(shape, all)),
+            shape => all.push(shape),
+        }
+    }
+
+    /// The colors of the letters of all texts with this beginning.
+    pub fn colors_of(shapes: &[Shape], beginning: &str) -> Vec<Color32> {
+        let texts = shapes.iter().filter_map(|shape| match shape {
+            Shape::Text(text) if text.galley.text().starts_with(beginning) => {
+                Some(text.galley.job.sections[0].format.color)
+            }
+            _ => None,
+        });
+        texts.collect()
+    }
+
+    pub fn has_ground(shapes: &[Shape], fill: Color32) -> bool {
+        shapes.iter().any(|shape| match shape {
+            Shape::Rect(rect) => rect.fill == fill,
+            Shape::Path(path) => path.fill == fill,
+            _ => false,
+        })
+    }
+
+    fn draw_button(look: Look, enabled: bool, focused: bool) -> Vec<Shape> {
+        draw_shapes([1280.0, 720.0], None, |ui, u| {
+            if focused {
+                ui.memory_mut(|memory| memory.request_focus(Id::unique(("button", "Start (F5)"))));
+            }
+            let button = Button {
+                label: "Start (F5)",
+                font: theme::bold(2.5 * u),
+                hint: None,
+                look,
+                enabled,
+            };
+            button.put(
+                ui,
+                Rect::from_min_size(pos2(100.0, 100.0), vec2(120.0, 76.0)),
+            );
+        })
+    }
+
+    fn has_border(shapes: &[Shape], color: Color32) -> bool {
+        shapes.iter().any(
+            |shape| matches!(shape, Shape::Rect(rect) if rect.stroke.color == color && rect.stroke.width > 1.0),
+        )
+    }
+
+    #[test]
+    fn disabled_button_never_looks_like_an_active_one() {
+        for look in [Look::Filled(theme::ORANGE), Look::Outlined] {
+            let shapes = draw_button(look, false, false);
+            assert!(!has_ground(&shapes, theme::ORANGE));
+            assert!(has_border(&shapes, LINE) && !has_border(&shapes, TEXT));
+            assert_eq!(colors_of(&shapes, "Start"), [TEXT_OFF]);
+        }
+        let shapes = draw_button(Look::Filled(theme::ORANGE), true, false);
+        assert!(has_ground(&shapes, theme::ORANGE));
+        assert_eq!(colors_of(&shapes, "Start"), [PANEL]);
+        let shapes = draw_button(Look::Outlined, true, false);
+        assert!(has_border(&shapes, TEXT));
+        assert_eq!(colors_of(&shapes, "Start"), [TEXT]);
+    }
+
+    #[test]
+    fn focused_button_has_a_ring_around_it() {
+        for look in [
+            Look::Filled(theme::ORANGE),
+            Look::Filled(Color32::WHITE),
+            Look::Outlined,
+        ] {
+            assert!(has_border(&draw_button(look, true, true), FOCUS));
+            assert!(!has_border(&draw_button(look, true, false), FOCUS));
+        }
+    }
 }

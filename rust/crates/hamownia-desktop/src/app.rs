@@ -1,16 +1,16 @@
 use crate::arm;
 use crate::chart::Chart;
 use crate::link::{Attempt, CreateFile, Link, Progress};
-use crate::paint::{self, Button, fit, put};
-use crate::screen::{Connection, Screen, describe, describe_unsaved};
+use crate::paint::{self, Button, announce, fit, put};
+use crate::screen::{Connection, Screen, Tone, describe, describe_unsaved};
 use crate::theme::{
-    GROUND, Look, ORANGE, PANEL, PLATE_OFF, Places, RED_TEXT, YELLOW, bold, narrow, narrow_bold,
-    regular,
+    GROUND, Look, ORANGE, PANEL, PLATE_OFF, Places, RED_TEXT, TEXT, YELLOW, bold, narrow,
+    narrow_bold, regular,
 };
 use crate::view::{draw_maxima, draw_numbers, draw_rows, draw_status, draw_storage};
 use eframe::egui::{
-    self, Align, Align2, Color32, ComboBox, Context, Id, Key, Layout, Modal, Rect, Stroke,
-    TextEdit, Ui, UiBuilder, ViewportCommand, pos2, vec2,
+    self, Align, Align2, Color32, ComboBox, Context, Frame, Id, Key, Layout, Modal, Rect, RichText,
+    Stroke, TextEdit, Ui, UiBuilder, ViewportCommand, pos2, vec2,
 };
 use hamownia_core::Meters;
 use hamownia_infrastructure::live::OperatorRequest;
@@ -333,7 +333,10 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
             curve,
             unmeasured_until: (measuring.filter(|state| state.torque.now.is_none()))
                 .and_then(|state| state.rpm.now),
-            empty_note: (curve.is_empty() && measuring.is_none()).then_some(note),
+            // Not when the device allows no measurement.
+            empty_note: (curve.is_empty() && measuring.is_none())
+                .then_some(note)
+                .filter(|_| screen.status.tone != Tone::Error),
         };
         chart.draw(ui, places.chart, u);
         if let Some(banner) = &self.banner {
@@ -530,35 +533,83 @@ fn draw_banner(ui: &mut Ui, top: egui::Pos2, u: f32, text: &str) {
 
 /// Blocks the rest of the window until the operator chooses.
 fn ask(ctx: &Context, u: f32, text: &str, accept: &str) -> Option<Answer> {
-    let shown = Modal::new(Id::unique("question")).show(ctx, |ui| {
-        ui.set_max_width(36.0 * u);
-        ui.label(text);
-        ui.add_space(u);
-        ui.horizontal(|ui| {
-            let cancel = ui.button("Anuluj").clicked();
-            let accept = ui.button(accept).clicked();
-            match (cancel, accept) {
-                (true, _) => Some(Answer::Cancel),
-                (_, true) => Some(Answer::Accept),
-                _ => None,
-            }
-        })
-        .inner
-    });
+    let shown = Modal::new(Id::unique("question"))
+        .frame(frame_question(u))
+        .show(ctx, |ui| {
+            ui.set_width(40.0 * u);
+            // Only the picture of the text keeps a single letter with the next word.
+            let drawn = text.replace(" W ", " W\u{a0}");
+            let galley = (ui.painter()).layout(drawn, regular(1.8 * u), TEXT, ui.available_width());
+            let (_, place) = ui.allocate_space(galley.size());
+            ui.painter().galley(place.min, galley, TEXT);
+            announce(ui, place, text);
+            ui.add_space(1.6 * u);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 1.6 * u;
+                // The answer that loses nothing is first and stands out.
+                let cancel = put_answer(ui, u, "Anuluj", paint::Look::Filled(TEXT));
+                let accept = put_answer(ui, u, accept, paint::Look::Outlined);
+                match (cancel, accept) {
+                    (true, _) => Some(Answer::Cancel),
+                    (_, true) => Some(Answer::Accept),
+                    _ => None,
+                }
+            })
+            .inner
+        });
     shown.inner
 }
 
 /// Returns whether the operator does not want to wait any longer.
 fn draw_saving(ctx: &Context, u: f32, late: bool) -> bool {
-    let shown = Modal::new(Id::unique("saving")).show(ctx, |ui| {
-        ui.set_max_width(36.0 * u);
-        ui.label("Zapisuję…");
-        if !late {
-            return false;
-        }
-        ui.add_space(u);
-        ui.label("Dane, które jeszcze czekają na zapis, przepadną po zamknięciu.");
-        ui.button("Zamknij mimo to").clicked()
-    });
+    let shown = Modal::new(Id::unique("saving"))
+        .frame(frame_question(u))
+        .show(ctx, |ui| {
+            ui.set_width(40.0 * u);
+            ui.label(RichText::new("Zapisuję…").font(bold(1.8 * u)));
+            if !late {
+                return false;
+            }
+            ui.add_space(0.6 * u);
+            let text = "Dane, które jeszcze czekają na zapis, przepadną po zamknięciu.";
+            ui.label(RichText::new(text).font(regular(1.6 * u)));
+            ui.add_space(1.6 * u);
+            put_answer(ui, u, "Zamknij mimo to", paint::Look::Outlined)
+        });
     shown.inner
+}
+
+fn frame_question(u: f32) -> Frame {
+    Frame::new()
+        .fill(PANEL)
+        .stroke(Stroke::new(0.2 * u, TEXT))
+        .inner_margin(2.0 * u)
+}
+
+fn put_answer(ui: &mut Ui, u: f32, label: &str, look: paint::Look) -> bool {
+    let (_, place) = ui.allocate_space(vec2(17.0, 4.0) * u);
+    let button = Button {
+        label,
+        font: bold(1.6 * u),
+        hint: None,
+        look,
+        enabled: true,
+    };
+    button.put(ui, place)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::paint::tests::{colors_of, draw_shapes};
+
+    #[test]
+    fn answer_that_loses_nothing_stands_out() {
+        let shapes = draw_shapes([1280.0, 720.0], None, |ui, u| {
+            ask(ui.ctx(), u, "Pomiar 1 nie jest zapisany.", "Usuń i połącz");
+        });
+        // Dark letters are only on the filled button.
+        assert_eq!(colors_of(&shapes, "Anuluj"), [PANEL]);
+        assert_eq!(colors_of(&shapes, "Usuń i połącz"), [TEXT]);
+    }
 }

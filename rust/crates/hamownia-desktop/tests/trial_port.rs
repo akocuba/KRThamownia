@@ -24,7 +24,8 @@ use port::TrialDevice;
 use std::cell::Cell;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 struct Nowhere;
 
@@ -303,4 +304,41 @@ fn failure_of_the_disk_is_added_to_its_own_port_only() {
             .append(&[], &[])
             .is_ok()
     );
+}
+
+#[test]
+fn old_firmware_is_not_followed_by_an_invitation_to_start() {
+    let app = App::new(Setup {
+        ports: port::TrialPorts,
+        create_file: Box::new(|_| NewFile {
+            path: PathBuf::new(),
+            writer: Ok(Box::new(Nowhere)),
+        }),
+        banner: None,
+        session_ended: Box::new(|_| {}),
+        font: windows_font(),
+    });
+    let draw = |ui: &mut Ui, app: &mut App<port::TrialPorts>| {
+        app.update(ui.ctx());
+        app.draw(ui);
+    };
+    let builder = Harness::builder().with_size(vec2(1280.0, 720.0));
+    let mut window = builder.build_ui_state(draw, app);
+    let invitation = "Krzywa pojawi się po naciśnięciu Start.";
+    assert!(window.query_by_label(invitation).is_some());
+
+    window.get_by_role(Role::ComboBox).click();
+    window.run_steps(3);
+    let name = Fault::OldFirmware.port_name();
+    window.get_by_role_and_label(Role::Button, &name).click();
+    window.run_steps(3);
+    window.get_by_label("Połącz").click();
+    let started = Instant::now();
+    while (window.query_by_label_contains("Ten program płytki")).is_none() {
+        assert!(started.elapsed() < Duration::from_secs(30));
+        thread::sleep(Duration::from_millis(5));
+        window.step();
+    }
+    assert!(window.query_by_label(invitation).is_none());
+    window.state_mut().close();
 }

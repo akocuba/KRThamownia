@@ -2,7 +2,7 @@
 #![cfg(test)]
 
 use eframe::egui::accesskit::Role;
-use eframe::egui::{Key, Ui, ViewportCommand, ViewportEvent, ViewportId, vec2};
+use eframe::egui::{Id, Key, Ui, ViewportCommand, ViewportEvent, ViewportId, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use hamownia_desktop::{App, NewFile, Setup, create_first_free, windows_font};
@@ -550,4 +550,35 @@ fn tare_that_was_not_sent_is_explained_until_the_next_one() {
     assert!(!window.shows("Nie wysłano tary, ponów"));
     window.bench.get().confirms_tare = true;
     window.wait_for("Gotowy");
+}
+
+#[test]
+fn buttons_work_with_tab_and_enter() {
+    let mut window = Window::connected("keyboard");
+    let button = |label: &str| Id::unique(("button", label));
+    let focused = |window: &Window| window.harness.ctx.memory(|memory| memory.focused());
+    let mut visited = Vec::new();
+    for _ in 0..20 {
+        window.harness.key_press(Key::Tab);
+        window.pass();
+        window.pass();
+        visited.extend(focused(&window));
+    }
+    for label in ["Rozłącz", "Tara", "Start (F5)"] {
+        assert!(visited.contains(&button(label)), "{label}");
+    }
+    // They can do nothing now.
+    for label in ["Stop (F8)", "Odśwież", "Połącz"] {
+        assert!(!visited.contains(&button(label)), "{label}");
+    }
+
+    window.wait_until("Start with the focus", |window| {
+        if focused(window) == Some(button("Start (F5)")) {
+            return true;
+        }
+        window.harness.key_press(Key::Tab);
+        false
+    });
+    window.harness.key_press(Key::Enter);
+    window.wait_for("Pomiar 1 trwa");
 }

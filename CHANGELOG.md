@@ -8,7 +8,7 @@ Zmiany widoczne dla operatora i użytkownika CLI. Wersje aplikacji i firmware nu
 
 - Program z oknem `hamownia-desktop.exe`: połączenie z portem COM, ramię, Start i Stop (F5, F8), bieżące RPM, moment i moc, maksima, wykres oraz lista pomiarów. Zapisuje każdą sesję w `Dokumenty\Hamownia\Sesje`. Programu nie sprawdzono jeszcze na płytce.
 - Okno pokazuje ciszę, restart płytki, utratę połączenia i błąd zapisu. Pomiar trwa mimo ciszy i błędu zapisu. Linia wykresu urywa się tam, gdzie zabrakło danych, a przerwa jest zakreskowana.
-- Okno ma wygląd z prototypu: duże liczby, stan na kolorowym pasku, logo oraz osobne osie momentu i mocy. Całość skaluje się z oknem. Bez czcionki Bahnschrift z Windows używa własnej, szerszej.
+- Okno ma wygląd z prototypu: duże liczby, stan na kolorowym pasku, logo oraz osobne osie momentu i mocy. Całość skaluje się z oknem. Bez czcionki Bahnschrift z Windows używa własnej, szerszej. Przycisk wybrany klawiszem Tab ma niebieską ramkę, a powód nieudanej operacji jest czerwony.
 - Okno pyta, zanim ponowne połączenie lub zamknięcie usunie wyniki, których nie ma w pliku.
 - Przycisk Tara w oknie zeruje wagę w trakcie sesji, poza pomiarem. „Gotowy” wraca po potwierdzeniu płytki i dwóch świeżych odczytach. Gdy płytka nie potwierdzi tary w 5 s albo nie uda się wysłać polecenia, okno prosi o ponowienie.
 - `hamownia-cli devices` wypisuje porty szeregowe z identyfikatorami USB bez otwierania portów.

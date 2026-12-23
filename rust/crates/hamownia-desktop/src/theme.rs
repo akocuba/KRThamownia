@@ -30,6 +30,9 @@ pub const RED: Color32 = Color32::from_rgb(0xb3, 0x00, 0x1b);
 pub const RED_TEXT: Color32 = Color32::from_rgb(0xff, 0x7d, 0x74);
 pub const GREEN_TEXT: Color32 = Color32::from_rgb(0x62, 0xc9, 0x86);
 
+/// Around the button that Enter would press. No state of the screen is blue.
+pub const FOCUS: Color32 = Color32::from_rgb(0x6c, 0xb8, 0xff);
+
 pub const TORQUE: Color32 = Color32::WHITE;
 pub const POWER: Color32 = ORANGE;
 
@@ -156,7 +159,12 @@ fn apply_style(ctx: &Context, unit: f32) {
         style.spacing.button_padding = vec2(0.8, 0.3) * unit;
         style.spacing.interact_size.y = 2.4 * unit;
         style.spacing.icon_width = 1.2 * unit;
+        // Always seen, because it tells that there are more measurements.
+        style.spacing.scroll.dormant_handle_opacity = 0.7;
+        style.spacing.scroll.dormant_background_opacity = 0.3;
+        style.spacing.scroll.floating_width = 0.4 * unit;
         let visuals = &mut style.visuals;
+        visuals.menu_corner_radius = 0.0.into();
         visuals.window_fill = PANEL;
         visuals.window_stroke = Stroke::new(0.12 * unit, LINE);
         visuals.override_text_color = Some(TEXT);

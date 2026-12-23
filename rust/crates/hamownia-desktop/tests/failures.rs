@@ -123,7 +123,8 @@ impl BatchWriter for Disk {
         entries: &[Entry],
         results: &[MeasurementResult],
     ) -> Result<(), SessionFileError> {
-        while self.bench.get().disk_blocked {
+        let started = Instant::now();
+        while self.bench.get().disk_blocked && started.elapsed() < HANG_GUARD {
             thread::sleep(Duration::from_millis(5));
         }
         if self.bench.get().disk_fails {
@@ -374,9 +375,9 @@ fn operator_does_not_have_to_wait_for_a_blocked_disk() {
     window.wait_for("Zamknij mimo to");
     window.click("Zamknij mimo to");
     window.wait_until("closed", |window| window.closed);
-    // This would hang if it waited for the disk.
+    let started = Instant::now();
     window.harness.state_mut().close();
-    assert!(window.bench.get().disk_blocked);
+    assert!(started.elapsed() < HANG_GUARD / 2, "waited for the disk");
 }
 
 #[test]

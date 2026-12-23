@@ -696,6 +696,29 @@ fn old_firmware_shows_the_speed_only() {
     assert_eq!(samples(history.end()), []);
 }
 
+/// The value from the previous frame is still young, but no longer certain.
+#[test]
+fn reading_without_a_state_of_the_load_cell_withdraws_the_torque() {
+    let clock = Cell::new(Duration::ZERO);
+    let port = TestPort::ready(&clock)
+        .chunk(1400, ok(3, 3000.0, -1000.0))
+        .chunk(1600, "RPM:3100.0;G:-1000.0\r\n");
+    let requests = [(0, SetArm(meters(0.5))), (1700, Disconnect)];
+    let history = run_script(port, any_storage(), &requests);
+    let (before, after) = (history.at(1400), history.at(1600));
+    assert!(before.torque.now.is_some() && !before.old_firmware);
+    assert!(after.old_firmware);
+    assert_eq!(after.rpm, now(3100.0));
+    assert_eq!(
+        (after.torque.now, after.torque.last),
+        (None, before.torque.last)
+    );
+    assert_eq!(
+        (after.power.now, after.power.last),
+        (None, before.power.last)
+    );
+}
+
 #[test]
 fn lost_digit_of_the_device_time_interrupts_one_measurement_only() {
     let clock = Cell::new(Duration::ZERO);

@@ -12,6 +12,7 @@ mod text;
 use clap::error::ErrorKind;
 use clap::{ArgAction, Parser, Subcommand};
 use failure::Failure;
+use hamownia_core::Meters;
 use hamownia_infrastructure::replay::replay_session;
 use hamownia_infrastructure::serial::Ports;
 use hamownia_infrastructure::session_file::read_session;
@@ -102,6 +103,15 @@ enum Operation {
         duration: Option<u32>,
         #[arg(
             long,
+            value_name = "METRY",
+            value_parser = parse_arm,
+            allow_hyphen_values = true,
+            help = "Wykonuje jeden pomiar z ramieniem o tej długości, np. 0.5. Start następuje sam po tarze, a --duration liczy się od Startu",
+            help_heading = "Opcje"
+        )]
+        arm: Option<Meters>,
+        #[arg(
+            long,
             help = "Wysyła jedną tarę po tarze, którą płytka robi przy starcie",
             help_heading = "Opcje"
         )]
@@ -153,6 +163,12 @@ enum Operation {
     },
 }
 
+/// The failure names the argument, so the reason only has to exist.
+fn parse_arm(text: &str) -> Result<Meters, String> {
+    let value = text.parse().map_err(|_| "not a number".to_owned())?;
+    Meters::new(value).map_err(|error| format!("{error:?}"))
+}
+
 /// Runs the command given in the arguments of the process.
 pub fn run(ports: &impl Ports) -> ExitCode {
     let arguments = match Arguments::try_parse() {
@@ -173,6 +189,7 @@ pub fn run(ports: &impl Ports) -> ExitCode {
             port,
             file,
             duration,
+            arm,
             tare,
             json,
         } => {
@@ -180,6 +197,7 @@ pub fn run(ports: &impl Ports) -> ExitCode {
                 port,
                 file,
                 duration: duration.map(|seconds| Duration::from_secs(seconds.into())),
+                arm,
                 tare,
             };
             (record::record(ports, &request, json), json)

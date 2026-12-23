@@ -130,6 +130,7 @@ impl DevicePort for TestPort<'_> {
 struct Recorded {
     report: RecordingReport,
     entries: Vec<Entry>,
+    results: Vec<MeasurementResult>,
     notices: Vec<(Duration, Notice)>,
 }
 
@@ -168,9 +169,11 @@ fn run(port: &mut TestPort<'_>, options: RecordingOptions) -> Recorded {
         || false,
         |notice| notices.push((clock.get(), notice)),
     );
+    let store = recording.into_store();
     Recorded {
         report,
-        entries: recording.into_store().entries,
+        entries: store.entries,
+        results: store.results,
         notices,
     }
 }
@@ -178,12 +181,14 @@ fn run(port: &mut TestPort<'_>, options: RecordingOptions) -> Recorded {
 fn for_seconds(seconds: u64) -> RecordingOptions {
     RecordingOptions {
         duration: Some(Duration::from_secs(seconds)),
+        arm: None,
         tare: false,
     }
 }
 
 fn with_tare(seconds: u64) -> RecordingOptions {
     RecordingOptions {
+        arm: None,
         tare: true,
         ..for_seconds(seconds)
     }
@@ -212,6 +217,213 @@ fn read_waiting_at_the_deadline_is_kept_and_no_other_begins() {
         last.record,
         Record::Disconnected(DisconnectReason::Requested)
     );
+}
+
+fn measuring(seconds: u64) -> RecordingOptions {
+    RecordingOptions {
+        arm: Some(Meters::new(0.5).unwrap()),
+        ..for_seconds(seconds)
+    }
+}
+
+/// A frame with a load that gives a sample.
+fn loaded_frame(sequence: u32) -> Vec<u8> {
+    let text = String::from_utf8(frame(sequence, "OK")).unwrap();
+    let text = text.replace("RPM:0.0;G:0.3", "RPM:3000.0;G:-1000.0");
+    text.into_bytes()
+}
+
+/// Requests and the end of the session, with their times in milliseconds.
+fn requests(entries: &[Entry]) -> Vec<(u64, &'static str)> {
+    let requests = entries.iter().filter_map(|entry| {
+        let name = match &entry.record {
+            Record::Requested {
+                rejection: Some(_), ..
+            } => "rejected",
+            Record::Requested { request, .. } => match request {
+                Request::SetArm(_) => "arm",
+                Request::Start(_) => "start",
+                Request::Stop => "stop",
+                Request::Tare => "tare",
+                Request::ResetRpm => "reset",
+            },
+            Record::Disconnected(_) => "end",
+            _ => return None,
+        };
+        Some((entry.at.as_millis() as u64, name))
+    });
+    requests.collect()
+}
+
+#[test]
+fn measurement_starts_with_the_permission_and_lasts_the_given_time() {
+    let clock = Cell::new(Duration::ZERO);
+    let mut port = TestPort::new(&clock)
+        .chunk(1000, frame(1, "TARING"))
+        .chunk(1200, frame(2, "OK"))
+        .chunk(1400, frame(3, "OK"));
+    // The last frame comes after the time counted from the connection.
+    for (at, sequence) in [(1600, 4), (2000, 5), (3380, 6), (3420, 7)] {
+        port = port.chunk(at, loaded_frame(sequence));
+    }
+    let recorded = run(&mut port, measuring(2));
+    assert_eq!(
+        recorded.notices()[..2],
+        [
+            (1400, load_allowed(LineFormat::Extended)),
+            (1400, Notice::MeasurementStarted),
+        ]
+    );
+    let expected = [(0, "arm"), (1400, "start"), (3400, "stop"), (3400, "end")];
+    assert_eq!(requests(&recorded.entries), expected);
+    assert_eq!(recorded.report.end, RecordingEnd::DurationReached);
+    let [result] = recorded.results.as_slice() else {
+        panic!("expected one result");
+    };
+    assert_eq!(result.status, MeasurementStatus::Stopped);
+    assert_eq!(result.samples.len(), 3);
+}
+
+#[test]
+fn measurement_waits_for_its_start_at_most_thirty_seconds() {
+    let clock = Cell::new(Duration::ZERO);
+    let ready_from = |at: u64| {
+        TestPort::new(&clock)
+            .every_200_ms(1000, at - 200, &frame(1, "TARING"))
+            .chunk(at, frame(2, "OK"))
+            .chunk(at + 200, frame(3, "OK"))
+    };
+    let mut port = ready_from(29_780);
+    let recorded = run(&mut port, measuring(1));
+    assert_eq!(recorded.report.end, RecordingEnd::DurationReached);
+    assert_eq!(requests(&recorded.entries)[1], (29_980, "start"));
+
+    for mut port in [
+        ready_from(29_820),
+        TestPort::new(&clock).every_200_ms(1000, 40_000, RPM_G),
+        TestPort::new(&clock),
+    ] {
+        clock.set(Duration::ZERO);
+        let recorded = run(&mut port, measuring(1));
+        assert_eq!(recorded.report.end, RecordingEnd::NotReady);
+        assert_eq!(recorded.report.ended_at, ms(30_000));
+        let expected = [(0, "arm"), (30_000, "end")];
+        assert_eq!(requests(&recorded.entries), expected);
+        assert_eq!(recorded.results, []);
+    }
+}
+
+#[test]
+fn start_waits_for_a_fresh_reading_after_the_permission() {
+    let clock = Cell::new(Duration::ZERO);
+    let together = [frame(1, "OK"), frame(2, "OK"), frame(3, "STALE")].concat();
+    let mut port = TestPort::new(&clock)
+        .chunk(1000, together)
+        .chunk(1200, frame(4, "STALE"))
+        .chunk(1400, frame(5, "OK"));
+    let recorded = run(&mut port, measuring(1));
+    let expected = [(0, "arm"), (1400, "start"), (2400, "stop"), (2400, "end")];
+    assert_eq!(requests(&recorded.entries), expected);
+}
+
+#[test]
+fn measurement_with_a_tare_starts_after_its_confirmation() {
+    let clock = Cell::new(Duration::ZERO);
+    let mut port = TestPort::new(&clock)
+        .chunk(1000, frame(1, "OK"))
+        .chunk(1200, frame(2, "OK"));
+    port.answer = vec![
+        // Frames sent before the device received the request.
+        (ms(10), frame(3, "OK")),
+        (ms(200), frame(4, "OK")),
+        (ms(400), frame(5, "TARING")),
+        (ms(2000), b"TARE_OK\r\n".to_vec()),
+        (ms(2200), frame(6, "OK")),
+        (ms(2400), frame(7, "OK")),
+    ];
+    let options = RecordingOptions {
+        tare: true,
+        ..measuring(1)
+    };
+    let recorded = run(&mut port, options);
+    assert_eq!(recorded.report.tare, TareRequest::Confirmed);
+    let expected = [
+        (0, "arm"),
+        (1200, "tare"),
+        (3600, "start"),
+        (4600, "stop"),
+        (4600, "end"),
+    ];
+    assert_eq!(requests(&recorded.entries), expected);
+}
+
+#[test]
+fn measurement_does_not_start_without_the_requested_tare() {
+    let clock = Cell::new(Duration::ZERO);
+    let options = RecordingOptions {
+        tare: true,
+        ..measuring(1)
+    };
+    for (rejects_writes, tare) in [
+        (true, TareRequest::SendingFailed),
+        (false, TareRequest::Sent),
+    ] {
+        clock.set(Duration::ZERO);
+        let mut port = TestPort::new(&clock);
+        for sequence in 0..160 {
+            port = port.chunk(1000 + 200 * u64::from(sequence), frame(sequence, "OK"));
+        }
+        port.rejects_writes = rejects_writes;
+        let recorded = run(&mut port, options);
+        assert_eq!(recorded.report.tare, tare);
+        assert_eq!(recorded.report.end, RecordingEnd::NotReady);
+        let expected = [(0, "arm"), (1200, "tare"), (30_000, "end")];
+        assert_eq!(requests(&recorded.entries), expected);
+    }
+}
+
+#[test]
+fn interrupted_measurement_ends_the_recording_with_its_result() {
+    let clock = Cell::new(Duration::ZERO);
+    let ready = || {
+        TestPort::new(&clock)
+            .chunk(1000, frame(10, "OK"))
+            .chunk(1200, frame(11, "OK"))
+            .chunk(1400, loaded_frame(12))
+    };
+    // After the restart the device would be ready for another Start.
+    let restarted = ready()
+        .chunk(1600, frame(0, "OK"))
+        .chunk(1800, frame(1, "OK"))
+        .chunk(2000, loaded_frame(2));
+    let mut unplugged = ready().chunk(1600, loaded_frame(13));
+    unplugged.fails_at = Some(ms(1700));
+    for (mut port, end, ended_at, status, samples) in [
+        (
+            restarted,
+            RecordingEnd::DeviceRestarted,
+            1600,
+            MeasurementStatus::DeviceRestarted,
+            1,
+        ),
+        (
+            unplugged,
+            RecordingEnd::ConnectionLost,
+            1700,
+            MeasurementStatus::ConnectionLost,
+            2,
+        ),
+    ] {
+        clock.set(Duration::ZERO);
+        let recorded = run(&mut port, measuring(60));
+        assert_eq!(recorded.report.end, end);
+        let expected = [(0, "arm"), (1200, "start"), (ended_at, "end")];
+        assert_eq!(requests(&recorded.entries), expected);
+        let [result] = recorded.results.as_slice() else {
+            panic!("expected one result");
+        };
+        assert_eq!((result.status, result.samples.len()), (status, samples));
+    }
 }
 
 #[test]

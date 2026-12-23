@@ -9,6 +9,7 @@ Zmiany widoczne dla operatora i użytkownika CLI. Wersje aplikacji i firmware nu
 - `hamownia-cli devices` wypisuje porty szeregowe z identyfikatorami USB bez otwierania portów.
 - `hamownia-cli probe <PORT>` słucha urządzenia i podaje format danych, liczbę linii oraz odstęp między nimi. Niczego nie wysyła.
 - `hamownia-cli record <PORT> <PLIK>` nagrywa surowe dane do nowego pliku sesji. Kończy po `--duration` lub po Enter. Informuje o ciszy, utracie połączenia i chwili, od której można obciążyć tensometr. `--tare` wysyła jedną tarę. Nagrywanie sprawdzono na porcie testowym, jeszcze nie na płytce.
+- `record --arm <METRY>` wykonuje jeden pomiar: Start następuje sam po tarze, a `--duration` liczy się od Startu. Podsumowanie podaje maksymalny moment i moc wraz z RPM. Gdy płytka nie jest gotowa przez 30 s, nagranie kończy się kodem 4.
 - `hamownia-cli recover <PLIK> <KOPIA>` tworzy czytelną kopię przerwanego nagrania. Oryginał pozostaje bez zmian.
 - `hamownia-cli` na Windows nie wymaga instalacji pakietu Visual C++.
 - `hamownia-cli replay <PLIK>` odtwarza zapisaną sesję `.krt` bez stanowiska i bez zmiany pliku. Podaje kompletność zapisu, jakość danych, statusy pomiarów oraz maksymalny moment i moc wraz z RPM.

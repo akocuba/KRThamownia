@@ -215,6 +215,16 @@ fn write_measurement(
         decimal(measurement.arm().value())
     )?;
     write_counts(out, measurement.counts(), replay)?;
+    write_result(out, measurement)?;
+    if details {
+        for sample in measurement.samples() {
+            write_sample(out, sample, replay)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn write_result(out: &mut String, measurement: &Measurement) -> fmt::Result {
     let skipped = measurement.skipped();
     writeln!(
         out,
@@ -239,11 +249,6 @@ fn write_measurement(
         )?;
     } else {
         writeln!(out, "  Brak próbek, więc nie ma wartości maksymalnych")?;
-    }
-    if details {
-        for sample in measurement.samples() {
-            write_sample(out, sample, replay)?;
-        }
     }
     Ok(())
 }
@@ -360,7 +365,7 @@ fn describe_maximum(value: String, unit: &str, sample: ResultSample) -> String {
     format!("{value} {unit} przy {} RPM", decimal(sample.rpm))
 }
 
-fn describe_status(status: MeasurementStatus) -> &'static str {
+pub fn describe_status(status: MeasurementStatus) -> &'static str {
     match status {
         MeasurementStatus::Active => "przerwany, przyczyna nieznana",
         MeasurementStatus::Stopped => "zakończony",
@@ -583,7 +588,7 @@ fn rounded(value: f64, places: usize) -> String {
 }
 
 /// Shows every significant digit, so a value near a limit is not misleading.
-fn decimal(value: f64) -> String {
+pub fn decimal(value: f64) -> String {
     value.to_string().replace('.', ",")
 }
 

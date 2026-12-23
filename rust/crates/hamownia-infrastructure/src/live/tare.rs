@@ -140,6 +140,11 @@ impl TareMonitor {
         self.finished
     }
 
+    /// Whether the load is allowed and the last line was a frame in the OK state.
+    pub fn is_ready(&self) -> bool {
+        self.finished && self.previous_ok.is_some()
+    }
+
     fn receive_frame(&mut self, at: Duration, frame: DeviceFrame) -> Option<TareChange> {
         self.format = Some(LineFormat::Extended);
         self.previous_rpm_g = None;

@@ -3,12 +3,12 @@
 use crate::device::{announce_connection, describe_format, format_code, microseconds};
 use crate::failure::Failure;
 use crate::json::{self, SCHEMA_VERSION};
-use crate::text::seconds;
+use crate::text::{decimal, describe_status, seconds, write_result};
 use crate::{build, tell};
-use hamownia_core::{Grams, StreamCounts};
+use hamownia_core::{Grams, Measurement, MeasurementStatus, Meters, StreamCounts};
 use hamownia_infrastructure::live::{
-    self, LineFormat, Notice, Progress, QUEUE_CAPACITY, RecordingEnd, RecordingOptions,
-    RecordingReport, Saved, Storage, StorageFailure, TareRequest,
+    self, LineFormat, Notice, Progress, QUEUE_CAPACITY, READINESS_LIMIT, RecordingEnd,
+    RecordingOptions, RecordingReport, Saved, Storage, StorageFailure, TareRequest,
 };
 use hamownia_infrastructure::recording::Recording;
 use hamownia_infrastructure::serial::Ports;
@@ -30,6 +30,8 @@ pub struct Request {
     pub port: String,
     pub file: PathBuf,
     pub duration: Option<Duration>,
+    /// Makes one measurement.
+    pub arm: Option<Meters>,
     pub tare: bool,
 }
 
@@ -53,6 +55,7 @@ pub fn record(ports: &impl Ports, request: &Request, json: bool) -> Result<Strin
     let mut recording = Recording::new(Storage::start(writer, QUEUE_CAPACITY));
     let options = RecordingOptions {
         duration: request.duration,
+        arm: request.arm,
         tare: request.tare,
     };
     if interactive {
@@ -73,6 +76,7 @@ pub fn record(ports: &impl Ports, request: &Request, json: bool) -> Result<Strin
     // Release the port before waiting for the disk.
     drop(port);
     let counts = *recording.session().counts();
+    let measurement = recording.session().measurements().last().cloned();
     let outcome = recording.into_store().finish();
     // The file is complete, so now the display may take as long as it needs.
     drop(messages);
@@ -82,6 +86,7 @@ pub fn record(ports: &impl Ports, request: &Request, json: bool) -> Result<Strin
         info: &info,
         report,
         counts,
+        measurement: request.arm.map(|_| measurement),
         saved: outcome.saved,
         closed: outcome.failure.is_none(),
     };
@@ -199,6 +204,7 @@ fn describe_notice(notice: &Notice) -> String {
         Notice::LoadForbidden => {
             "Uwaga: urządzenie mogło się zrestartować i tarować. Odciąż tensometr i poczekaj na komunikat.".to_owned()
         }
+        Notice::MeasurementStarted => "Pomiar rozpoczęty.".to_owned(),
         Notice::TareSent => "Wysłano tarę. Nie obciążaj.".to_owned(),
         Notice::TareNotSent => "Uwaga: nie udało się wysłać tary. Nagranie trwa.".to_owned(),
         Notice::TareUnconfirmed => {
@@ -223,6 +229,8 @@ struct Outcome<'a> {
     info: &'a SessionInfo,
     report: RecordingReport,
     counts: StreamCounts,
+    /// `None` when no measurement was requested, `Some(None)` when it did not start.
+    measurement: Option<Option<Measurement>>,
     saved: Saved,
     /// Whether the end of the session was saved.
     closed: bool,
@@ -276,14 +284,30 @@ impl Outcome<'_> {
                 let message = "urządzenie nie przysłało żadnych danych".to_owned();
                 Failure::device("no_data", message, Value::Null)
             }
-            None => return None,
+            None => match self.report.end {
+                RecordingEnd::DeviceRestarted => {
+                    let message = format!(
+                        "płytka zrestartowała się po {} s i przerwała pomiar. Dane do tej chwili są w pliku",
+                        tenths(self.report.ended_at)
+                    );
+                    Failure::device("device_restarted", message, Value::Null)
+                }
+                RecordingEnd::NotReady => {
+                    let message = format!(
+                        "przez {} s nie było warunków do Startu. Potrzebne są dwie kolejne ramki STATE:OK po tarze, a format RPM/G ich nie ma. Odebrane dane są w pliku",
+                        READINESS_LIMIT.as_secs()
+                    );
+                    Failure::device("not_ready", message, Value::Null)
+                }
+                _ => return None,
+            },
         };
         Some(failure)
     }
 
     fn to_json(&self) -> Value {
         let report = &self.report;
-        json!({
+        let mut recording = json!({
             "path": self.file.to_string_lossy(),
             "session_id": self.info.id.to_string(),
             "port": self.info.port.as_ref().map(json::Port::from),
@@ -292,6 +316,8 @@ impl Outcome<'_> {
                 RecordingEnd::DurationReached => "duration_reached",
                 RecordingEnd::Requested => "requested",
                 RecordingEnd::ConnectionLost => "connection_lost",
+                RecordingEnd::NotReady => "not_ready",
+                RecordingEnd::DeviceRestarted => "device_restarted",
                 RecordingEnd::StorageStopped => "storage_stopped",
             },
             "ended_at_us": microseconds(report.ended_at),
@@ -314,7 +340,13 @@ impl Outcome<'_> {
                 TareRequest::Confirmed => "confirmed",
             },
             "load_allowed": report.load_allowed,
-        })
+        });
+        if let Some(measurement) = &self.measurement {
+            recording["measurement"] = measurement.as_ref().map_or(Value::Null, |measurement| {
+                json::recorded_measurement(measurement, self.closed)
+            });
+        }
+        recording
     }
 
     fn to_text(&self) -> Result<String, fmt::Error> {
@@ -326,6 +358,8 @@ impl Outcome<'_> {
             RecordingEnd::DurationReached => "upłynął podany czas",
             RecordingEnd::Requested => "na żądanie",
             RecordingEnd::ConnectionLost => "utrata połączenia",
+            RecordingEnd::NotReady => "brak gotowości do pomiaru",
+            RecordingEnd::DeviceRestarted => "restart płytki",
             RecordingEnd::StorageStopped => "błąd zapisu",
         };
         writeln!(out, "  Koniec: {end}, po {} s", seconds(report.ended_at))?;
@@ -356,10 +390,34 @@ impl Outcome<'_> {
         if let Some(tare) = self.describe_tare() {
             writeln!(out, "  Tara na żądanie: {tare}")?;
         }
-        if !report.load_allowed {
+        if let Some(Some(measurement)) = &self.measurement {
+            self.write_measurement(&mut out, measurement)?;
+        } else if !report.load_allowed {
             writeln!(out, "  Uwaga: nie potwierdzono końca tary.")?;
         }
+        if self.measurement == Some(None) {
+            writeln!(out, "  Pomiar: nie rozpoczął się")?;
+        }
         Ok(out)
+    }
+
+    fn write_measurement(&self, out: &mut String, measurement: &Measurement) -> fmt::Result {
+        let status = match measurement.status() {
+            // Only a failure of the storage leaves it without an end.
+            MeasurementStatus::Active => "przerwany, błąd zapisu",
+            status => describe_status(status),
+        };
+        writeln!(
+            out,
+            "\nPomiar: {status}\n  Start {} s, ramię {} m",
+            seconds(measurement.started_at()),
+            decimal(measurement.arm().value())
+        )?;
+        write_result(out, measurement)?;
+        if !self.closed {
+            writeln!(out, "  Uwaga: wynik niezapisany")?;
+        }
+        Ok(())
     }
 
     fn describe_tare(&self) -> Option<&'static str> {
@@ -433,6 +491,7 @@ mod tests {
                         load_allowed: false,
                     },
                     counts: StreamCounts::default(),
+                    measurement: None,
                     saved: Saved {
                         number: 57,
                         at: Duration::from_secs(12),
@@ -448,6 +507,49 @@ mod tests {
                 assert_eq!(outcome.to_json()["closed"], false);
                 assert!(outcome.to_text().unwrap().contains("Zapis: niezamknięty"));
             }
+        }
+    }
+
+    #[test]
+    fn measurement_without_a_normal_end_is_a_failure_of_the_device() {
+        let info = SessionInfo::new(build::application(), SystemTime::UNIX_EPOCH, None);
+        for (end, code, part) in [
+            (RecordingEnd::NotReady, "not_ready", "przez 30 s"),
+            (
+                RecordingEnd::DeviceRestarted,
+                "device_restarted",
+                "po 13,0 s",
+            ),
+        ] {
+            let outcome = Outcome {
+                file: Path::new("a.krt"),
+                info: &info,
+                report: RecordingReport {
+                    end,
+                    ended_at: Duration::from_secs(13),
+                    progress: Progress {
+                        bytes: 1,
+                        ..Progress::default()
+                    },
+                    silences: 0,
+                    tare: TareRequest::NotRequested,
+                    load_allowed: false,
+                },
+                counts: StreamCounts::default(),
+                measurement: Some(None),
+                saved: Saved {
+                    number: 57,
+                    at: Duration::from_secs(13),
+                },
+                closed: true,
+            };
+            let failure = outcome.failure(None).unwrap();
+            assert_eq!(failure.exit_code, 4);
+            assert_eq!(failure.to_json()["error"]["code"], code);
+            assert!(failure.message.contains(part), "{}", failure.message);
+            assert_eq!(outcome.to_json()["measurement"], Value::Null);
+            let text = outcome.to_text().unwrap();
+            assert!(text.contains("Pomiar: nie rozpoczął się"), "{text}");
         }
     }
 }

@@ -14,7 +14,9 @@ use crate::arduino_protocol::{Message, encode_command};
 use crate::recording::{EntryStore, Recording};
 use crate::serial::DevicePort;
 use crate::session_file::Request;
-use hamownia_core::{DeviceCommand, DisconnectReason, Effect, Grams};
+use hamownia_core::{
+    DeviceCommand, DisconnectReason, Effect, Grams, Measurement, MeasurementStatus, Meters,
+};
 use silence::{SilenceChange, SilenceMonitor};
 use std::io;
 use std::time::Duration;
@@ -22,6 +24,8 @@ use tare::{TareChange, TareMonitor};
 
 const PROGRESS_INTERVAL: Duration = Duration::from_secs(5);
 const PRESENCE_INTERVAL: Duration = Duration::from_secs(1);
+/// How long after the connection a measurement may wait for its Start.
+pub const READINESS_LIMIT: Duration = Duration::from_secs(30);
 /// More than the port can deliver between two reads.
 const READ_BUFFER: usize = 4096;
 /// The part of the last line kept for display.
@@ -30,8 +34,12 @@ const SHOWN_LINE: usize = 256;
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RecordingOptions {
     /// No read starts after this time. A read that is already waiting may end
-    /// slightly later, and its bytes are kept.
+    /// slightly later, and its bytes are kept. Counts from the connection, or
+    /// from the Start of a measurement.
     pub duration: Option<Duration>,
+    /// Make one measurement with this arm length. It starts on its own when the
+    /// load is allowed, and its end is the end of the recording.
+    pub arm: Option<Meters>,
     /// Send one tare after the one made by the sketch at startup.
     pub tare: bool,
 }
@@ -52,6 +60,7 @@ pub enum Notice {
     },
     /// The device may have restarted. The load must be removed again.
     LoadForbidden,
+    MeasurementStarted,
     TareSent,
     TareNotSent,
     TareUnconfirmed,
@@ -71,6 +80,10 @@ pub enum RecordingEnd {
     DurationReached,
     Requested,
     ConnectionLost,
+    /// The measurement could not start within [`READINESS_LIMIT`].
+    NotReady,
+    /// The device restarted during the measurement.
+    DeviceRestarted,
     /// The store rejected an entry, so the record has no end.
     StorageStopped,
 }
@@ -126,6 +139,12 @@ pub fn record<P: DevicePort, S: EntryStore>(
     };
     let mut next_progress = PROGRESS_INTERVAL;
     let mut buffer = [0; READ_BUFFER];
+    if let Some(arm) = options.arm {
+        let request = live.recording.request(now(), Request::SetArm(arm));
+        if request.is_err() {
+            return live.finish(RecordingEnd::StorageStopped, now());
+        }
+    }
     let end = loop {
         let at = now();
         if live.recording.store_mut().check().is_err() {
@@ -134,7 +153,14 @@ pub fn record<P: DevicePort, S: EntryStore>(
         if stop() {
             break RecordingEnd::Requested;
         }
-        if options.duration.is_some_and(|duration| at >= duration) {
+        let started_at = live.measurement().map(Measurement::started_at);
+        if options.arm.is_some() && started_at.is_none() {
+            if at >= READINESS_LIMIT {
+                break RecordingEnd::NotReady;
+            }
+        } else if (options.duration)
+            .is_some_and(|duration| at >= started_at.unwrap_or_default() + duration)
+        {
             break RecordingEnd::DurationReached;
         }
         if at >= next_progress {
@@ -144,6 +170,11 @@ pub fn record<P: DevicePort, S: EntryStore>(
             next_progress = at + PROGRESS_INTERVAL;
         }
         if let Err(end) = live.step(&mut buffer, &mut now, &mut notify) {
+            break end;
+        }
+        if options.arm.is_some()
+            && let Err(end) = live.follow_measurement(&mut now, &mut notify)
+        {
             break end;
         }
     };
@@ -191,6 +222,32 @@ impl<P: DevicePort, S: EntryStore> Live<'_, P, S> {
             }
         }
         Ok(())
+    }
+
+    /// Starts the only measurement, also after a requested tare, because sending
+    /// it takes the readiness back. Otherwise ends the recording together with it.
+    fn follow_measurement(
+        &mut self,
+        now: &mut impl FnMut() -> Duration,
+        notify: &mut impl FnMut(Notice),
+    ) -> Result<(), RecordingEnd> {
+        match self.measurement().map(Measurement::status) {
+            None if self.tare_monitor.is_ready() => {
+                let decision =
+                    (self.recording.start(now())).map_err(|_| RecordingEnd::StorageStopped)?;
+                // After a rejection the next frame gives another chance.
+                if decision.is_ok() {
+                    notify(Notice::MeasurementStarted);
+                }
+                Ok(())
+            }
+            Some(MeasurementStatus::DeviceRestarted) => Err(RecordingEnd::DeviceRestarted),
+            _ => Ok(()),
+        }
+    }
+
+    fn measurement(&self) -> Option<&Measurement> {
+        self.recording.session().measurements().last()
     }
 
     fn receive(
@@ -296,17 +353,33 @@ impl<P: DevicePort, S: EntryStore> Live<'_, P, S> {
         Ok(())
     }
 
-    fn finish(self, end: RecordingEnd, at: Duration) -> RecordingReport {
+    /// Stops an active measurement, unless the lost connection has ended it.
+    fn close(&mut self, reason: DisconnectReason, at: Duration) -> Result<(), S::Error> {
+        let status = self.measurement().map(Measurement::status);
+        if status == Some(MeasurementStatus::Active) && reason == DisconnectReason::Requested {
+            // The session never rejects a Stop of an active measurement.
+            let _ = self.recording.request(at, Request::Stop)?;
+        }
+        self.recording.disconnect(at, reason)
+    }
+
+    fn finish(mut self, end: RecordingEnd, at: Duration) -> RecordingReport {
         let reason = match end {
-            RecordingEnd::DurationReached | RecordingEnd::Requested => {
-                Some(DisconnectReason::Requested)
-            }
+            RecordingEnd::DurationReached
+            | RecordingEnd::Requested
+            | RecordingEnd::NotReady
+            | RecordingEnd::DeviceRestarted => Some(DisconnectReason::Requested),
             RecordingEnd::ConnectionLost => Some(DisconnectReason::ConnectionLost),
             RecordingEnd::StorageStopped => None,
         };
-        let end = match reason.map(|reason| self.recording.disconnect(at, reason)) {
-            Some(Err(_)) => RecordingEnd::StorageStopped,
-            _ => end,
+        let stored = match reason {
+            Some(reason) => self.close(reason, at),
+            None => Ok(()),
+        };
+        let end = if stored.is_ok() {
+            end
+        } else {
+            RecordingEnd::StorageStopped
         };
         RecordingReport {
             end,

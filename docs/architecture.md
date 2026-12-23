@@ -268,7 +268,7 @@ Wszystkie odpowiedzi JSON mają wspólne pole `schema_version`. Wartość począ
 ```text
 hamownia-cli devices [--json]
 hamownia-cli probe PORT [--json]
-hamownia-cli record PORT PLIK [--duration SEKUNDY] [--tare] [--json]
+hamownia-cli record PORT PLIK [--duration SEKUNDY] [--arm METRY] [--tare] [--json]
 ```
 
 `devices` podaje nazwy portów i identyfikatory USB bez otwierania portów. Pusta lista to kod 0.
@@ -298,17 +298,31 @@ Połączenie włącza DTR, co zwykle restartuje Uno i zaczyna tarę. Ciężar po
 
 Po komunikacie sekunda ciszy, cofnięcie SEQ lub ramka TARING może oznaczać restart. Program prosi wtedy o odciążenie i liczy warunek od nowa, dla RPM/G razem z 10 s od powrotu danych. `--tare` wysyła `t` raz po spełnieniu warunku ze startu. Komunikat pojawia się wtedy po `TARE_OK` i dwóch kolejnych ramkach OK, a w RPM/G po co najmniej 5 s i dwóch kolejnych liniach. Komunikaty nie zmieniają pliku ani kodu zakończenia. Limity są wartościami początkowymi do sprawdzenia na stanowisku.
 
+`--arm` dodaje do nagrania jeden pomiar z podaną długością ramienia. Start i Stop wykonuje program, bo w CLI nie ma przycisków. Bez `--arm` w nagraniu nie ma pomiaru.
+
+| Sytuacja z `--arm` | Zachowanie |
+|---|---|
+| Start | Sam, razem z „można obciążyć”, gdy ostatnia linia jest ramką `STATE:OK`. Z `--tare` dopiero po potwierdzeniu wysłanej tary. `--duration` liczy się od Startu |
+| Brak gotowości przez 30 s od połączenia | Koniec nagrania, `not_ready` i kod 4. Dotyczy też RPM/G, które nie ma stanu. Plik jest zamknięty, bez pomiaru |
+| Upływ czasu lub Enter | Stop, zapis wyniku, rozłączenie, kod 0. Enter przed Startem kończy nagranie bez pomiaru, także z kodem 0 |
+| Utrata połączenia lub restart płytki | Pomiar kończy się z wynikiem do tej chwili, a z nim nagranie. Kod 4 |
+| Błąd zapisu | Koniec od razu, kod 3. Podsumowanie pokazuje wynik policzony do tej chwili z dopiskiem „wynik niezapisany” |
+| Zero, liczba ujemna lub tekst zamiast ramienia | `invalid_arguments` i kod 2, przed otwarciem portu i utworzeniem pliku |
+
+Pomiar w CLI można powtórzyć, dlatego błąd zapisu kończy go od razu. W GUI obowiązuje reguła z [Zakresu i trwałości zapisu](#zakres-i-trwałość-zapisu): pomiar i podgląd trwają mimo błędu.
+
 Plik zawiera wszystko, co system przekazał programowi. Biblioteka portu nie zgłasza przepełnienia bufora sterownika ani błędów transmisji, więc takiej straty program nie wykryje. W formacie rozszerzonym widać ją jako brakujące SEQ, a w RPM/G najwyżej jako błędną linię.
 
 W JSON odpowiedź `devices` ma pole `ports`, `probe` pole `probe`, a `record` pole `recording`. Przy błędzie po utworzeniu pliku te same dane nagrania są w `error.context`.
 
 | Pole | Wartości |
 |---|---|
-| `recording.end` | `duration_reached`, `requested`, `connection_lost`, `storage_stopped` |
+| `recording.end` | `duration_reached`, `requested`, `connection_lost`, `storage_stopped`, a z `--arm` także `not_ready` i `device_restarted` |
 | `recording.closed` | Czy zapisano koniec sesji |
 | `recording.format`, `probe.format` | `rpm_g`, `extended`, `null` bez rozpoznanych odczytów. Mieszane formaty: w `recording` `mixed`, w `probe` `null` |
 | `recording.tare` | `not_requested`, `not_reached` (nie wysłano), `sending_failed`, `sent` (bez potwierdzenia), `confirmed` |
 | `recording.load_allowed` | Czy na końcu obowiązywał komunikat „można obciążyć” |
+| `recording.measurement` | Tylko z `--arm`. `null`, gdy pomiar się nie rozpoczął. `status`, `arm_m`, `started_at_us`, `ended_at_us`, `sample_count`, `skipped`, `max_torque` i `max_power` mają nazwy i jednostki jak w `replay`. `result_saved` mówi, czy wynik jest w pliku |
 
 Testy procesu używają programu `examples/test_port.rs`. To te same polecenia, ale z portami opisanymi w plikach tekstowych. Wydawany program nie zawiera portu testowego. O wyniku testu z prawdziwym programem lub wątkiem decyduje stan albo kolejność, np. dane zatwierdzone w pliku, a nie szybkość komputera. Reguły czasu, np. zatwierdzanie co sekundę, sprawdzamy na symulowanym zegarze. Limit czasu służy w takim teście tylko do przerwania zawieszonego programu.
 
@@ -358,7 +372,7 @@ W trybie JSON także błąd trafia na `stdout`, z `error.code`, `error.message` 
 |---|---|
 | `invalid_arguments` | 2 |
 | `file_exists`, `file_not_created`, `write_failed`, `storage_overloaded` | 3 |
-| `port_unavailable`, `port_list_failed`, `no_data`, `unrecognized_data`, `connection_lost` | 4 |
+| `port_unavailable`, `port_list_failed`, `no_data`, `unrecognized_data`, `connection_lost`, `not_ready`, `device_restarted` | 4 |
 | `internal_error` | 5 |
 | `file_not_found`, `file_unreadable`, `not_a_session`, `unsupported_schema`, `recovery_required`, `invalid_event`, `invalid_result`, `invalid_metadata`, `database_error` | 3 |
 | `output_failed` | 1 |

@@ -1,3 +1,4 @@
+use crate::device::microseconds;
 use hamownia_core::{
     ALGORITHM_VERSION, ByteRange, DeviceCommand, DisconnectReason, FrameDecision, LoadStatus,
     MIN_SAMPLE_RPM, Measurement, MeasurementError, MeasurementStatus, Rejection, Sample,
@@ -291,19 +292,27 @@ fn measurement_report(
     }
 }
 
+/// The measurement of `record`, in the units and names used by `replay`.
+pub fn recorded_measurement(measurement: &Measurement, saved: bool) -> Value {
+    let sample = |sample: Option<&Sample>| sample.map(|sample| original_sample(sample.into()));
+    json!({
+        "status": status_code(measurement.status()),
+        "arm_m": measurement.arm().value(),
+        "started_at_us": microseconds(measurement.started_at()),
+        "ended_at_us": measurement.ended_at().map(microseconds),
+        "sample_count": measurement.samples().len(),
+        "skipped": skipped(measurement.skipped()),
+        "max_torque": sample(measurement.max_torque()),
+        "max_power": sample(measurement.max_power()),
+        "result_saved": saved,
+    })
+}
+
 fn original_report(
     original: &MeasurementResult,
     replayed: Option<&MeasurementResult>,
     replay: &Replay,
 ) -> Original {
-    let sample = |sample: ResultSample| OriginalSample {
-        elapsed_us: sample.elapsed.as_micros(),
-        rpm: sample.rpm,
-        load_g: sample.load,
-        torque_nm: sample.torque,
-        power_km: sample.power,
-        bytes: bytes(sample.source),
-    };
     Original {
         start_event: original.start_event,
         matches: replayed.map(|replayed| original.matches(replayed)),
@@ -313,8 +322,19 @@ fn original_report(
         differing_samples: replayed.map(|replayed| original.differing_samples(replayed).len()),
         skipped: skipped(&original.skipped),
         stream: stream(&original.counts, replay),
-        max_torque: original.max_torque.map(sample),
-        max_power: original.max_power.map(sample),
+        max_torque: original.max_torque.map(original_sample),
+        max_power: original.max_power.map(original_sample),
+    }
+}
+
+fn original_sample(sample: ResultSample) -> OriginalSample {
+    OriginalSample {
+        elapsed_us: sample.elapsed.as_micros(),
+        rpm: sample.rpm,
+        load_g: sample.load,
+        torque_nm: sample.torque,
+        power_km: sample.power,
+        bytes: bytes(sample.source),
     }
 }
 

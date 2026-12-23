@@ -161,8 +161,10 @@ impl Bench {
         wait_until("the data were not saved", || {
             // Reading too often would hold up the commits.
             thread::sleep(Duration::from_millis(50));
-            read_session(Path::new(&self.file))
-                .is_ok_and(|session| received(&session).ends_with(expected))
+            read_session(Path::new(&self.file)).is_ok_and(|session| {
+                let bytes = received(&session);
+                bytes.windows(expected.len()).any(|part| part == expected)
+            })
         });
     }
 
@@ -446,6 +448,151 @@ fn killed_program_keeps_every_committed_batch() {
         assert!(session.entries.len() >= committed);
         let line = RPM_G.replace(r"\r\n", "\r\n");
         assert_eq!(received(&session).len() % line.len(), 0);
+    }
+}
+
+/// Two OK frames, then the samples 300 RPM / -5000 g and 3000 RPM / -1000 g.
+const MEASUREMENT: &str = r"100 data RPM:0.0;G:0.0;MS:1000;SEQ:10;STATE:OK\r\n
+300 data RPM:0.0;G:0.0;MS:1200;SEQ:11;STATE:OK\r\n
+500 data RPM:300.0;G:-5000.0;MS:1400;SEQ:12;STATE:OK\r\n
+700 data RPM:3000.0;G:-1000.0;MS:1600;SEQ:13;STATE:OK\r\n
+";
+const LAST_SAMPLE: &[u8] = b"SEQ:13;STATE:OK\r\n";
+const RESULT: &str =
+    "  Próbki: 2 (pominięte: poniżej progu 0, bez świeżego obciążenia 0, błąd obliczeń 0)
+  Maks. moment: 24,52 N·m przy 300 RPM
+  Maks. moc: 2,09 KM przy 3000 RPM
+";
+
+fn assert_replayed(file: &str, status: &str, original: &str) {
+    let replayed = run(&["replay", file]);
+    assert_eq!(replayed.code, Some(0), "{}", replayed.stderr);
+    let text = replayed.stdout;
+    assert!(text.contains(&format!("Pomiar 1: {status}\n")), "{text}");
+    let expected = format!("{RESULT}  Wynik pierwotny: {original}\n");
+    assert!(text.ends_with(&expected), "{text}");
+}
+
+#[test]
+fn measurement_ended_with_enter_agrees_with_its_replay() {
+    let bench = Bench::new(MEASUREMENT);
+    let outcome = bench.record_until_saved(LAST_SAMPLE, &["--arm", "0.5"]);
+    assert_eq!(outcome.code, Some(0), "{}", outcome.stderr);
+    let allowed = outcome.stderr.find("Można obciążyć").unwrap();
+    assert!(outcome.stderr.find("Pomiar rozpoczęty").unwrap() > allowed);
+    let text = outcome.stdout;
+    assert!(text.contains("Pomiar: zakończony\n"), "{text}");
+    assert!(text.contains("ramię 0,5 m"), "{text}");
+    assert!(text.ends_with(RESULT), "{text}");
+    assert_replayed(&bench.file, "zakończony", "zgodny");
+
+    fs::remove_file(&bench.file).unwrap();
+    let outcome = bench.record_until_saved(LAST_SAMPLE, &["--arm", "0.5", "--json"]);
+    let measurement = &json(&outcome)["recording"]["measurement"];
+    assert_eq!(measurement["status"], "stopped");
+    assert_eq!(measurement["sample_count"], 2);
+    assert_eq!(measurement["max_torque"]["rpm"], 300.0);
+    assert_eq!(measurement["max_power"]["rpm"], 3000.0);
+    assert_eq!(measurement["result_saved"], true);
+}
+
+#[test]
+fn time_of_a_measurement_counts_from_its_start() {
+    // Ready only after the given second.
+    let script = MEASUREMENT
+        .replace("100 data", "1500 data")
+        .replace("300 data RPM:0", "1700 data RPM:0");
+    let bench = Bench::new(&script);
+    let outcome = bench.record(&["--duration", "1", "--arm", "0.5", "--json"]);
+    assert_eq!(outcome.code, Some(0), "{}", outcome.stderr);
+    let recording = &json(&outcome)["recording"];
+    assert_eq!(recording["end"], "duration_reached");
+    let measurement = &recording["measurement"];
+    let at = |name: &str| measurement[name].as_u64().unwrap();
+    assert!(at("ended_at_us") >= at("started_at_us") + 1_000_000);
+}
+
+#[test]
+fn interrupted_measurement_ends_with_code_4_and_a_saved_result() {
+    let restart = r"900 data RPM:0.0;G:0.0;MS:200;SEQ:0;STATE:TARING\r\n";
+    for (last, code, message, status) in [
+        (
+            "900 unplug",
+            "connection_lost",
+            "utrata połączenia po ",
+            "przerwany, utrata połączenia",
+        ),
+        (
+            restart,
+            "device_restarted",
+            "płytka zrestartowała się po ",
+            "przerwany, restart urządzenia",
+        ),
+    ] {
+        let bench = Bench::new(&[MEASUREMENT, last].concat());
+        let options = [&LONGEST[..], &["--arm", "0.5"]].concat();
+        let outcome = bench.record(&options);
+        assert_eq!(outcome.code, Some(4));
+        assert!(outcome.stderr.contains(message), "{}", outcome.stderr);
+        assert!(outcome.stdout.contains(&format!("Pomiar: {status}\n")));
+        assert!(outcome.stdout.ends_with(RESULT), "{}", outcome.stdout);
+        assert_replayed(&bench.file, status, "zgodny");
+
+        fs::remove_file(&bench.file).unwrap();
+        let outcome = bench.record(&[&options[..], &["--json"]].concat());
+        let error = &json(&outcome)["error"];
+        assert_eq!(error["code"], code);
+        assert_eq!(error["context"]["measurement"]["result_saved"], true);
+    }
+}
+
+#[test]
+fn write_failure_ends_the_measurement_and_shows_its_unsaved_result() {
+    let bench = Bench::new(&[MEASUREMENT, &lines(900, 120_000, r"RPM:0.0;G:0.0\r\n")].concat());
+    let arguments = ["record", &bench.port, &bench.file, "--arm", "0.5"];
+    let program = start(&[&arguments[..], &LONGEST].concat());
+    bench.wait_until_saved(LAST_SAMPLE);
+    // The database cannot create its journal in place of a directory.
+    let journal = format!("{}-journal", bench.file);
+    wait_until("the journal was always in use", || {
+        fs::create_dir(&journal).is_ok()
+    });
+    let outcome = program.finish();
+    assert_eq!(outcome.code, Some(3), "{}", outcome.stderr);
+    assert!(outcome.stderr.contains("błąd zapisu ("));
+    let text = outcome.stdout;
+    assert!(text.contains("Pomiar: przerwany, błąd zapisu\n"), "{text}");
+    let expected = format!("{RESULT}  Uwaga: wynik niezapisany\n");
+    assert!(text.ends_with(&expected), "{text}");
+
+    fs::remove_dir(&journal).unwrap();
+    assert_replayed(&bench.file, "przerwany, przyczyna nieznana", "brak w pliku");
+}
+
+#[test]
+fn killed_measurement_keeps_its_bytes_without_a_result() {
+    let bench = Bench::new(MEASUREMENT);
+    let arguments = ["record", &bench.port, &bench.file, "--arm", "0.5"];
+    let program = start(&[&arguments[..], &LONGEST].concat());
+    bench.wait_until_saved(LAST_SAMPLE);
+    drop(program);
+    let copy = bench.directory.file("kopia.krt");
+    let copy = copy.to_str().unwrap();
+    let recovered = run(&["recover", &bench.file, copy]);
+    assert_eq!(recovered.code, Some(0), "{}", recovered.stderr);
+    assert_replayed(copy, "przerwany, przyczyna nieznana", "brak w pliku");
+}
+
+#[test]
+fn wrong_arm_is_reported_before_connecting() {
+    let bench = Bench::new(MEASUREMENT);
+    for arm in ["0", "-0.5", "0,5", "nan", "inf", "pół", ""] {
+        let outcome = bench.record(&["--duration", "1", "--arm", arm, "--json"]);
+        assert_eq!(outcome.code, Some(2), "{arm}");
+        let error = &json(&outcome)["error"];
+        assert_eq!(error["code"], "invalid_arguments");
+        assert_eq!(error["context"]["argument"], "--arm <METRY>");
+        assert!(!bench.was_connected() && !Path::new(&bench.file).exists());
     }
 }
 

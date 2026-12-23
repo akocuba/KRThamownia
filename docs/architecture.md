@@ -223,7 +223,7 @@ Interfejsy odpowiadają za dobór wejścia i prezentację, a wspólne biblioteki
 
 Rozróżniamy przyjęcie do kolejki, zapis do pliku, udaną synchronizację z nośnikiem i błąd. Potwierdzenia synchronizacji mogą być zbiorcze. Samo wysłanie wiadomości do `Storage Thread` nie uprawnia GUI do pokazania „Zapisano”. W `StorageState` „zapisane” oznacza transakcję SQLite zakończoną z `synchronous = FULL`, osobno dla ostatniego zdarzenia, liczby wyników pomiarów i końca sesji. Pole `waiting` podaje wiek najstarszych danych, które jeszcze na to czekają. Po pierwszym błędzie pole `failed` zostaje ustawione do końca sesji, także gdy później zatwierdzą się wcześniejsze porcje. Gdy pliku nie udało się utworzyć, `has_file` ma wartość `false` i od początku nic nie jest zapisywane, ale pomiary są możliwe.
 
-Przy normalnym zamykaniu kończymy aktywny pomiar, zatrzymujemy odbiór i przekazujemy ostatnie dane sesji. `Storage Thread` opróżnia kolejkę i synchronizuje plik. Po potwierdzeniu wyniku aplikacja zwalnia zasoby i kończy pracę wątków. Po udanym zapisie GUI zamyka się bez pytania. Podczas oczekiwania pozostaje responsywne i pokazuje postęp. Jeśli zapis się nie udał, operator może zapisać dostępne wyniki w innym miejscu (zapis ratunkowy powstanie po pierwszej wersji okna), zamknąć mimo ostrzeżenia lub anulować zamknięcie okna. Anulowanie nie wznawia zakończonego pomiaru. Zapis odzyskanych wyników nie przywraca brakujących bajtów sesji.
+Przy normalnym zamykaniu kończymy aktywny pomiar, zatrzymujemy odbiór i przekazujemy ostatnie dane sesji. `Storage Thread` opróżnia kolejkę i synchronizuje plik. Po potwierdzeniu wyniku aplikacja zwalnia zasoby i kończy pracę wątków. Po udanym zapisie GUI zamyka się bez pytania. Podczas oczekiwania pozostaje responsywne i pokazuje postęp. Jeśli zapis się nie udał, operator może zapisać dostępne wyniki w innym miejscu (zapis ratunkowy powstanie po pierwszej wersji okna), zamknąć mimo ostrzeżenia lub anulować zamknięcie okna. Anulowanie nie wznawia zakończonego pomiaru. Gdy zapis trwa dłużej niż 5 s, okno można zamknąć bez czekania, a dane oczekujące na zapis przepadają. Zapis odzyskanych wyników nie przywraca brakujących bajtów sesji.
 
 ### Obsługa błędów
 
@@ -603,13 +603,19 @@ Każdy pomiar otrzymuje nazwę domyślną z numerem i godziną rozpoczęcia, np.
 
 `hamownia-desktop` buduje widok na podstawie ostatniego potwierdzonego `Snapshot`. Po wysłaniu Start może wyświetlić oczekiwanie. Aktywny pomiar pokazuje dopiero po potwierdzeniu przez logikę aplikacji. Test obejmuje odmowę Startu oraz przerwanie pomiaru bez kliknięcia Stop.
 
-Dziś pakiet ma jeden prosty widok pomiaru z portem, ramieniem, liczbami, maksimami, listą pomiarów, wykresem i stanem zapisu. `link` uruchamia wątek, który otwiera port, tworzy plik i prowadzi pętlę `control`. `screen` zamienia `SessionState` na gotowe teksty i dostępność przycisków, dlatego stany ekranu sprawdzamy bez okna. `app` rysuje ten opis i wysyła polecenia. Programu dla operatora jeszcze nie ma. Okno otwiera przykład z portem próbnym:
+Dziś pakiet ma jeden prosty widok pomiaru z portem, ramieniem, liczbami, maksimami, listą pomiarów, wykresem i stanem zapisu. `link` uruchamia wątek, który otwiera port, tworzy plik i prowadzi pętlę `control`. `screen` zamienia `SessionState` na gotowe teksty i dostępność przycisków, dlatego stany ekranu sprawdzamy bez okna. `app` rysuje ten opis i wysyła polecenia.
+
+`hamownia-desktop.exe` używa portów COM i zapisuje sesje w `Dokumenty\Hamownia\Sesje`, np. `2026-12-23 14-41-12.krt`. Godzina jest lokalnym początkiem sesji. Zajęta nazwa dostaje dopisek ` (2)`. Program szuka katalogu `Documents` w profilu użytkownika, więc nie uwzględnia Dokumentów przeniesionych w inne miejsce, np. do OneDrive. Bez pliku łączy się i mierzy, ale od początku pokazuje „BEZ ZAPISU” z przyczyną.
+
+Ponowne połączenie i zamknięcie okna usuwają wyniki z ekranu. Jeśli zakończonego pomiaru z próbkami nie ma w pliku, program najpierw pyta. Ekran czyści dopiero nowa sesja, a nie sama próba połączenia. Zamykanie obsługuje `App::update`, wywoływane także przy zminimalizowanym oknie.
+
+Bez płytki okno otwiera przykład z portami próbnymi:
 
 ```powershell
 cargo run --locked --manifest-path rust\Cargo.toml -p hamownia-desktop --example test_window
 ```
 
-Port `PRÓBNY` powtarza na zmianę słabszy i mocniejszy przebieg. Okno ma stały napis o danych próbnych, a pliki `PROBNE 0001.krt` i następne trafiają do `rust\target\probne`. Nazwa portu zostaje w pliku, więc `replay` ją wypisuje także po zmianie nazwy pliku.
+Port `PRÓBNY` powtarza na zmianę słabszy i mocniejszy przebieg. Pozostałe porty na liście pokazują po jednej awarii, np. `PRÓBNY, cisza` lub `PRÓBNY, błąd zapisu`. Program dla operatora ich nie zawiera. Okno ma stały napis o danych próbnych, a pliki `PROBNE 0001.krt` i następne trafiają do `rust\target\probne`. Nazwa portu zostaje w pliku, więc `replay` ją wypisuje także po zmianie nazwy pliku.
 
 `UiState` przechowuje wybrany widok, widoczność serii, przybliżenie i roboczą treść edytowanej notatki. Zmiana widoku nie wpływa na pomiar. Operacje pomiarowe z GUI, skrótów i CLI przechodzą przez ten sam mechanizm `Command`. Ostateczną decyzję o dopuszczeniu operacji podejmuje `hamownia-core`.
 
@@ -711,7 +717,7 @@ GitHub Actions uruchamia wspólną kontrolę jakości na Linux i Windows. Linux 
 
 Oprócz symulacji na komputerze CI kompiluje oba szkice przez Arduino CLI dla Arduino Uno i raportuje zajętość pamięci programu oraz statycznego RAM. Raport nie określa maksymalnego zużycia stosu ani zachowania pod obciążeniem. Te właściwości wymagają prób urządzenia.
 
-Przy zmianach kodu automatycznie uruchamiamy testy jednostkowe, integracyjne, właściwości, regresji, CLI, symulację firmware na komputerze oraz wybrane scenariusze GUI. W `hamownia-desktop` testy rysują okno do pamięci przez `egui::Context::run_ui` z symulowanymi klawiszami i kliknięciami. Do bardziej złożonych scenariuszy przewidujemy `egui_kittest` jako zależność testową. Sprawdzamy gotowość do Startu, blokadę ramienia, dostępność Stop w każdym widoku, ostrzeżenia o zapisie i maksimach oraz wybór odniesienia. Wykresy sprawdzamy przez dane, przeliczenia współrzędnych i interakcje. Odkładamy porównywanie zrzutów piksel po pikselu. Wygląd, skalowanie i zachowanie natywnego okna sprawdzamy ręcznie na Windows.
+Przy zmianach kodu automatycznie uruchamiamy testy jednostkowe, integracyjne, właściwości, regresji, CLI, symulację firmware na komputerze oraz wybrane scenariusze GUI. W `hamownia-desktop` testy rysują okno do pamięci przez `egui::Context::run_ui` z symulowanymi klawiszami i kliknięciami. Awarie urządzenia i zapisu, pytania oraz zamykanie okna sprawdzamy przez `egui_kittest`. Sprawdzamy gotowość do Startu, blokadę ramienia, dostępność Stop w każdym widoku, ostrzeżenia o zapisie i maksimach oraz wybór odniesienia. Wykresy sprawdzamy przez dane, przeliczenia współrzędnych i interakcje. Odkładamy porównywanie zrzutów piksel po pikselu. Wygląd, skalowanie i zachowanie natywnego okna sprawdzamy ręcznie na Windows.
 
 Na żądanie wykonujemy próby z portem COM, Arduino z symulatorem i firmware stanowiska, czujnikami oraz komputerem operatora. Przed istotnym wydaniem wykonujemy dwugodzinny test ciągłej pracy z symulatorem. Obserwujemy pamięć, CPU, rozmiar pliku, kolejki, straty danych i responsywność GUI. Na koniec otwieramy zapisaną sesję i sprawdzamy kompletność wyników. Przed zastąpieniem Pythona rozważymy dłuższą próbę.
 

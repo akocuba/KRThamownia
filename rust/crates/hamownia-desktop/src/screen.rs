@@ -10,6 +10,8 @@ use std::time::Duration;
 /// The storage normally saves everything within about a second.
 const LATE_STORAGE: Duration = Duration::from_secs(3);
 const NO_VALUE: &str = "–";
+/// A lost digit of the device time looks the same as a restart.
+const RESTARTED: &str = "przerwany: restart płytki albo uszkodzona linia";
 
 /// The connection as seen by the window.
 #[derive(Debug, Clone, Copy)]
@@ -141,11 +143,29 @@ fn describe_status(connection: Connection<'_>) -> Message {
         }
         Connection::Session(state) => state,
     };
+    if state.phase == Phase::Connected
+        && let Some(message) = describe_missing_data(state)
+    {
+        return message;
+    }
+    let interrupted = (state.measurements.last())
+        .is_some_and(|last| last.status == MeasurementStatus::DeviceRestarted);
     match (state.phase, state.active_measurement(), state.readiness) {
         (Phase::Connected, Some(active), _) => {
             Message::new(Tone::Good, format!("Pomiar {} trwa", active.number))
         }
         (Phase::Connected, None, Ok(())) => Message::new(Tone::Good, "Gotowy"),
+        (Phase::Connected, None, Err(_)) if state.old_firmware => Message::new(
+            Tone::Error,
+            "Ten program płytki nie pozwala na pomiar: nie potwierdza tary ani świeżości wagi",
+        ),
+        (Phase::Connected, None, Err(NotReady::Taring)) if interrupted => Message::new(
+            Tone::Error,
+            format!("Pomiar {RESTARTED}. Odciąż i poczekaj na tarę"),
+        ),
+        (Phase::Connected, None, Err(_)) if interrupted => {
+            Message::new(Tone::Error, format!("Pomiar {RESTARTED}"))
+        }
         (Phase::Connected, None, Err(NotReady::Taring)) => {
             Message::new(Tone::Warning, "Nie obciążaj, trwa tara")
         }
@@ -159,6 +179,26 @@ fn describe_status(connection: Connection<'_>) -> Message {
             Message::new(Tone::Error, "Utracono połączenie z płytką")
         }
     }
+}
+
+/// `None` while the device sends anything, also when it cannot be understood.
+fn describe_missing_data(state: &SessionState) -> Option<Message> {
+    let Some(last_data) = state.last_data else {
+        return Some(if state.silent {
+            Message::new(Tone::Error, "Płytka nie przysyła danych")
+        } else {
+            Message::new(Tone::Plain, "Czekam na dane płytki")
+        });
+    };
+    let silence = tenths(state.at.saturating_sub(last_data));
+    let continues = match state.active_measurement() {
+        Some(_) => ". Pomiar trwa",
+        None => "",
+    };
+    (state.silent).then(|| {
+        let text = format!("Brak danych od {silence} s{continues}");
+        Message::new(Tone::Error, text)
+    })
 }
 
 fn describe_reason(reason: NotReady) -> &'static str {
@@ -182,13 +222,13 @@ fn describe_storage(state: &SessionState) -> Message {
         let cause = (storage.cause.as_deref())
             .map(|cause| format!(" ({})", describe_storage_failure(cause)))
             .unwrap_or_default();
-        return Message::new(
-            Tone::Error,
-            format!(
-                "BŁĄD ZAPISU. W pliku dane do {} s{cause}",
-                tenths(storage.saved_until)
-            ),
-        );
+        let text = if storage.has_file {
+            let saved = tenths(storage.saved_until);
+            format!("BŁĄD ZAPISU. W pliku dane do {saved} s{cause}")
+        } else {
+            format!("BEZ ZAPISU{cause}")
+        };
+        return Message::new(Tone::Error, text);
     }
     if storage.closed {
         return Message::new(Tone::Good, "Sesja zapisana");
@@ -206,6 +246,29 @@ fn describe_storage(state: &SessionState) -> Message {
     }
 }
 
+/// Names the results that would disappear with this session. `None` when there
+/// are no such results.
+pub fn describe_unsaved(state: &SessionState) -> Option<String> {
+    let numbers = state.unsaved_measurements();
+    let numbers: Vec<_> = numbers.map(|unsaved| unsaved.number.to_string()).collect();
+    let (last, others) = numbers.split_last()?;
+    let results = if others.is_empty() {
+        format!("Pomiar {last} nie jest zapisany i zniknie z ekranu.")
+    } else {
+        let others = others.join(", ");
+        format!("Pomiary {others} i {last} nie są zapisane i znikną z ekranu.")
+    };
+    let file = if state.storage.has_file {
+        format!(
+            "W pliku są dane do {} s.",
+            tenths(state.storage.saved_until)
+        )
+    } else {
+        "Pliku sesji nie ma.".to_owned()
+    };
+    Some(format!("{results} {file}"))
+}
+
 fn describe_storage_failure(failure: &StorageFailure) -> String {
     match failure {
         StorageFailure::Write(error) => describe_file_error(error),
@@ -215,7 +278,7 @@ fn describe_storage_failure(failure: &StorageFailure) -> String {
 }
 
 /// The explanation of the system or of SQLite, without a translation.
-pub fn describe_file_error(error: &SessionFileError) -> String {
+fn describe_file_error(error: &SessionFileError) -> String {
     match error {
         SessionFileError::File(cause) => cause.to_string(),
         SessionFileError::Database(cause) => cause.clone(),
@@ -244,7 +307,7 @@ fn describe_maxima(measurement: &MeasurementSummary) -> Maxima {
         MeasurementStatus::Active => "trwa",
         MeasurementStatus::Stopped => "zakończony",
         MeasurementStatus::ConnectionLost => "przerwany: utrata połączenia",
-        MeasurementStatus::DeviceRestarted => "przerwany: restart płytki albo uszkodzona linia",
+        MeasurementStatus::DeviceRestarted => RESTARTED,
     };
     Maxima {
         title: format!("Pomiar {}, {status}", measurement.number),
@@ -314,6 +377,7 @@ impl Message {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hamownia_infrastructure::live::StorageState;
     use std::sync::Arc;
 
     fn meters(value: f64) -> Meters {
@@ -324,6 +388,11 @@ mod tests {
         SessionState {
             readiness: Ok(()),
             arm: Some(meters(0.5)),
+            last_data: Some(Duration::ZERO),
+            storage: StorageState {
+                has_file: true,
+                ..StorageState::default()
+            },
             ..SessionState::default()
         }
     }
@@ -510,6 +579,117 @@ mod tests {
         state.phase = Phase::Closed(DisconnectReason::Requested);
         let shown = describe_session(&state).storage.unwrap();
         assert_eq!(shown, message(Tone::Error, &format!("{text} (disk full)")));
+    }
+
+    #[test]
+    fn missing_file_is_shown_from_the_beginning() {
+        let error = SessionFileError::Database("disk full".to_owned());
+        let mut state = ready();
+        state.storage = StorageState {
+            failed: true,
+            cause: Some(Arc::new(StorageFailure::Write(error))),
+            ..StorageState::default()
+        };
+        let screen = describe_session(&state);
+        let text = "BEZ ZAPISU (disk full)";
+        assert_eq!(screen.storage, Some(message(Tone::Error, text)));
+        assert!(screen.can_start);
+    }
+
+    #[test]
+    fn silence_is_described_by_its_length_and_the_measurement() {
+        let mut state = ready();
+        state.at = Duration::from_millis(6300);
+        state.last_data = Some(Duration::from_millis(5300));
+        assert_eq!(describe_session(&state).status.text, "Gotowy");
+        state.silent = true;
+        let text = "Brak danych od 1,0 s";
+        assert_eq!(describe_session(&state).status, message(Tone::Error, text));
+        state.measurements = vec![measurement(1, MeasurementStatus::Active)];
+        let screen = describe_session(&state);
+        assert_eq!(screen.status.text, "Brak danych od 1,0 s. Pomiar trwa");
+        assert!(screen.can_stop);
+
+        state = SessionState::default();
+        let waiting = message(Tone::Plain, "Czekam na dane płytki");
+        assert_eq!(describe_session(&state).status, waiting);
+        state.silent = true;
+        let text = "Płytka nie przysyła danych";
+        assert_eq!(describe_session(&state).status, message(Tone::Error, text));
+    }
+
+    #[test]
+    fn restart_explains_the_interruption_and_what_to_do() {
+        let mut state = ready();
+        state.measurements = vec![measurement(1, MeasurementStatus::DeviceRestarted)];
+        let interrupted = "Pomiar przerwany: restart płytki albo uszkodzona linia";
+        for (readiness, text) in [
+            (
+                Err(NotReady::Taring),
+                format!("{interrupted}. Odciąż i poczekaj na tarę"),
+            ),
+            (
+                Err(NotReady::Session(Rejection::NoFreshReading)),
+                interrupted.to_owned(),
+            ),
+            (Ok(()), "Gotowy".to_owned()),
+        ] {
+            state.readiness = readiness;
+            assert_eq!(describe_session(&state).status.text, text);
+        }
+    }
+
+    #[test]
+    fn old_firmware_explains_why_there_is_no_start() {
+        let state = SessionState {
+            old_firmware: true,
+            readiness: Err(NotReady::Taring),
+            ..ready()
+        };
+        let screen = describe_session(&state);
+        assert!(
+            screen
+                .status
+                .text
+                .starts_with("Ten program płytki nie pozwala")
+        );
+        assert!(!screen.can_start);
+    }
+
+    #[test]
+    fn only_results_missing_from_the_file_need_a_question() {
+        let stopped = |number| measurement(number, MeasurementStatus::Stopped);
+        let empty = MeasurementSummary {
+            samples: 0,
+            ..stopped(3)
+        };
+        let mut state = ready();
+        state.storage.saved_until = Duration::from_millis(41_050);
+        for (measurements, saved, expected) in [
+            (vec![], 0, None),
+            (vec![empty], 0, None),
+            (vec![stopped(1), stopped(2)], 2, None),
+            (
+                vec![stopped(1), stopped(2)],
+                1,
+                Some("Pomiar 2 nie jest zapisany i zniknie z ekranu. W pliku są dane do 41,0 s."),
+            ),
+            (
+                vec![stopped(1), stopped(2)],
+                0,
+                Some("Pomiary 1 i 2 nie są zapisane i znikną z ekranu. W pliku są dane do 41,0 s."),
+            ),
+        ] {
+            state.measurements = measurements;
+            state.storage.saved_measurements = saved;
+            assert_eq!(describe_unsaved(&state).as_deref(), expected);
+        }
+        state.measurements = vec![stopped(1), stopped(2), empty, stopped(4)];
+        state.storage = StorageState::default();
+        assert_eq!(
+            describe_unsaved(&state).unwrap(),
+            "Pomiary 1, 2 i 4 nie są zapisane i znikną z ekranu. Pliku sesji nie ma."
+        );
     }
 
     #[test]

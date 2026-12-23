@@ -1,20 +1,25 @@
 use crate::arm;
-use crate::link::{Attempt, Link, Progress};
-use crate::screen::{Connection, Maxima, Message, Number, Row, Screen, Tone, describe};
+use crate::link::{Attempt, CreateFile, Link, Progress};
+use crate::screen::{
+    Connection, Maxima, Message, Number, Row, Screen, Tone, describe, describe_unsaved,
+};
 use eframe::egui::{
-    self, Align, Button, Color32, ComboBox, Context, Key, Layout, Panel, RichText, Stroke,
-    TextEdit, Ui,
+    self, Align, Button, Color32, ComboBox, Context, Id, Key, Layout, Modal, Panel, RichText,
+    Stroke, TextEdit, Ui, ViewportCommand,
 };
 use egui_plot::{Corner, Legend, Line, Plot, PlotPoints};
 use hamownia_core::Meters;
 use hamownia_infrastructure::live::{CurvePoint, OperatorRequest};
 use hamownia_infrastructure::serial::{PortDescription, Ports};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 /// About 30 times a second while something may change on its own.
 const REFRESH: Duration = Duration::from_millis(33);
+/// How long the operator waits for the disk before the window may close anyway,
+/// in seconds.
+const CLOSING_WAIT: f64 = 5.0;
 const START_KEY: Key = Key::F5;
 const STOP_KEY: Key = Key::F8;
 
@@ -24,17 +29,18 @@ const POWER_COLOR: Color32 = Color32::from_rgb(70, 140, 230);
 /// What differs between the program of the operator, the trial window and tests.
 pub struct Setup<P> {
     pub ports: P,
-    /// Gives the path of a new session file.
-    pub next_file: Box<dyn FnMut() -> PathBuf>,
+    /// Creates the file of a session that has just begun.
+    pub create_file: Box<CreateFile>,
     /// A note that never leaves the screen.
     pub banner: Option<String>,
-    /// Called with the path of every file whose session has ended.
+    /// Called with the path of every file whose session has ended. Not called
+    /// when there is no file or the operator did not wait for it.
     pub session_ended: Box<dyn FnMut(&Path)>,
 }
 
 pub struct App<P> {
     ports: Arc<P>,
-    next_file: Box<dyn FnMut() -> PathBuf>,
+    create_file: Arc<CreateFile>,
     banner: Option<String>,
     session_ended: Box<dyn FnMut(&Path)>,
     /// The answer of the system to the last request for the list.
@@ -48,13 +54,32 @@ pub struct App<P> {
     end_reported: bool,
     /// A failed operation, until the next one.
     problem: Option<String>,
+    /// The operator asked for a new session, which would remove unsaved results.
+    confirms_reconnection: bool,
+    closing: Closing,
+}
+
+/// The way from a request to close the window to its end.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Closing {
+    NotRequested,
+    /// The session is being ended and saved since this time of the window.
+    Saving {
+        since: f64,
+    },
+    /// The session has ended, but some results are not in the file.
+    Asking,
+    /// Nothing stops the window any more.
+    Allowed {
+        waits: bool,
+    },
 }
 
 impl<P: Ports + Send + Sync + 'static> App<P> {
     pub fn new(setup: Setup<P>) -> Self {
         let mut app = Self {
             ports: Arc::new(setup.ports),
-            next_file: setup.next_file,
+            create_file: Arc::from(setup.create_file),
             banner: setup.banner,
             session_ended: setup.session_ended,
             listed: Ok(Vec::new()),
@@ -65,16 +90,30 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
             broken: false,
             end_reported: false,
             problem: None,
+            confirms_reconnection: false,
+            closing: Closing::NotRequested,
         };
         app.list_ports();
         app
     }
 
-    /// Draws the whole window and carries out what the operator chose.
-    pub fn draw(&mut self, ui: &mut Ui) {
+    /// Follows the session and the closing of the window. Works also when the
+    /// window is minimized and nothing is drawn.
+    pub fn update(&mut self, ctx: &Context) {
         self.follow_session();
+        self.follow_closing(ctx);
+        if self.attempt.is_some() || self.has_open_session() {
+            ctx.request_repaint_after(REFRESH);
+        }
+    }
+
+    /// Draws the whole window and carries out what the operator chose. Expects
+    /// [`Self::update`] before every call.
+    pub fn draw(&mut self, ui: &mut Ui) {
         let screen = self.describe();
-        self.handle_keys(ui.ctx(), &screen);
+        if !self.confirms_reconnection && self.closing == Closing::NotRequested {
+            self.handle_keys(ui.ctx(), &screen);
+        }
         Panel::top("connection").show(ui, |ui| self.draw_connection(ui, &screen));
         Panel::bottom("measurements").show(ui, |ui| self.draw_measurements(ui, &screen));
         Panel::left("control")
@@ -83,20 +122,22 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
             .show(ui, |ui| self.draw_control(ui, &screen));
         let state = self.link.as_ref().map(Link::state);
         draw_curve(ui, state.map_or(&[], |state| &state.curve));
-        if self.attempt.is_some() || self.link.as_ref().is_some_and(|link| !link.is_closed()) {
-            ui.ctx().request_repaint_after(REFRESH);
-        }
+        self.draw_questions(ui.ctx());
     }
 
-    /// Stops the measurement and waits until the session is saved.
+    /// Stops the measurement and waits until the session is saved, unless the
+    /// operator chose not to wait.
     pub fn close(&mut self) {
+        if self.closing == (Closing::Allowed { waits: false }) {
+            return;
+        }
         if let Some(attempt) = self.attempt.take() {
             attempt.finish();
         }
         if let Some(link) = self.link.take() {
-            let file = link.file().to_owned();
+            let file = link.file().map(Path::to_owned);
             link.finish();
-            if !self.end_reported {
+            if let Some(file) = file.filter(|_| !self.end_reported) {
                 (self.session_ended)(&file);
             }
         }
@@ -108,7 +149,11 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
             Some(Progress::Connected(link)) => {
                 self.link = Some(link);
                 self.end_reported = false;
-                self.apply_arm();
+                if self.closing == Closing::NotRequested {
+                    self.apply_arm();
+                } else {
+                    self.send(OperatorRequest::Disconnect);
+                }
             }
             Some(Progress::Failed(reason)) => {
                 self.problem = Some(format!("Nie połączono: {reason}"));
@@ -121,9 +166,51 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
             self.broken = ended && !link.is_closed();
             if (link.is_closed() || self.broken) && !self.end_reported {
                 self.end_reported = true;
-                (self.session_ended)(link.file());
+                if let Some(file) = link.file() {
+                    (self.session_ended)(file);
+                }
             }
         }
+    }
+
+    /// The window closes only after the session is saved, or when the operator
+    /// accepts the loss.
+    fn follow_closing(&mut self, ctx: &Context) {
+        let (requested, now) = ctx.input(|input| (input.viewport().close_requested(), input.time));
+        if requested && self.closing == Closing::NotRequested {
+            self.confirms_reconnection = false;
+            self.closing = Closing::Saving { since: now };
+            if self.has_open_session() {
+                self.send(OperatorRequest::Disconnect);
+            }
+        }
+        let saving = matches!(self.closing, Closing::Saving { .. });
+        if saving && self.attempt.is_none() && !self.has_open_session() {
+            if self.describe_unsaved().is_some() {
+                self.closing = Closing::Asking;
+                // The question must be seen, also when the window is minimized.
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+            } else {
+                self.allow_closing(ctx, true);
+            }
+        }
+        if requested && !matches!(self.closing, Closing::Allowed { .. }) {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        }
+    }
+
+    fn allow_closing(&mut self, ctx: &Context, waits: bool) {
+        self.closing = Closing::Allowed { waits };
+        ctx.send_viewport_cmd(ViewportCommand::Close);
+        ctx.request_repaint();
+    }
+
+    fn has_open_session(&self) -> bool {
+        !self.broken && self.link.as_ref().is_some_and(|link| !link.is_closed())
+    }
+
+    fn describe_unsaved(&self) -> Option<String> {
+        describe_unsaved(self.link.as_ref()?.state())
     }
 
     fn describe(&self) -> Screen {
@@ -163,15 +250,18 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
             self.draw_ports(ui, screen.can_connect);
             let can_connect = screen.can_connect && self.port.is_some();
             if ui.add_enabled(can_connect, Button::new("Połącz")).clicked() {
-                self.connect();
+                if self.describe_unsaved().is_some() {
+                    self.confirms_reconnection = true;
+                } else {
+                    self.connect();
+                }
             }
             let disconnect = Button::new("Rozłącz");
             if ui.add_enabled(screen.can_disconnect, disconnect).clicked() {
                 self.send(OperatorRequest::Disconnect);
             }
-            ui.separator();
-            draw_message(ui, &screen.status, 22.0);
         });
+        draw_message(ui, &screen.status, 22.0);
         for problem in [&self.problem, &screen.rejected_start]
             .into_iter()
             .flatten()
@@ -181,10 +271,42 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
         ui.add_space(4.0);
     }
 
+    fn draw_questions(&mut self, ctx: &Context) {
+        if self.confirms_reconnection {
+            match (self.describe_unsaved()).map(|text| ask(ctx, &text, "Usuń i połącz")) {
+                Some(None) => {}
+                Some(Some(Answer::Cancel)) => self.confirms_reconnection = false,
+                // The results stay until the new session begins.
+                Some(Some(Answer::Accept)) | None => {
+                    self.confirms_reconnection = false;
+                    self.connect();
+                }
+            }
+        }
+        match self.closing {
+            Closing::NotRequested | Closing::Allowed { .. } => {}
+            Closing::Saving { since } => {
+                let late = ctx.input(|input| input.time) - since >= CLOSING_WAIT;
+                if draw_saving(ctx, late) {
+                    self.allow_closing(ctx, false);
+                }
+            }
+            Closing::Asking => {
+                let text = self.describe_unsaved().unwrap_or_default();
+                match ask(ctx, &text, "Zamknij mimo to") {
+                    None => {}
+                    Some(Answer::Cancel) => self.closing = Closing::NotRequested,
+                    Some(Answer::Accept) => self.allow_closing(ctx, true),
+                }
+            }
+        }
+    }
+
     fn draw_ports(&mut self, ui: &mut Ui, enabled: bool) {
         ui.add_enabled_ui(enabled, |ui| {
             let selected = self.port.as_deref().unwrap_or("Wybierz port");
-            ComboBox::from_id_salt("port")
+            let label = ui.label("Port").id;
+            let ports = ComboBox::from_id_salt("port")
                 .selected_text(selected.to_owned())
                 .show_ui(ui, |ui| {
                     for port in self.listed.iter().flatten() {
@@ -192,6 +314,7 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
                         ui.selectable_value(&mut self.port, name, &port.name);
                     }
                 });
+            ports.response.labelled_by(label);
             if ui.button("Odśwież").clicked() {
                 self.list_ports();
             }
@@ -232,11 +355,11 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
     fn draw_arm(&mut self, ui: &mut Ui, screen: &Screen) {
         let correct = self.typed_arm().is_some();
         ui.horizontal(|ui| {
-            ui.label("Ramię [m]");
+            let label = ui.label("Ramię [m]").id;
             if let Some(locked) = &screen.locked_arm {
                 let mut locked = locked.clone();
                 let field = TextEdit::singleline(&mut locked).desired_width(90.0);
-                ui.add_enabled(false, field);
+                ui.add_enabled(false, field).labelled_by(label);
                 return;
             }
             if !correct {
@@ -248,7 +371,7 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
             }
             let field = TextEdit::singleline(&mut self.arm_text).desired_width(90.0);
             // Enter also takes the focus away.
-            if ui.add(field).lost_focus() {
+            if ui.add(field).labelled_by(label).lost_focus() {
                 self.apply_arm();
             }
         });
@@ -268,8 +391,8 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
             if let Some(storage) = &screen.storage {
                 draw_message(ui, storage, 16.0);
             }
-            if let Some(link) = &self.link {
-                ui.label(format!("Plik: {}", link.file().display()));
+            if let Some(file) = self.link.as_ref().and_then(Link::file) {
+                ui.label(format!("Plik: {}", file.display()));
             }
         });
         ui.add_space(4.0);
@@ -293,8 +416,8 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
             return;
         };
         self.problem = None;
-        let file = (self.next_file)();
-        self.attempt = Some(Attempt::start(Arc::clone(&self.ports), port, file));
+        let (ports, create_file) = (Arc::clone(&self.ports), Arc::clone(&self.create_file));
+        self.attempt = Some(Attempt::start(ports, port, create_file));
     }
 
     /// Without a correct length in the field the previous one stays in force,
@@ -321,6 +444,10 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
 }
 
 impl<P: Ports + Send + Sync + 'static> eframe::App for App<P> {
+    fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        self.update(ctx);
+    }
+
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         self.draw(ui);
     }
@@ -328,6 +455,47 @@ impl<P: Ports + Send + Sync + 'static> eframe::App for App<P> {
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.close();
     }
+}
+
+enum Answer {
+    Accept,
+    Cancel,
+}
+
+/// Blocks the rest of the window until the operator chooses.
+fn ask(ctx: &Context, text: &str, accept: &str) -> Option<Answer> {
+    let shown = Modal::new(Id::unique("question")).show(ctx, |ui| {
+        ui.set_max_width(460.0);
+        ui.label(RichText::new(text).size(18.0));
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            let cancel = ui.button(RichText::new("Anuluj").size(18.0)).clicked();
+            let accept = ui.button(RichText::new(accept).size(18.0)).clicked();
+            match (cancel, accept) {
+                (true, _) => Some(Answer::Cancel),
+                (_, true) => Some(Answer::Accept),
+                _ => None,
+            }
+        })
+        .inner
+    });
+    shown.inner
+}
+
+/// Returns whether the operator does not want to wait any longer.
+fn draw_saving(ctx: &Context, late: bool) -> bool {
+    let shown = Modal::new(Id::unique("saving")).show(ctx, |ui| {
+        ui.set_max_width(460.0);
+        ui.label(RichText::new("Zapisuję…").size(18.0));
+        if !late {
+            return false;
+        }
+        ui.add_space(12.0);
+        ui.label("Dane, które jeszcze czekają na zapis, przepadną po zamknięciu.");
+        ui.button(RichText::new("Zamknij mimo to").size(18.0))
+            .clicked()
+    });
+    shown.inner
 }
 
 fn draw_message(ui: &mut Ui, message: &Message, size: f32) {
@@ -375,15 +543,21 @@ fn draw_rows(ui: &mut Ui, rows: &[Row]) {
     });
 }
 
-/// Two lines in the order of the samples, without any smoothing.
+/// Two curves in the order of the samples, without any smoothing. They are
+/// broken where nothing was measured.
 fn draw_curve(ui: &mut Ui, curve: &[CurvePoint]) {
-    let points = |value: fn(&CurvePoint) -> f64| {
-        PlotPoints::from_iter(curve.iter().map(|point| [point.rpm, value(point)]))
+    // Lines with the same name share one entry of the legend.
+    let line = |name, color, value: fn(&CurvePoint) -> f64, part: &[CurvePoint]| {
+        let points = part.iter().map(|point| [point.rpm, value(point)]);
+        Line::new(name, PlotPoints::from_iter(points)).color(color)
     };
-    let lines = [
-        Line::new("Moment [N·m]", points(|point| point.torque)).color(TORQUE_COLOR),
-        Line::new("Moc [KM]", points(|point| point.power)).color(POWER_COLOR),
-    ];
+    let parts = unbroken_parts(curve).flat_map(|part| {
+        [
+            line("Moment [N·m]", TORQUE_COLOR, |point| point.torque, part),
+            line("Moc [KM]", POWER_COLOR, |point| point.power, part),
+        ]
+    });
+    let lines: Vec<_> = parts.collect();
     Plot::new("curve")
         // Both curves are high at the end of a run, so their names are on the left.
         .legend(Legend::default().position(Corner::LeftTop))
@@ -399,4 +573,33 @@ fn draw_curve(ui: &mut Ui, curve: &[CurvePoint]) {
                 plot.line(line.width(2.0));
             }
         });
+}
+
+fn unbroken_parts(curve: &[CurvePoint]) -> impl Iterator<Item = &[CurvePoint]> {
+    curve.chunk_by(|_, next| !next.starts_line)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn curve_is_drawn_in_unbroken_parts() {
+        let point = |rpm, starts_line| CurvePoint {
+            rpm,
+            torque: 1.0,
+            power: 1.0,
+            starts_line,
+        };
+        let curve = [
+            point(1.0, true),
+            point(2.0, false),
+            point(3.0, true),
+            point(4.0, true),
+            point(5.0, false),
+        ];
+        let parts: Vec<_> = unbroken_parts(&curve).map(<[_]>::len).collect();
+        assert_eq!(parts, [2, 1, 2]);
+        assert_eq!(unbroken_parts(&[]).count(), 0);
+    }
 }

@@ -6,6 +6,9 @@ Zmiany widoczne dla operatora i użytkownika CLI. Wersje aplikacji i firmware nu
 
 ### Dodano
 
+- Program z oknem `hamownia-desktop.exe`: połączenie z portem COM, ramię, Start i Stop (F5, F8), bieżące RPM, moment i moc, maksima, wykres oraz lista pomiarów. Zapisuje każdą sesję w `Dokumenty\Hamownia\Sesje`. Wygląd jest tymczasowy, a programu nie sprawdzono jeszcze na płytce.
+- Okno pokazuje ciszę, restart płytki, utratę połączenia i błąd zapisu. Pomiar trwa mimo ciszy i błędu zapisu. Linia wykresu urywa się tam, gdzie zabrakło danych.
+- Okno pyta, zanim ponowne połączenie lub zamknięcie usunie wyniki, których nie ma w pliku.
 - `hamownia-cli devices` wypisuje porty szeregowe z identyfikatorami USB bez otwierania portów.
 - `hamownia-cli probe <PORT>` słucha urządzenia i podaje format danych, liczbę linii oraz odstęp między nimi. Niczego nie wysyła.
 - `hamownia-cli record <PORT> <PLIK>` nagrywa surowe dane do nowego pliku sesji. Kończy po `--duration` lub po Enter. Informuje o ciszy, utracie połączenia i chwili, od której można obciążyć tensometr. `--tare` wysyła jedną tarę. Nagrywanie sprawdzono na porcie testowym, jeszcze nie na płytce.

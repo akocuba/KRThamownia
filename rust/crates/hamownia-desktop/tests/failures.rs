@@ -1,0 +1,480 @@
+//! Failures of the device and of the disk in the window, up to its closing.
+#![cfg(test)]
+
+use eframe::egui::accesskit::Role;
+use eframe::egui::{Key, Ui, ViewportCommand, ViewportEvent, ViewportId, vec2};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use hamownia_desktop::{App, NewFile, Setup, create_first_free};
+use hamownia_infrastructure::live::BatchWriter;
+use hamownia_infrastructure::replay::replay_session;
+use hamownia_infrastructure::serial::{DevicePort, PortDescription, PortError, Ports};
+use hamownia_infrastructure::session_file::{
+    Entry, MeasurementResult, PortInfo, RecordedSession, SessionFileError, read_session,
+};
+use std::fs;
+use std::io::{self, Read, Write};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// Only ends a test that hangs. No rule depends on it.
+const HANG_GUARD: Duration = Duration::from_secs(30);
+/// Time of the window in one pass, in seconds.
+const PASS: f32 = 0.01;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Device {
+    Sending,
+    Taring,
+    Silent,
+    Lost,
+}
+
+/// What the test changes while the window runs.
+struct Bench {
+    device: Device,
+    sequence: u32,
+    port_opens: bool,
+    opened: u32,
+    has_disk: bool,
+    disk_fails: bool,
+    disk_blocked: bool,
+}
+
+#[derive(Clone)]
+struct Shared(Arc<Mutex<Bench>>);
+
+impl Shared {
+    fn get(&self) -> MutexGuard<'_, Bench> {
+        self.0.lock().unwrap()
+    }
+}
+
+impl Ports for Shared {
+    type Port = Self;
+
+    fn list(&self) -> Result<Vec<PortDescription>, PortError> {
+        Ok(vec![PortDescription {
+            name: "TEST".to_owned(),
+            usb_id: None,
+        }])
+    }
+
+    fn open(&self, name: &str) -> Result<(Self, PortInfo), PortError> {
+        let mut bench = self.get();
+        bench.opened += 1;
+        if !bench.port_opens {
+            return Err(PortError("zajęty".to_owned()));
+        }
+        let info = PortInfo {
+            name: name.to_owned(),
+            baud_rate: 115_200,
+            dtr: true,
+            usb_id: None,
+        };
+        Ok((self.clone(), info))
+    }
+}
+
+impl Read for Shared {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        thread::sleep(Duration::from_millis(10));
+        let mut bench = self.get();
+        let state = match bench.device {
+            Device::Sending => "OK",
+            Device::Taring => "TARING",
+            Device::Silent => return Err(io::ErrorKind::TimedOut.into()),
+            Device::Lost => return Err(io::ErrorKind::BrokenPipe.into()),
+        };
+        bench.sequence += 1;
+        let (sequence, ms) = (bench.sequence, 10 * bench.sequence);
+        let line = format!("RPM:3000.0;G:-1000.0;MS:{ms};SEQ:{sequence};STATE:{state}\r\n");
+        buffer[..line.len()].copy_from_slice(line.as_bytes());
+        Ok(line.len())
+    }
+}
+
+impl Write for Shared {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl DevicePort for Shared {
+    fn is_present(&mut self) -> bool {
+        self.get().device != Device::Lost
+    }
+}
+
+struct Disk {
+    bench: Shared,
+    inner: Box<dyn BatchWriter>,
+}
+
+impl BatchWriter for Disk {
+    fn append(
+        &mut self,
+        entries: &[Entry],
+        results: &[MeasurementResult],
+    ) -> Result<(), SessionFileError> {
+        while self.bench.get().disk_blocked {
+            thread::sleep(Duration::from_millis(5));
+        }
+        if self.bench.get().disk_fails {
+            return Err(disk_is_full());
+        }
+        self.inner.append(entries, results)
+    }
+}
+
+fn disk_is_full() -> SessionFileError {
+    SessionFileError::File(io::Error::other("dysk pełny"))
+}
+
+/// The application in a window that closes like a real one.
+struct Window {
+    harness: Harness<'static, App<Shared>>,
+    bench: Shared,
+    directory: PathBuf,
+    close_requested: bool,
+    closed: bool,
+}
+
+impl Window {
+    fn new(name: &str) -> Self {
+        let unique = format!("hamownia-failures-{name}-{}", std::process::id());
+        let directory = std::env::temp_dir().join(unique);
+        fs::create_dir(&directory).unwrap();
+        let bench = Shared(Arc::new(Mutex::new(Bench {
+            device: Device::Sending,
+            sequence: 0,
+            port_opens: true,
+            opened: 0,
+            has_disk: true,
+            disk_fails: false,
+            disk_blocked: false,
+        })));
+        let (files, disk) = (directory.clone(), bench.clone());
+        let app = App::new(Setup {
+            ports: bench.clone(),
+            create_file: Box::new(move |info| {
+                if !disk.get().has_disk {
+                    return NewFile {
+                        path: files.clone(),
+                        writer: Err(disk_is_full()),
+                    };
+                }
+                let names = (1..).map(|number: u32| format!("{number}.krt"));
+                let file = create_first_free(&files, names, info);
+                let bench = disk.clone();
+                let writer = (file.writer)
+                    .map(|inner| Box::new(Disk { bench, inner }) as Box<dyn BatchWriter>);
+                NewFile { writer, ..file }
+            }),
+            banner: None,
+            session_ended: Box::new(|_| {}),
+        });
+        let draw = |ui: &mut Ui, app: &mut App<Shared>| {
+            app.update(ui.ctx());
+            app.draw(ui);
+        };
+        let builder = Harness::builder().with_size(vec2(1280.0, 720.0));
+        Self {
+            harness: builder.with_step_dt(PASS).build_ui_state(draw, app),
+            bench,
+            directory,
+            close_requested: false,
+            closed: false,
+        }
+    }
+
+    fn connected(name: &str) -> Self {
+        let mut window = Self::new(name);
+        window.click("Połącz");
+        window.wait_for("Gotowy");
+        window.harness.get_by_role(Role::TextInput).click();
+        window.pass();
+        window.harness.get_by_role(Role::TextInput).type_text("0,5");
+        window.pass();
+        window
+    }
+
+    /// One pass of the window. It closes unless the program objects at once.
+    fn pass(&mut self) {
+        let requested = std::mem::take(&mut self.close_requested);
+        if requested {
+            let viewports = &mut self.harness.input_mut().viewports;
+            let root = viewports.entry(ViewportId::ROOT).or_default();
+            root.events.push(ViewportEvent::Close);
+        }
+        self.harness.step();
+        let output = &self.harness.output().viewport_output[&ViewportId::ROOT];
+        self.close_requested = output.commands.contains(&ViewportCommand::Close);
+        self.closed |= requested && !output.commands.contains(&ViewportCommand::CancelClose);
+    }
+
+    fn request_close(&mut self) {
+        self.close_requested = true;
+        self.pass();
+    }
+
+    fn shows(&self, part: &str) -> bool {
+        let mut found = self.harness.query_all_by_label_contains(part);
+        found.next().is_some()
+    }
+
+    fn wait_until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
+        let started = Instant::now();
+        while !done(self) {
+            assert!(started.elapsed() < HANG_GUARD, "{what}");
+            thread::sleep(Duration::from_millis(5));
+            self.pass();
+        }
+    }
+
+    fn wait_for(&mut self, part: &str) {
+        self.wait_until(part, |window| window.shows(part));
+    }
+
+    fn click(&mut self, label: &str) {
+        // A question moves to its place in the pass after it appears.
+        self.pass();
+        self.harness.get_by_label(label).click();
+        self.pass();
+        self.pass();
+    }
+
+    fn measure(&mut self, number: u32) {
+        self.start(number);
+        self.stop(number);
+    }
+
+    fn start(&mut self, number: u32) {
+        self.harness.key_press(Key::F5);
+        self.wait_for(&format!("Pomiar {number} trwa"));
+        self.wait_for("4,90 N·m przy 3000 RPM");
+    }
+
+    fn stop(&mut self, number: u32) {
+        self.harness.key_press(Key::F8);
+        self.wait_for(&format!("Pomiar {number}, zakończony"));
+    }
+
+    /// Two measurements with samples that are not in the file.
+    fn with_unsaved_results(name: &str) -> Self {
+        let mut window = Self::connected(name);
+        window.start(1);
+        window.bench.get().disk_fails = true;
+        window.wait_for("BŁĄD ZAPISU. W pliku dane do");
+        window.stop(1);
+        window.measure(2);
+        assert!(window.shows("BŁĄD ZAPISU") && window.shows("niezapisany"));
+        window
+    }
+
+    fn read_file(&self, number: u32) -> RecordedSession {
+        read_session(&self.directory.join(format!("{number}.krt"))).unwrap()
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        self.bench.get().disk_blocked = false;
+        self.harness.state_mut().close();
+        let _ = fs::remove_dir_all(&self.directory);
+    }
+}
+
+fn agrees_with_replay(recorded: &RecordedSession) -> bool {
+    replay_session(recorded).mismatches().is_empty()
+}
+
+#[test]
+fn reconnection_removes_unsaved_results_only_with_consent() {
+    let question = "Pomiary 1 i 2 nie są zapisane i znikną z ekranu. W pliku są dane do";
+    let mut window = Window::with_unsaved_results("reconnection");
+    window.click("Rozłącz");
+    window.wait_for("Rozłączono");
+    assert!(!window.shows(question) && window.shows("Pomiar 1"));
+
+    window.click("Połącz");
+    assert!(window.shows(question));
+    window.click("Anuluj");
+    assert!(!window.shows(question) && window.shows("Pomiar 1"));
+    assert_eq!(window.bench.get().opened, 1);
+
+    // The results stay until a new session really begins.
+    window.bench.get().port_opens = false;
+    window.click("Połącz");
+    window.click("Usuń i połącz");
+    window.wait_for("Nie połączono: zajęty");
+    assert!(window.shows("Pomiar 1") && window.shows("Pomiar 2"));
+    assert_eq!(window.bench.get().opened, 2);
+
+    window.bench.get().port_opens = true;
+    window.bench.get().disk_fails = false;
+    window.click("Połącz");
+    window.click("Usuń i połącz");
+    window.wait_for("Gotowy");
+    assert!(!window.shows("Pomiar 1") && !window.shows("BŁĄD ZAPISU"));
+}
+
+#[test]
+fn closing_with_unsaved_results_asks_and_does_not_resume_the_measurement() {
+    let mut window = Window::with_unsaved_results("closing");
+    window.start(3);
+    window.request_close();
+    window.wait_for("Pomiary 1, 2 i 3 nie są zapisane");
+    window.click("Anuluj");
+    for _ in 0..20 {
+        window.pass();
+    }
+    assert!(!window.closed && !window.shows("nie są zapisane"));
+    assert!(window.shows("Pomiar 3, zakończony"));
+
+    window.request_close();
+    window.wait_for("nie są zapisane");
+    assert!(!window.closed);
+    window.click("Zamknij mimo to");
+    window.wait_until("closed", |window| window.closed);
+}
+
+#[test]
+fn closing_in_a_measurement_waits_until_it_is_saved() {
+    let mut window = Window::connected("saving");
+    window.start(1);
+    window.bench.get().disk_blocked = true;
+    window.request_close();
+    window.wait_for("Zapisuję…");
+    // Below five seconds of the window there is nothing to choose.
+    for _ in 0..100 {
+        window.pass();
+    }
+    assert!(!window.closed && !window.shows("Zamknij mimo to"));
+    window.bench.get().disk_blocked = false;
+    window.wait_until("closed", |window| window.closed);
+    window.harness.state_mut().close();
+    let recorded = window.read_file(1);
+    assert_eq!(recorded.results.len(), 1);
+    assert!(agrees_with_replay(&recorded));
+}
+
+#[test]
+fn operator_does_not_have_to_wait_for_a_blocked_disk() {
+    let mut window = Window::connected("blocked");
+    window.start(1);
+    window.bench.get().disk_blocked = true;
+    window.request_close();
+    window.wait_for("Zamknij mimo to");
+    window.click("Zamknij mimo to");
+    window.wait_until("closed", |window| window.closed);
+    // This would hang if it waited for the disk.
+    window.harness.state_mut().close();
+    assert!(window.bench.get().disk_blocked);
+}
+
+#[test]
+fn nothing_is_asked_when_there_is_nothing_to_lose() {
+    let mut window = Window::new("nothing");
+    window.request_close();
+    window.wait_until("closed", |window| window.closed);
+
+    let mut window = Window::connected("saved");
+    window.measure(1);
+    window.request_close();
+    window.wait_until("closed", |window| {
+        assert!(!window.shows("Zamknij mimo to"));
+        window.closed
+    });
+}
+
+#[test]
+fn silence_does_not_end_the_measurement() {
+    let mut window = Window::connected("silence");
+    window.start(1);
+    window.bench.get().device = Device::Silent;
+    window.wait_for("Brak danych od 1,");
+    assert!(window.shows(". Pomiar trwa"));
+    window.bench.get().device = Device::Sending;
+    window.wait_for("Pomiar 1 trwa");
+    window.stop(1);
+    window.click("Rozłącz");
+    window.wait_for("Sesja zapisana");
+    let recorded = window.read_file(1);
+    assert_eq!(recorded.results.len(), 1);
+    assert!(agrees_with_replay(&recorded));
+}
+
+#[test]
+fn restart_ends_the_measurement_and_the_next_one_needs_a_tare() {
+    let mut window = Window::connected("restart");
+    window.start(1);
+    {
+        let mut bench = window.bench.get();
+        bench.sequence = 0;
+        bench.device = Device::Taring;
+    }
+    window.wait_for("Odciąż i poczekaj na tarę");
+    assert!(window.shows("Pomiar 1, przerwany: restart płytki albo uszkodzona linia"));
+    assert!(window.shows("4,90 N·m przy 3000 RPM"));
+    window.harness.key_press(Key::F5);
+    window.pass();
+    assert!(!window.shows("Pomiar 2"));
+    window.bench.get().device = Device::Sending;
+    window.wait_for("Gotowy");
+    window.measure(2);
+}
+
+#[test]
+fn lost_port_keeps_the_results_and_the_next_session_has_its_own_file() {
+    let mut window = Window::connected("lost");
+    window.start(1);
+    window.bench.get().device = Device::Lost;
+    window.wait_for("Pomiar 1, przerwany: utrata połączenia");
+    window.wait_for("Sesja zapisana");
+    assert!(window.shows("4,90 N·m przy 3000 RPM"));
+    // The program does not connect on its own.
+    assert_eq!(window.bench.get().opened, 1);
+
+    window.bench.get().device = Device::Sending;
+    window.click("Połącz");
+    window.wait_for("Gotowy");
+    assert!(!window.shows("Pomiar 1"));
+    window.measure(1);
+    window.click("Rozłącz");
+    window.wait_for("Sesja zapisana");
+    for number in [1, 2] {
+        let recorded = window.read_file(number);
+        assert_eq!(recorded.results.len(), 1);
+        assert!(agrees_with_replay(&recorded));
+    }
+}
+
+#[test]
+fn measurements_without_a_file_are_marked_from_the_beginning() {
+    let mut window = Window::new("no-file");
+    window.bench.get().has_disk = false;
+    window.click("Połącz");
+    window.wait_for("BEZ ZAPISU (");
+    assert!(window.shows("dysk pełny") && !window.shows("Plik:"));
+    drop(window);
+
+    let mut window = Window::connected("no-file-measured");
+    window.click("Rozłącz");
+    window.wait_for("Sesja zapisana");
+    window.bench.get().has_disk = false;
+    window.click("Połącz");
+    window.wait_for("Gotowy");
+    window.measure(1);
+    assert!(window.shows("BEZ ZAPISU") && window.shows("niezapisany"));
+    window.click("Rozłącz");
+    window.wait_for("Rozłączono");
+    window.click("Połącz");
+    assert!(window.shows("Pomiar 1 nie jest zapisany i zniknie z ekranu. Pliku sesji nie ma."));
+}

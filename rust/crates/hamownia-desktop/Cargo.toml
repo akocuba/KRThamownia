@@ -17,5 +17,8 @@ hamownia-infrastructure = { path = "../hamownia-infrastructure" }
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "0.38.1", default-features = false, features = ["x11"] }
 
+[dev-dependencies]
+egui_kittest = "0.38.1"
+
 [lints]
 workspace = true

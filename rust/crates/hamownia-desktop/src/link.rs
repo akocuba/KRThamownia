@@ -1,10 +1,10 @@
 use crate::build::application;
-use crate::screen::describe_file_error;
+use crate::files::NewFile;
 use hamownia_infrastructure::live::{
     OperatorRequest, Phase, QUEUE_CAPACITY, SessionState, SharedState, Storage, control,
 };
 use hamownia_infrastructure::serial::Ports;
-use hamownia_infrastructure::session_file::{SessionInfo, SessionWriter};
+use hamownia_infrastructure::session_file::SessionInfo;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
@@ -14,10 +14,13 @@ use std::time::{Instant, SystemTime};
 /// The measurement thread takes them every 20 ms, so more never wait.
 const REQUEST_CAPACITY: usize = 16;
 
+pub type CreateFile = dyn Fn(&SessionInfo) -> NewFile + Send + Sync;
+
 /// A connection being made on the measurement thread.
 pub struct Attempt {
     link: Link,
-    opened: Receiver<Result<(), String>>,
+    /// Gives the path of the session file.
+    opened: Receiver<Result<PathBuf, String>>,
 }
 
 /// One session on the measurement thread, which alone owns the port.
@@ -37,21 +40,22 @@ pub enum Progress {
 }
 
 impl Attempt {
-    /// Opens the port, then creates the file.
+    /// Opens the port, then creates the file. Without the file the session goes
+    /// on, but it is not saved.
     pub fn start<P: Ports + Send + Sync + 'static>(
         ports: Arc<P>,
         port: String,
-        file: PathBuf,
+        create_file: Arc<CreateFile>,
     ) -> Self {
         let (requests, waiting) = sync_channel(REQUEST_CAPACITY);
         let (report, opened) = sync_channel(1);
         let shared = Arc::new(SharedState::default());
         let thread = {
-            let (shared, file) = (Arc::clone(&shared), file.clone());
-            thread::spawn(move || run(&*ports, &port, &file, &shared, &waiting, &report))
+            let shared = Arc::clone(&shared);
+            thread::spawn(move || run(&*ports, &port, &*create_file, &shared, &waiting, &report))
         };
         let link = Link {
-            file,
+            file: PathBuf::new(),
             shared,
             state: SessionState::default(),
             requests,
@@ -60,9 +64,12 @@ impl Attempt {
         Self { link, opened }
     }
 
-    pub fn check(self) -> Progress {
+    pub fn check(mut self) -> Progress {
         match self.opened.try_recv() {
-            Ok(Ok(())) => Progress::Connected(self.link),
+            Ok(Ok(file)) => {
+                self.link.file = file;
+                Progress::Connected(self.link)
+            }
             Ok(Err(reason)) => Progress::Failed(reason),
             Err(TryRecvError::Empty) => Progress::Waiting(self),
             Err(TryRecvError::Disconnected) => {
@@ -79,50 +86,37 @@ impl Attempt {
 fn run(
     ports: &impl Ports,
     port: &str,
-    file: &Path,
+    create_file: &CreateFile,
     shared: &SharedState,
     requests: &Receiver<OperatorRequest>,
-    report: &SyncSender<Result<(), String>>,
+    report: &SyncSender<Result<PathBuf, String>>,
 ) {
-    let opened = ports
-        .open(port)
-        .map_err(|error| error.0)
-        .and_then(|(port, info)| {
-            let connected = Instant::now();
-            let info = SessionInfo::new(application(), SystemTime::now(), Some(info));
-            let writer = SessionWriter::create(file, &info).map_err(|error| {
-                format!("nie można utworzyć pliku ({})", describe_file_error(&error))
-            })?;
-            Ok((port, connected, writer))
-        });
-    let (port, connected, writer) = match opened {
+    let (port, info) = match ports.open(port) {
         Ok(opened) => opened,
-        Err(reason) => {
+        Err(error) => {
             // Without a receiver nobody waits for the reason any more.
-            let _ = report.send(Err(reason));
+            let _ = report.send(Err(error.0));
             return;
         }
     };
-    let _ = report.send(Ok(()));
-    let storage = Storage::start(writer, QUEUE_CAPACITY);
+    let connected = Instant::now();
+    let info = SessionInfo::new(application(), SystemTime::now(), Some(info));
+    let file = create_file(&info);
+    let _ = report.send(Ok(file.path));
+    let storage = (file.writer).map(|writer| Storage::start(writer, QUEUE_CAPACITY));
     let next_request = || match requests.try_recv() {
         Ok(request) => Some(request),
         Err(TryRecvError::Empty) => None,
         // The window is gone.
         Err(TryRecvError::Disconnected) => Some(OperatorRequest::Disconnect),
     };
-    control(
-        port,
-        Ok(storage),
-        shared,
-        || connected.elapsed(),
-        next_request,
-    );
+    control(port, storage, shared, || connected.elapsed(), next_request);
 }
 
 impl Link {
-    pub fn file(&self) -> &Path {
-        &self.file
+    /// `None` when the file could not be created.
+    pub fn file(&self) -> Option<&Path> {
+        self.state.storage.has_file.then_some(&self.file)
     }
 
     pub fn state(&self) -> &SessionState {

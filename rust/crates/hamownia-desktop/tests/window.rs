@@ -5,7 +5,7 @@ use eframe::egui::{
     Context, Event, FontId, FullOutput, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape,
     pos2, vec2,
 };
-use hamownia_desktop::{App, Setup};
+use hamownia_desktop::{App, Setup, create_first_free};
 use hamownia_infrastructure::replay::replay_session;
 use hamownia_infrastructure::serial::{DevicePort, PortDescription, PortError, Ports};
 use hamownia_infrastructure::session_file::{PortInfo, Record, read_session};
@@ -97,12 +97,11 @@ impl Window {
         fs::create_dir(&directory).unwrap();
         let ended = Rc::new(RefCell::new(Vec::new()));
         let (files, reported) = (directory.clone(), Rc::clone(&ended));
-        let mut number = 0;
         let app = App::new(Setup {
             ports: FastPorts { fails },
-            next_file: Box::new(move || {
-                number += 1;
-                files.join(format!("{number}.krt"))
+            create_file: Box::new(move |info| {
+                let names = (1..).map(|number: u32| format!("{number}.krt"));
+                create_first_free(&files, names, info)
             }),
             banner: Some("DANE PRÓBNE".to_owned()),
             session_ended: Box::new(move |file: &Path| {
@@ -129,7 +128,10 @@ impl Window {
             events,
             ..RawInput::default()
         };
-        let mut output = self.context.run_ui(input, |ui| self.app.draw(ui));
+        let mut output = self.context.run_ui(input, |ui| {
+            self.app.update(ui.ctx());
+            self.app.draw(ui);
+        });
         // Nothing is painted, so the pictures of the letters are not needed.
         output.textures_delta.clear();
         self.texts = texts(&output);

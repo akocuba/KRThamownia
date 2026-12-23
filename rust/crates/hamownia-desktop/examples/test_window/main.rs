@@ -1,9 +1,13 @@
 //! The window of the operator with a simulated device. It never opens a real
-//! port. The files go to `rust/target/probne`, which is not in Git.
+//! port. Every port in the list shows one failure or none. The files go to
+//! `rust/target/probne`, which is not in Git.
 
+mod faults;
 mod port;
 
-use hamownia_desktop::Setup;
+use faults::Fault;
+use hamownia_desktop::{NewFile, Setup, create_first_free};
+use hamownia_infrastructure::session_file::SessionInfo;
 use port::TrialPorts;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,15 +17,12 @@ fn main() -> eframe::Result {
     let workspace = fs::canonicalize(&manifest).unwrap_or(manifest);
     let workspace = plain_path(workspace.parent().unwrap_or(Path::new(".")));
     let files = workspace.join("target").join("probne");
-    if let Err(error) = fs::create_dir_all(&files) {
-        eprintln!("Nie można utworzyć katalogu {}: {error}", files.display());
-    }
     hamownia_desktop::run(Setup {
         ports: TrialPorts,
-        next_file: Box::new(move || next_file(&files)),
+        create_file: Box::new(move |info| create_trial_file(&files, info)),
         banner: Some(" DANE PRÓBNE, nie ze stanowiska ".to_owned()),
         session_ended: Box::new(move |file| {
-            println!("\nSESJA ZAPISANA W PLIKU {}", file.display());
+            println!("\nKONIEC SESJI, PLIK {}", file.display());
             println!("Aby ją sprawdzić, zamknij okno, a potem skopiuj całą następną linię,");
             println!("wklej ją w tym terminalu i naciśnij Enter:\n");
             println!(
@@ -33,11 +34,11 @@ fn main() -> eframe::Result {
     })
 }
 
-/// The first free name. Existing files are never replaced.
-fn next_file(directory: &Path) -> PathBuf {
-    let names = (1..).map(|number| directory.join(format!("PROBNE {number:04}.krt")));
-    let mut free = names.skip_while(|path| path.exists());
-    free.next().unwrap_or_else(|| directory.join("PROBNE.krt"))
+fn create_trial_file(directory: &Path, info: &SessionInfo) -> NewFile {
+    let names = (1..).map(|number: u32| format!("PROBNE {number:04}.krt"));
+    let file = create_first_free(directory, names, info);
+    let port = info.port.as_ref().map_or("", |port| &port.name);
+    Fault::of_port(port).apply_to(file)
 }
 
 /// Without the Windows prefix `\\?\`, which some programs do not accept.

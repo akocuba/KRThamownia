@@ -1,6 +1,7 @@
 //! A device that restarts after the connection, tares and then repeats two runs
 //! of an engine, a weaker one and a stronger one.
 
+use crate::faults::Fault;
 use hamownia_infrastructure::serial::{BAUD_RATE, DevicePort, PortDescription, PortError, Ports};
 use hamownia_infrastructure::session_file::PortInfo;
 use std::collections::VecDeque;
@@ -17,11 +18,14 @@ const TARE_FRAMES: u32 = 10;
 /// Frames of one run together with the pauses around it, 20 s.
 const RUN_FRAMES: u32 = 100;
 
+/// Lines with their times since the connection.
+pub type Lines = Box<dyn Iterator<Item = (Duration, String)>>;
+
 pub struct TrialPorts;
 
 pub struct TrialPort {
     connected: Instant,
-    lines: Box<dyn Iterator<Item = (Duration, String)>>,
+    lines: Lines,
     /// The line that has not come yet.
     next: Option<(Duration, String)>,
     /// Bytes that did not fit in the buffer of the reader.
@@ -32,16 +36,17 @@ impl Ports for TrialPorts {
     type Port = TrialPort;
 
     fn list(&self) -> Result<Vec<PortDescription>, PortError> {
-        Ok(vec![PortDescription {
-            name: PORT_NAME.to_owned(),
+        let ports = Fault::ALL.map(|fault| PortDescription {
+            name: fault.port_name(),
             usb_id: None,
-        }])
+        });
+        Ok(ports.into())
     }
 
     fn open(&self, name: &str) -> Result<(TrialPort, PortInfo), PortError> {
         let port = TrialPort {
             connected: Instant::now(),
-            lines: Box::new(lines()),
+            lines: Fault::of_port(name).lines(),
             next: None,
             rest: VecDeque::new(),
         };
@@ -114,7 +119,7 @@ impl Read for TrialPort {
         if self.rest.is_empty() {
             let next = self.next.take().or_else(|| self.lines.next());
             let Some((at, line)) = next else {
-                return Ok(0);
+                return Err(io::ErrorKind::BrokenPipe.into());
             };
             let wait = at.saturating_sub(self.connected.elapsed());
             thread::sleep(wait.min(READ_TIMEOUT));

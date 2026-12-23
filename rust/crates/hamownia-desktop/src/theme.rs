@@ -206,6 +206,10 @@ pub struct Places {
     pub footer: Rect,
 }
 
+/// In points. Smaller letters would be hard to read, and a larger window would
+/// not fit on a screen of 1366×768 pixels scaled to 150%.
+pub const SMALLEST_WINDOW: [f32; 2] = [780.0, 440.0];
+
 pub fn unit_of(window: Rect) -> f32 {
     (window.width() / 100.0).min(window.height() / 56.25)
 }

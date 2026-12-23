@@ -9,7 +9,7 @@ use eframe::egui::{
     ViewportCommand,
 };
 use eframe::icon_data::IconDataExt;
-use hamownia_desktop::{App, Setup, create_first_free, windows_font};
+use hamownia_desktop::{App, SMALLEST_WINDOW, Setup, create_first_free, windows_font};
 use hamownia_infrastructure::serial::{DevicePort, PortDescription, PortError, Ports};
 use hamownia_infrastructure::session_file::PortInfo;
 use std::collections::VecDeque;
@@ -111,6 +111,7 @@ pub fn run(arguments: &[String]) -> Option<eframe::Result> {
         // The window must not take the keyboard from the one in use.
         viewport: ViewportBuilder::default()
             .with_inner_size(options.size.map(|side| side * scale))
+            .with_min_inner_size(SMALLEST_WINDOW.map(|side| side * scale))
             .with_active(false),
         ..eframe::NativeOptions::default()
     };

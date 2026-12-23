@@ -5,7 +5,7 @@ use eframe::egui::{
     Context, Event, FontId, FullOutput, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape,
     pos2, vec2,
 };
-use hamownia_desktop::{App, Setup, create_first_free, windows_font};
+use hamownia_desktop::{App, SMALLEST_WINDOW, Setup, create_first_free, windows_font};
 use hamownia_infrastructure::replay::replay_session;
 use hamownia_infrastructure::serial::{DevicePort, PortDescription, PortError, Ports};
 use hamownia_infrastructure::session_file::{PortInfo, Record, read_session};
@@ -332,8 +332,12 @@ fn failed_connection_is_explained_and_can_be_repeated() {
 
 #[test]
 fn every_text_fits_in_a_small_window_and_has_its_letters() {
-    let size = [1280.0, 720.0];
-    let mut window = Window::new("layout", size, false);
+    check_layout("layout", [1280.0, 720.0]);
+    check_layout("smallest", SMALLEST_WINDOW);
+}
+
+fn check_layout(name: &str, size: [f32; 2]) {
+    let mut window = Window::new(name, size, false);
     window.click("Połącz");
     window.wait_for("Gotowy");
     window.type_arm("0,5");

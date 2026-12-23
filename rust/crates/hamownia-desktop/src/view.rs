@@ -347,7 +347,7 @@ mod tests {
     use super::*;
     use crate::paint::tests::{colors_of, draw_shapes, has_ground};
     use crate::screen::{Connection, describe};
-    use crate::theme::windows_font;
+    use crate::theme::{SMALLEST_WINDOW, windows_font};
     use eframe::egui::{Pos2, Shape};
 
     /// The longest texts of every place at the same time.
@@ -406,6 +406,7 @@ mod tests {
                 [1600.0, 900.0],
                 [960.0, 540.0],
                 [910.0, 480.0],
+                SMALLEST_WINDOW,
                 [1024.0, 768.0],
                 [1920.0, 800.0],
             ] {

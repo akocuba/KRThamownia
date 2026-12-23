@@ -47,11 +47,24 @@ struct SerialStub {
 #else
 #include "../../hamownia_arduino_gotowy/hamownia_arduino_gotowy.ino"
 #endif
-int main() {
+void collect_readings(int count) {
+    for (int i = 0; i < count; ++i) { ticks += 20; ready = true; loop(); }
+}
+// A tare requested again before its end, as after a lost confirmation.
+void repeat_tare() {
+    setup();
+    collect_readings(40);
+    std::cout << "FIRST_REQUEST\n";
+    Serial.input = "t"; collect_readings(15);
+    std::cout << "SECOND_REQUEST\n";
+    Serial.input = "t"; collect_readings(40);
+}
+int main(int argc, char**) {
 #ifdef _WIN32
     // Keep the bytes as sent by the sketch, without newline translation.
     _setmode(_fileno(stdout), _O_BINARY);
 #endif
+    if (argc > 1) { repeat_tare(); return 0; }
     setup();
     ticks += 200; loop();
     Serial.input = "t"; loop();

@@ -867,7 +867,8 @@ fn later_saves_do_not_hide_an_overloaded_storage() {
         },
         Disconnect,
     ));
-    let history = run_steps(&clock, Storage::start(writer, 3), steps);
+    // Enough for everything before the Start, even if the storage thread is late.
+    let history = run_steps(&clock, Storage::start(writer, 100), steps);
     check_two_measurements_despite_a_failure(&history);
     assert!(matches!(
         history.end().storage.cause.as_deref(),

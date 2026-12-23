@@ -206,13 +206,16 @@ fn failures_of_the_device_come_in_the_second_measurement() {
     use MeasurementStatus::{ConnectionLost, DeviceRestarted, Stopped};
     for (fault, status) in [
         (Fault::Silence, Stopped),
+        (Fault::StaleLoad, Stopped),
         (Fault::Restart, DeviceRestarted),
         (Fault::LostPort, ConnectionLost),
     ] {
         let mut breaks = 0;
         let mut tares_again = false;
+        let mut load_missing = false;
         let state = measure(fault, |state| {
             breaks = state.curve.iter().filter(|point| point.starts_line).count();
+            load_missing |= state.load_missing;
             tares_again |= state.at > Duration::from_secs(31) && state.readiness.is_err();
         });
         let [first, second] = state.measurements[..] else {
@@ -227,9 +230,13 @@ fn failures_of_the_device_come_in_the_second_measurement() {
         assert!(second.samples > 20 && second.samples < first.samples);
         assert_eq!(
             breaks,
-            if fault == Fault::Silence { 2 } else { 1 },
+            match fault {
+                Fault::Silence | Fault::StaleLoad => 2,
+                _ => 1,
+            },
             "{fault:?}"
         );
+        assert_eq!(load_missing, fault == Fault::StaleLoad, "{fault:?}");
         assert_eq!(tares_again, fault != Fault::LostPort, "{fault:?}");
     }
 }

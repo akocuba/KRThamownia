@@ -28,10 +28,12 @@ pub enum Fault {
     OldFirmware,
     UnconfirmedTare,
     FailedTare,
+    StaleLoad,
+    ProgramError,
 }
 
 impl Fault {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 13] = [
         Self::None,
         Self::Silence,
         Self::Restart,
@@ -43,6 +45,8 @@ impl Fault {
         Self::OldFirmware,
         Self::UnconfirmedTare,
         Self::FailedTare,
+        Self::StaleLoad,
+        Self::ProgramError,
     ];
 
     pub fn port_name(self) -> String {
@@ -58,6 +62,8 @@ impl Fault {
             Self::OldFirmware => "stary program płytki",
             Self::UnconfirmedTare => "tara bez potwierdzenia",
             Self::FailedTare => "błąd wysyłki tary",
+            Self::StaleLoad => "brak odczytu wagi",
+            Self::ProgramError => "błąd programu",
         };
         format!("{PORT_NAME}, {fault}")
     }
@@ -78,10 +84,14 @@ impl Fault {
             | Self::NoFile
             | Self::SlowStorage
             | Self::UnconfirmedTare
-            | Self::FailedTare => Box::new(lines()),
-            Self::Silence => Box::new(
-                lines().filter(|(at, _)| !(DEVICE_FAILURE..DEVICE_FAILURE + SILENCE).contains(at)),
-            ),
+            | Self::FailedTare
+            | Self::StaleLoad => Box::new(lines()),
+            Self::Silence => Box::new(lines().filter(|(at, _)| !is_silence(*at))),
+            Self::ProgramError => {
+                Box::new(before(DEVICE_FAILURE).chain(std::iter::once_with(|| {
+                    panic!("simulated error of the program")
+                })))
+            }
             Self::Restart => {
                 // The first line was sent before the restart after the connection.
                 let again = lines().skip(1);
@@ -97,6 +107,11 @@ impl Fault {
         }
     }
 
+    /// Whether the load cell gives nothing new at this time.
+    pub fn is_load_stale(self, at: Duration) -> bool {
+        self == Self::StaleLoad && is_silence(at)
+    }
+
     pub fn apply_to(self, file: NewFile) -> NewFile {
         let writer = file.writer.and_then(|inner| match self {
             Self::NoFile => Err(disk_is_full()),
@@ -109,6 +124,10 @@ impl Fault {
         });
         NewFile { writer, ..file }
     }
+}
+
+fn is_silence(at: Duration) -> bool {
+    (DEVICE_FAILURE..DEVICE_FAILURE + SILENCE).contains(&at)
 }
 
 fn boxed(writer: impl BatchWriter + 'static) -> Box<dyn BatchWriter> {

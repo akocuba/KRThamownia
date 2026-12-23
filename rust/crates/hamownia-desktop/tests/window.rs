@@ -267,6 +267,10 @@ fn two_measurements_are_made_with_buttons_and_keys() {
         assert!(window.shows(&format!("próbki: {}", result.samples.len())));
     }
 
+    // Otherwise this could be the second click of a double one.
+    for _ in 0..20 {
+        window.draw(Vec::new());
+    }
     // The arm length stays for the next session, which has its own file.
     window.click("Połącz");
     window.wait_for("Gotowy");

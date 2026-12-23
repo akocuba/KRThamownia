@@ -81,6 +81,9 @@ impl TrialDevice {
             self.zero = 0.0;
             return describe(frame, "TARING", 0.0);
         }
+        if self.fault.is_load_stale(at) {
+            return describe(frame, "STALE", 0.0);
+        }
         let drifts = self.fault == Fault::None && at >= DRIFT_START;
         let load = frame.load + if drifts { DRIFT } else { 0.0 };
         let confirmation = match self.tare {

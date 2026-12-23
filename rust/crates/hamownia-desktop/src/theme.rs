@@ -159,6 +159,8 @@ fn apply_style(ctx: &Context, unit: f32) {
         style.spacing.button_padding = vec2(0.8, 0.3) * unit;
         style.spacing.interact_size.y = 2.4 * unit;
         style.spacing.icon_width = 1.2 * unit;
+        // An open list may be taller than the usual limit of egui.
+        style.spacing.default_area_size.y = 45.0 * unit;
         // Always seen, because it tells that there are more measurements.
         style.spacing.scroll.dormant_handle_opacity = 0.7;
         style.spacing.scroll.dormant_background_opacity = 0.3;

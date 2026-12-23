@@ -9,8 +9,8 @@ use crate::theme::{
 };
 use crate::view::{draw_maxima, draw_numbers, draw_rows, draw_status, draw_storage};
 use eframe::egui::{
-    self, Align, Align2, Color32, ComboBox, Context, Frame, Id, Key, Layout, Modal, Rect, RichText,
-    Stroke, TextEdit, Ui, UiBuilder, ViewportCommand, pos2, vec2,
+    self, Align, Align2, Color32, ComboBox, Context, Frame, Id, Key, Layout, Modal, PointerButton,
+    Rect, RichText, Stroke, TextEdit, Ui, UiBuilder, ViewportCommand, pos2, vec2,
 };
 use hamownia_core::Meters;
 use hamownia_infrastructure::live::OperatorRequest;
@@ -121,12 +121,13 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
         if !self.look.prepare(ui.ctx(), places.unit) {
             return;
         }
+        // The field for the arm comes before every Start, which uses its text.
+        let screen = self.describe();
+        self.draw_footer(ui, &places, &screen);
         let screen = self.describe();
         if !self.confirms_reconnection && self.closing == Closing::NotRequested {
             self.handle_keys(ui.ctx(), &screen);
         }
-        // The field for the arm comes before Start, which uses its text.
-        self.draw_footer(ui, &places, &screen);
         self.draw_header(ui, &places, &screen);
         draw_numbers(ui, &places, &screen);
         self.draw_measurements(ui, &places, &screen);
@@ -218,13 +219,16 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
     }
 
     fn describe_unsaved(&self) -> Option<String> {
-        describe_unsaved(self.link.as_ref()?.state())
+        describe_unsaved(self.link.as_ref()?.state(), self.broken)
     }
 
     fn describe(&self) -> Screen {
         let state = self.link.as_ref().map(Link::state);
         let connection = match state {
-            _ if self.attempt.is_some() => Connection::Connecting(state),
+            previous if self.attempt.is_some() => Connection::Connecting {
+                previous,
+                broken: self.broken,
+            },
             None => Connection::None,
             Some(state) if self.broken => Connection::Broken(state),
             Some(state) => Connection::Session(state),
@@ -306,7 +310,8 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
             Closing::NotRequested | Closing::Allowed { .. } => {}
             Closing::Saving { since } => {
                 let late = ctx.input(|input| input.time) - since >= CLOSING_WAIT;
-                if draw_saving(ctx, u, late) {
+                let lost = self.describe_unsaved().filter(|_| late);
+                if draw_saving(ctx, u, late, lost.as_deref()) {
                     self.allow_closing(ctx, false);
                 }
             }
@@ -394,7 +399,7 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
                 .width(11.0 * u)
                 .truncate()
                 // No port may hide below the edge of the list.
-                .height(36.0 * u)
+                .height(43.0 * u)
                 .selected_text(selected.to_owned())
                 .show_ui(ui, |ui| {
                     for port in self.listed.iter().flatten() {
@@ -404,6 +409,9 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
                 });
             ports.response.labelled_by(label);
         });
+        // The second click of a double one must not reverse the first.
+        let double =
+            ui.input(|input| (input.pointer).button_double_clicked(PointerButton::Primary));
         let mut button = |label, enabled| {
             let (_, place) = ui.allocate_space(vec2(7.4, 2.6) * u);
             let button = Button {
@@ -420,10 +428,10 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
         }
         // Only one of the two is ever possible, so they share one place.
         if screen.can_disconnect {
-            if button("Rozłącz", true) {
+            if button("Rozłącz", true) && !double {
                 self.send(OperatorRequest::Disconnect);
             }
-        } else if button("Połącz", screen.can_connect && self.port.is_some()) {
+        } else if button("Połącz", screen.can_connect && self.port.is_some()) && !double {
             if self.describe_unsaved().is_some() {
                 self.confirms_reconnection = true;
             } else {
@@ -560,8 +568,9 @@ fn ask(ctx: &Context, u: f32, text: &str, accept: &str) -> Option<Answer> {
     shown.inner
 }
 
-/// Returns whether the operator does not want to wait any longer.
-fn draw_saving(ctx: &Context, u: f32, late: bool) -> bool {
+/// `lost` names the results that are not in the file yet. Returns whether the
+/// operator does not want to wait any longer.
+fn draw_saving(ctx: &Context, u: f32, late: bool, lost: Option<&str>) -> bool {
     let shown = Modal::new(Id::unique("saving"))
         .frame(frame_question(u))
         .show(ctx, |ui| {
@@ -571,8 +580,10 @@ fn draw_saving(ctx: &Context, u: f32, late: bool) -> bool {
                 return false;
             }
             ui.add_space(0.6 * u);
-            let text = "Dane, które jeszcze czekają na zapis, przepadną po zamknięciu.";
-            ui.label(RichText::new(text).font(regular(1.6 * u)));
+            let waiting = "Dane, które jeszcze czekają na zapis, przepadną po zamknięciu.";
+            for text in lost.into_iter().chain([waiting]) {
+                ui.label(RichText::new(text).font(regular(1.6 * u)));
+            }
             ui.add_space(1.6 * u);
             put_answer(ui, u, "Zamknij mimo to", paint::Look::Outlined)
         });
@@ -602,6 +613,8 @@ fn put_answer(ui: &mut Ui, u: f32, label: &str, look: paint::Look) -> bool {
 mod tests {
     use super::*;
     use crate::paint::tests::{colors_of, draw_shapes};
+    use crate::theme::{SMALLEST_WINDOW, windows_font};
+    use eframe::egui::{Pos2, Shape};
 
     #[test]
     fn answer_that_loses_nothing_stands_out() {
@@ -611,5 +624,35 @@ mod tests {
         // Dark letters are only on the filled button.
         assert_eq!(colors_of(&shapes, "Anuluj"), [PANEL]);
         assert_eq!(colors_of(&shapes, "Usuń i połącz"), [TEXT]);
+    }
+
+    #[test]
+    fn longest_questions_fit_in_the_smallest_window() {
+        let lost = "Pomiary 10, 11 i 12 nie są zapisane i znikną z ekranu. W pliku są \
+                    surowe dane co najmniej do 1234,5 s, ale bez wyniku pomiaru 12.";
+        let window = Rect::from_min_size(Pos2::ZERO, SMALLEST_WINDOW.into());
+        for font in [windows_font(), None] {
+            for saving in [false, true] {
+                let shapes = draw_shapes(SMALLEST_WINDOW, font.clone(), |ui, u| {
+                    if saving {
+                        draw_saving(ui.ctx(), u, true, Some(lost));
+                    } else {
+                        ask(ui.ctx(), u, lost, "Usuń i połącz");
+                    }
+                });
+                let mut texts = 0;
+                for shape in shapes {
+                    if let Shape::Text(text) = shape {
+                        texts += 1;
+                        let place = text.visual_bounding_rect();
+                        assert!(
+                            !text.galley.elided && window.contains_rect(place),
+                            "{place:?}"
+                        );
+                    }
+                }
+                assert!(texts >= 3, "{texts}");
+            }
+        }
     }
 }

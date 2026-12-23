@@ -441,6 +441,59 @@ mod tests {
         }
     }
 
+    /// The letters that are really drawn.
+    fn read(galley: &Galley) -> String {
+        let glyphs = galley.rows.iter().flat_map(|row| &row.glyphs);
+        glyphs.map(|glyph| glyph.chr).collect()
+    }
+
+    #[test]
+    fn long_explanation_of_the_system_loses_only_its_end() {
+        let system = "Proces nie może uzyskać dostępu do pliku, ponieważ jest on używany \
+                      przez inny proces. (os error 32)";
+        let mut screen = longest();
+        let failed = format!("BŁĄD ZAPISU. W pliku dane do 1234,5 s ({system})");
+        let without = format!("BEZ ZAPISU ({system})");
+        let problem = format!("Nie połączono: {system}");
+        for font in [windows_font(), None] {
+            for size in [[1280.0, 720.0], SMALLEST_WINDOW] {
+                for (storage, kept) in [
+                    (&failed, "BŁĄD ZAPISU. W pliku dane do 1234,5 s"),
+                    (&without, "BEZ ZAPISU (Proces nie może"),
+                ] {
+                    let places = Places::new(Rect::from_min_size(Pos2::ZERO, size.into()));
+                    let storage_place = (places.footer).with_min_x(
+                        places.footer.left() + 52.0 * places.unit, //
+                    );
+                    screen.storage = Some(Message {
+                        tone: Tone::Error,
+                        text: storage.clone(),
+                    });
+                    let shapes = draw_shapes(size, font.clone(), |ui, _| {
+                        draw_status(ui, &places, &screen, &[&problem]);
+                        if let Some(storage) = &screen.storage {
+                            draw_storage(ui, storage_place, places.unit, storage, None);
+                        }
+                    });
+                    let mut shown = Vec::new();
+                    for shape in &shapes {
+                        if let Shape::Text(text) = shape {
+                            let place = text.visual_bounding_rect();
+                            let parts = [places.status, storage_place];
+                            let inside = parts.map(|part| part.expand(1.0).contains_rect(place));
+                            assert!(inside.contains(&true), "{font:?} {size:?} {place:?}");
+                            shown.push(read(&text.galley));
+                        }
+                    }
+                    for kept in [kept, "Nie połączono: Proces nie może"] {
+                        let found = shown.iter().any(|text| text.starts_with(kept));
+                        assert!(found, "{font:?} {size:?}: {kept}, {shown:?}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn colors_tell_a_failure_from_a_correct_state() {
         let draw = |tone, text: &str, file: Option<&Path>| {

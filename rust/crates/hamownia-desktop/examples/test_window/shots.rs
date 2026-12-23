@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 pub const USAGE: &str = "zrzuty KATALOG SCENA [1280x720] [skala=1.25] [czcionka-zastepcza]";
 
 /// Every scene saves one or more moments.
-pub const SCENES: &str = "przebieg cisza awaria laczenie nieudane tara tara-bez-potwierdzenia \
+pub const SCENES: &str = "przebieg cisza odczyt awaria awaria-programu laczenie nieudane tara tara-bez-potwierdzenia \
     tara-niewyslana bez-pliku stary-program brak-danych utrata rozlaczenie skala wiele ramie \
     lista pytania zapisuje fokus";
 
@@ -211,6 +211,22 @@ fn choose_scene(name: &str) -> Option<Scene> {
             second_run(vec![
                 (35.0, Save("cisza-w-pomiarze")),
                 (39.0, Save("po-ciszy")),
+            ]),
+        ),
+        "odczyt" => failing(
+            Fault::StaleLoad,
+            second_run(vec![
+                (33.5, Save("brak-odczytu-w-pomiarze")),
+                (34.0, stop()),
+                (35.0, Save("niegotowy-brak-odczytu")),
+            ]),
+        ),
+        "awaria-programu" => failing(
+            Fault::ProgramError,
+            second_run(vec![
+                (33.0, Save("awaria-programu")),
+                (33.5, Choose("Połącz")),
+                (34.5, Save("pytanie-po-awarii-programu")),
             ]),
         ),
         // The longest state of the device together with the failure of the disk.

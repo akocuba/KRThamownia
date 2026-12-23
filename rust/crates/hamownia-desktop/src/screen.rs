@@ -20,7 +20,11 @@ const RESTARTED: &str = "przerwany: restart płytki albo uszkodzona linia";
 pub enum Connection<'a> {
     None,
     /// A failed attempt does not clear the previous session from the screen.
-    Connecting(Option<&'a SessionState>),
+    Connecting {
+        previous: Option<&'a SessionState>,
+        /// Whether it ended because of an error in the program.
+        broken: bool,
+    },
     Session(&'a SessionState),
     /// The measurement thread ended because of an error in the program.
     Broken(&'a SessionState),
@@ -89,10 +93,11 @@ pub struct Row {
 
 /// `arm` is what the operator has typed, if it is a correct length.
 pub fn describe(connection: Connection<'_>, arm: Option<Meters>) -> Screen {
-    let state = match connection {
-        Connection::None => None,
-        Connection::Connecting(state) => state,
-        Connection::Session(state) | Connection::Broken(state) => Some(state),
+    let (state, broken) = match connection {
+        Connection::None => (None, false),
+        Connection::Connecting { previous, broken } => (previous, broken),
+        Connection::Session(state) => (Some(state), false),
+        Connection::Broken(state) => (Some(state), true),
     };
     let connected = match connection {
         Connection::Session(state) if state.phase == Phase::Connected => Some(state),
@@ -100,7 +105,6 @@ pub fn describe(connection: Connection<'_>, arm: Option<Meters>) -> Screen {
     };
     let active = connected.and_then(SessionState::active_measurement);
     let ready = connected.is_some_and(|state| state.readiness.is_ok());
-    let broken = matches!(connection, Connection::Broken(_));
     let number = |indication: fn(&SessionState) -> Indication, decimals| {
         let mut indication = state.map(indication).unwrap_or_default();
         if broken {
@@ -113,10 +117,11 @@ pub fn describe(connection: Connection<'_>, arm: Option<Meters>) -> Screen {
         failed_request: connected
             .and_then(|state| state.failed_request)
             .map(describe_failed_request),
-        storage: state.filter(|_| !broken).map(describe_storage),
+        // Nobody knows any more whether the saving works.
+        storage: (state.filter(|state| !broken || state.storage.failed)).map(describe_storage),
         can_connect: match connection {
             Connection::None | Connection::Broken(_) => true,
-            Connection::Connecting(_) => false,
+            Connection::Connecting { .. } => false,
             Connection::Session(state) => matches!(state.phase, Phase::Closed(_)),
         },
         can_disconnect: connected.is_some(),
@@ -130,10 +135,11 @@ pub fn describe(connection: Connection<'_>, arm: Option<Meters>) -> Screen {
         arm: state
             .and_then(|state| state.arm)
             .map(|arm| format!("ramię {} m", decimal(arm.value()))),
-        maxima: state.and_then(|state| state.measurements.last().map(describe_maxima)),
+        maxima: (state.and_then(|state| state.measurements.last()))
+            .map(|measurement| describe_maxima(measurement, broken)),
         measurements: state.map_or_else(Vec::new, |state| {
             let rows = state.measurements.iter();
-            rows.map(|measurement| describe_row(state, measurement))
+            rows.map(|measurement| describe_row(state, measurement, broken))
                 .collect()
         }),
     }
@@ -142,7 +148,7 @@ pub fn describe(connection: Connection<'_>, arm: Option<Meters>) -> Screen {
 fn describe_status(connection: Connection<'_>) -> Message {
     let state = match connection {
         Connection::None => return Message::new(Tone::Plain, "Wybierz port i kliknij Połącz"),
-        Connection::Connecting(_) => return Message::new(Tone::Plain, "Łączę…"),
+        Connection::Connecting { .. } => return Message::new(Tone::Plain, "Łączę…"),
         Connection::Broken(_) => {
             return Message::new(Tone::Error, "Błąd wewnętrzny programu, sesja przerwana");
         }
@@ -153,9 +159,14 @@ fn describe_status(connection: Connection<'_>) -> Message {
     {
         return message;
     }
-    let interrupted = (state.measurements.last())
-        .is_some_and(|last| last.status == MeasurementStatus::DeviceRestarted);
+    let interrupted = !state.was_ready_again
+        && (state.measurements.last())
+            .is_some_and(|last| last.status == MeasurementStatus::DeviceRestarted);
     match (state.phase, state.active_measurement(), state.readiness) {
+        (Phase::Connected, Some(active), _) if state.load_missing => Message::new(
+            Tone::Warning,
+            format!("Pomiar {} trwa, brak odczytu wagi", active.number),
+        ),
         (Phase::Connected, Some(active), _) => {
             Message::new(Tone::Good, format!("Pomiar {} trwa", active.number))
         }
@@ -273,9 +284,11 @@ fn describe_storage(state: &SessionState) -> Message {
 }
 
 /// Names the results that would disappear with this session. `None` when there
-/// are no such results.
-pub fn describe_unsaved(state: &SessionState) -> Option<String> {
-    let numbers = state.unsaved_measurements();
+/// are no such results. `broken` means the same as [`Connection::Broken`].
+pub fn describe_unsaved(state: &SessionState, broken: bool) -> Option<String> {
+    // Nobody will end this measurement and save its result any more.
+    let abandoned = (state.active_measurement()).filter(|last| broken && last.samples > 0);
+    let numbers = state.unsaved_measurements().chain(abandoned);
     let numbers: Vec<_> = numbers.map(|unsaved| unsaved.number.to_string()).collect();
     let (last, others) = numbers.split_last()?;
     let results = if others.is_empty() {
@@ -284,13 +297,15 @@ pub fn describe_unsaved(state: &SessionState) -> Option<String> {
         let others = others.join(", ");
         format!("Pomiary {others} i {last} nie są zapisane i znikną z ekranu.")
     };
-    let file = if state.storage.has_file {
-        format!(
-            "W pliku są dane do {} s.",
-            tenths(state.storage.saved_until)
-        )
-    } else {
-        "Pliku sesji nie ma.".to_owned()
+    let saved = tenths(state.storage.saved_until);
+    let file = match abandoned {
+        _ if !state.storage.has_file => "Pliku sesji nie ma.".to_owned(),
+        // The storage has still saved what waited for it.
+        Some(abandoned) if !state.storage.failed => format!(
+            "W pliku są surowe dane co najmniej do {saved} s, ale bez wyniku pomiaru {}.",
+            abandoned.number
+        ),
+        _ => format!("W pliku są dane do {saved} s."),
     };
     Some(format!("{results} {file}"))
 }
@@ -328,8 +343,9 @@ fn describe_number(indication: Indication, decimals: usize) -> Number {
     }
 }
 
-fn describe_maxima(measurement: &MeasurementSummary) -> Maxima {
+fn describe_maxima(measurement: &MeasurementSummary, broken: bool) -> Maxima {
     let status = match measurement.status {
+        MeasurementStatus::Active if broken => "przerwany: błąd programu",
         MeasurementStatus::Active => "trwa",
         MeasurementStatus::Stopped => "zakończony",
         MeasurementStatus::ConnectionLost => "przerwany: utrata połączenia",
@@ -342,12 +358,13 @@ fn describe_maxima(measurement: &MeasurementSummary) -> Maxima {
     }
 }
 
-fn describe_row(state: &SessionState, measurement: &MeasurementSummary) -> Row {
-    let saved = if measurement.status == MeasurementStatus::Active {
+fn describe_row(state: &SessionState, measurement: &MeasurementSummary, broken: bool) -> Row {
+    let active = measurement.status == MeasurementStatus::Active;
+    let saved = if active && !broken {
         Message::new(Tone::Plain, "trwa")
     } else if state.is_saved(measurement) {
         Message::new(Tone::Good, "zapisany")
-    } else if state.storage.failed {
+    } else if active || state.storage.failed {
         Message::new(Tone::Error, "niezapisany")
     } else {
         Message::new(Tone::Plain, "czeka na zapis")
@@ -481,7 +498,10 @@ mod tests {
         assert!(describe(Connection::Session(&state), None).can_tare);
         for connection in [
             Connection::None,
-            Connection::Connecting(Some(&state)),
+            Connection::Connecting {
+                previous: Some(&state),
+                broken: false,
+            },
             Connection::Broken(&state),
         ] {
             assert!(!describe(connection, state.arm).can_tare, "{connection:?}");
@@ -618,6 +638,59 @@ mod tests {
     }
 
     #[test]
+    fn error_of_the_program_leaves_the_measurement_without_a_result() {
+        let measurements = vec![
+            measurement(1, MeasurementStatus::Stopped),
+            measurement(2, MeasurementStatus::Active),
+        ];
+        let mut state = SessionState {
+            measurements,
+            ..ready()
+        };
+        state.storage.saved_measurements = 1;
+        state.storage.saved_until = Duration::from_millis(41_050);
+        // Also while the operator already connects again.
+        let connecting = Connection::Connecting {
+            previous: Some(&state),
+            broken: true,
+        };
+        for connection in [Connection::Broken(&state), connecting] {
+            let screen = describe(connection, state.arm);
+            let title = "Pomiar 2, przerwany: błąd programu";
+            assert_eq!(screen.maxima.unwrap().title, title);
+            assert_eq!(screen.measurements[0].saved.text, "zapisany");
+            let unsaved = message(Tone::Error, "niezapisany");
+            assert_eq!(screen.measurements[1].saved, unsaved);
+            // It may no longer be true that the saving works.
+            assert_eq!(screen.storage, None);
+        }
+        let lost = "Pomiar 2 nie jest zapisany i zniknie z ekranu.";
+        let question = |state: &SessionState| describe_unsaved(state, true).unwrap();
+        assert_eq!(
+            question(&state),
+            format!(
+                "{lost} W pliku są surowe dane co najmniej do 41,0 s, ale bez wyniku pomiaru 2."
+            )
+        );
+        assert_eq!(describe_unsaved(&state, false), None);
+
+        state.storage.failed = true;
+        let shown = describe(Connection::Broken(&state), state.arm).storage;
+        let text = "BŁĄD ZAPISU. W pliku dane do 41,0 s";
+        assert_eq!(shown, Some(message(Tone::Error, text)));
+        assert_eq!(
+            question(&state),
+            format!("{lost} W pliku są dane do 41,0 s.")
+        );
+
+        state.storage.has_file = false;
+        assert_eq!(question(&state), format!("{lost} Pliku sesji nie ma."));
+
+        state.measurements[1].samples = 0;
+        assert_eq!(describe_unsaved(&state, true), None);
+    }
+
+    #[test]
     fn storage_tells_what_is_really_in_the_file() {
         let seconds = |tenths: u64| Some(Duration::from_millis(100 * tenths));
         for (waiting, tone, text) in [
@@ -711,6 +784,22 @@ mod tests {
     }
 
     #[test]
+    fn missing_load_is_a_warning_only_in_a_measurement_with_data() {
+        let mut state = SessionState {
+            measurements: vec![measurement(1, MeasurementStatus::Active)],
+            load_missing: true,
+            ..ready()
+        };
+        let screen = describe_session(&state);
+        let missing = message(Tone::Warning, "Pomiar 1 trwa, brak odczytu wagi");
+        assert_eq!(screen.status, missing);
+        assert!(screen.can_stop);
+        state.silent = true;
+        let text = describe_session(&state).status.text;
+        assert!(text.starts_with("Brak danych od"), "{text}");
+    }
+
+    #[test]
     fn restart_explains_the_interruption_and_what_to_do() {
         let mut state = ready();
         state.measurements = vec![measurement(1, MeasurementStatus::DeviceRestarted)];
@@ -774,12 +863,12 @@ mod tests {
         ] {
             state.measurements = measurements;
             state.storage.saved_measurements = saved;
-            assert_eq!(describe_unsaved(&state).as_deref(), expected);
+            assert_eq!(describe_unsaved(&state, false).as_deref(), expected);
         }
         state.measurements = vec![stopped(1), stopped(2), empty, stopped(4)];
         state.storage = StorageState::default();
         assert_eq!(
-            describe_unsaved(&state).unwrap(),
+            describe_unsaved(&state, false).unwrap(),
             "Pomiary 1, 2 i 4 nie są zapisane i znikną z ekranu. Pliku sesji nie ma."
         );
     }
@@ -800,7 +889,13 @@ mod tests {
         assert!(describe(Connection::None, None).can_connect);
         // The previous results stay visible during another attempt.
         state.measurements = vec![measurement(1, MeasurementStatus::Stopped)];
-        let screen = describe(Connection::Connecting(Some(&state)), None);
+        let screen = describe(
+            Connection::Connecting {
+                previous: Some(&state),
+                broken: false,
+            },
+            None,
+        );
         assert!(!screen.can_connect && !screen.can_disconnect);
         assert_eq!(screen.measurements.len(), 1);
     }

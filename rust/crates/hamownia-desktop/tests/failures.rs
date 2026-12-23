@@ -2,7 +2,9 @@
 #![cfg(test)]
 
 use eframe::egui::accesskit::Role;
-use eframe::egui::{Id, Key, Ui, ViewportCommand, ViewportEvent, ViewportId, vec2};
+use eframe::egui::{
+    Event, Id, Key, Modifiers, Ui, ViewportCommand, ViewportEvent, ViewportId, vec2,
+};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use hamownia_desktop::{App, NewFile, Setup, create_first_free, windows_font};
@@ -15,7 +17,7 @@ use hamownia_infrastructure::session_file::{
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -24,13 +26,19 @@ const HANG_GUARD: Duration = Duration::from_secs(30);
 const CLEANING: Duration = Duration::from_secs(2);
 /// Time of the window in one pass, in seconds.
 const PASS: f32 = 0.01;
+/// A little more than the longest double click, in seconds of the window.
+const SEPARATE_CLICKS: f64 = 0.35;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Device {
     Sending,
     Taring,
+    /// Without a fresh reading of the load cell.
+    Stale,
     Silent,
     Lost,
+    /// Reading from it is an error of the program.
+    Crashing,
 }
 
 /// What the test changes while the window runs.
@@ -53,7 +61,7 @@ struct Shared(Arc<Mutex<Bench>>);
 
 impl Shared {
     fn get(&self) -> MutexGuard<'_, Bench> {
-        self.0.lock().unwrap()
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -95,8 +103,14 @@ impl Read for Shared {
         let state = match bench.device {
             Device::Sending => "OK",
             Device::Taring => "TARING",
+            Device::Stale => "STALE",
             Device::Silent => return Err(io::ErrorKind::TimedOut.into()),
             Device::Lost => return Err(io::ErrorKind::BrokenPipe.into()),
+            Device::Crashing => {
+                // The window still needs the bench.
+                drop(bench);
+                panic!("simulated error of the program");
+            }
         };
         bench.sequence += 1;
         let (sequence, ms) = (bench.sequence, 10 * bench.sequence);
@@ -161,6 +175,8 @@ struct Window {
     directory: PathBuf,
     close_requested: bool,
     closed: bool,
+    /// In seconds of the window.
+    clicked_at: f64,
 }
 
 impl Window {
@@ -214,6 +230,7 @@ impl Window {
             directory,
             close_requested: false,
             closed: false,
+            clicked_at: f64::NEG_INFINITY,
         }
     }
 
@@ -265,11 +282,46 @@ impl Window {
         self.wait_until(part, |window| window.shows(part));
     }
 
+    /// A click of its own, never the second one of a double click.
     fn click(&mut self, label: &str) {
+        while self.time() < self.clicked_at + SEPARATE_CLICKS {
+            self.pass();
+        }
+        self.click_at_once(label);
+    }
+
+    /// Enough for a request to show its effect, or that it had none.
+    fn wait_a_moment(&mut self) {
+        for _ in 0..20 {
+            self.pass();
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn click_at_once(&mut self, label: &str) {
         // A question moves to its place in the pass after it appears.
         self.pass();
         self.harness.get_by_label(label).click();
         self.pass();
+        self.pass();
+        self.clicked_at = self.time();
+    }
+
+    fn time(&self) -> f64 {
+        self.harness.ctx.input(|input| input.time)
+    }
+
+    /// Both come in one pass, as in a window that draws slowly.
+    fn type_and_start(&mut self, text: &str) {
+        let key = Event::Key {
+            key: Key::F5,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let events = [Event::Text(text.to_owned()), key];
+        self.harness.input_mut().events.extend(events);
         self.pass();
     }
 
@@ -581,4 +633,161 @@ fn buttons_work_with_tab_and_enter() {
     });
     window.harness.key_press(Key::Enter);
     window.wait_for("Pomiar 1 trwa");
+}
+
+#[test]
+fn error_of_the_program_does_not_remove_the_measurement_without_consent() {
+    let question = "Pomiar 1 nie jest zapisany i zniknie z ekranu. W pliku są surowe dane";
+    let mut window = Window::connected("crash");
+    window.start(1);
+    window.bench.get().device = Device::Crashing;
+    window.wait_for("Błąd wewnętrzny programu, sesja przerwana");
+    assert!(window.shows("Pomiar 1, przerwany: błąd programu"));
+    assert!(window.shows("niezapisany") && window.shows("4,90 N·m przy 3000 RPM"));
+
+    window.click("Połącz");
+    assert!(window.shows(question) && window.shows("bez wyniku pomiaru 1"));
+    window.click("Anuluj");
+    assert_eq!(window.bench.get().opened, 1);
+
+    // The file has what the question says.
+    let recorded = window.read_file(1);
+    assert!(recorded.results.is_empty());
+    let replayed = replay_session(&recorded);
+    assert!(!replayed.session().measurements()[0].samples().is_empty());
+
+    window.click("Połącz");
+    window.bench.get().port_opens = false;
+    let bench = window.bench.clone();
+    let opening = bench.get();
+    window.click("Usuń i połącz");
+    assert!(window.shows("Łączę…") && window.shows("Pomiar 1, przerwany: błąd programu"));
+    drop(opening);
+    window.wait_for("Nie połączono: zajęty");
+
+    window.request_close();
+    window.wait_for(question);
+    assert!(!window.closed);
+    window.click("Zamknij mimo to");
+    window.wait_until("closed", |window| window.closed);
+}
+
+#[test]
+fn error_of_the_program_does_not_hide_an_earlier_failure_of_the_disk() {
+    let mut window = Window::with_unsaved_results("crash-and-disk");
+    window.start(3);
+    window.bench.get().device = Device::Crashing;
+    window.wait_for("Błąd wewnętrzny programu, sesja przerwana");
+    assert!(window.shows("BŁĄD ZAPISU. W pliku dane do"));
+    window.click("Połącz");
+    assert!(window.shows("Pomiary 1, 2 i 3 nie są zapisane i znikną z ekranu."));
+}
+
+#[test]
+fn start_uses_the_arm_typed_at_the_same_moment() {
+    let mut window = Window::connected("arm-and-start");
+    window.type_and_start("5");
+    window.wait_for("Pomiar 1 trwa");
+    window.wait_for("5,39 N·m przy 3000 RPM");
+    window.stop(1);
+    window.click("Rozłącz");
+    window.wait_for("Sesja zapisana");
+    let recorded = window.read_file(1);
+    assert!(agrees_with_replay(&recorded));
+    let replayed = replay_session(&recorded);
+    let arm = replayed.session().measurements()[0].arm();
+    assert_eq!(arm.value(), 0.55);
+}
+
+#[test]
+fn arm_spoiled_at_the_moment_of_the_start_prevents_it() {
+    let mut window = Window::connected("spoiled-arm");
+    // Now the session itself has a correct length and would accept a Start.
+    window.measure(1);
+    window.harness.get_by_role(Role::TextInput).click();
+    window.wait_a_moment();
+    window.type_and_start("x");
+    window.wait_a_moment();
+    assert!(window.shows("Podaj ramię w metrach") && window.shows("Gotowy"));
+    assert!(!window.shows("Pomiar 2"));
+}
+
+#[test]
+fn restart_is_not_blamed_for_what_happens_after_the_device_is_ready_again() {
+    let mut window = Window::connected("after-restart");
+    window.start(1);
+    {
+        let mut bench = window.bench.get();
+        bench.sequence = 0;
+        bench.device = Device::Taring;
+    }
+    window.wait_for("Pomiar przerwany: restart płytki");
+    window.bench.get().device = Device::Sending;
+    window.wait_for("Gotowy");
+    window.bench.get().device = Device::Stale;
+    window.wait_until("not ready", |window| !window.shows("Gotowy"));
+    assert!(window.shows("Niegotowy: nie ma świeżego odczytu wagi"));
+    assert!(!window.shows("Pomiar przerwany"));
+    // The measurement itself keeps its reason.
+    assert!(window.shows("Pomiar 1, przerwany: restart płytki"));
+}
+
+#[test]
+fn missing_load_is_shown_in_the_measurement_and_does_not_end_it() {
+    let missing = "Pomiar 1 trwa, brak odczytu wagi";
+    let mut window = Window::connected("stale");
+    window.start(1);
+    window.bench.get().device = Device::Stale;
+    window.wait_for(missing);
+    window.bench.get().device = Device::Sending;
+    window.wait_until("load", |window| !window.shows(missing));
+    assert!(window.shows("Pomiar 1 trwa"));
+    window.bench.get().device = Device::Stale;
+    window.wait_for(missing);
+    window.stop(1);
+    assert!(!window.shows(missing));
+}
+
+#[test]
+fn second_click_of_a_double_one_does_not_reverse_the_first() {
+    let mut window = Window::connected("double-click");
+    window.click("Rozłącz");
+    let started = Instant::now();
+    // Few passes, so that little time of the window goes by.
+    while !window.shows("Rozłączono") {
+        assert!(started.elapsed() < HANG_GUARD);
+        thread::sleep(Duration::from_millis(100));
+        window.pass();
+    }
+    assert!(window.time() < window.clicked_at + 0.2);
+    window.click_at_once("Połącz");
+    window.wait_a_moment();
+    assert_eq!(window.bench.get().opened, 1);
+    assert!(window.shows("Rozłączono"));
+
+    // The same while the session begins.
+    window.click("Połącz");
+    let started = Instant::now();
+    while window.harness.query_by_label("Rozłącz").is_none() {
+        assert!(started.elapsed() < HANG_GUARD);
+        thread::sleep(Duration::from_millis(100));
+        window.pass();
+    }
+    assert!(window.time() < window.clicked_at + 0.2);
+    window.click_at_once("Rozłącz");
+    window.wait_a_moment();
+    assert!(!window.shows("Rozłączono"));
+    window.wait_for("Gotowy");
+    assert_eq!(window.bench.get().opened, 2);
+}
+
+#[test]
+fn closing_without_the_disk_names_the_results_that_will_be_lost() {
+    let mut window = Window::connected("named-loss");
+    window.bench.get().disk_blocked = true;
+    window.measure(1);
+    window.request_close();
+    window.wait_for("Zamknij mimo to");
+    assert!(window.shows("Pomiar 1 nie jest zapisany i zniknie z ekranu."));
+    assert!(window.shows("Dane, które jeszcze czekają na zapis"));
 }

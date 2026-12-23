@@ -1,13 +1,28 @@
 [licenses]
 # Only licenses required by the current dependency tree. Review every addition.
-allow = ["MIT"]
-# Unicode character tables used only while compiling the derive macros of clap
-# and serde. The built programs do not contain them.
+# Apache-2.0 comes with the window library. Like MIT it allows any use, but the
+# text of the license and the notices must accompany the program.
+allow = ["MIT", "Apache-2.0"]
 # The licence of serialport covers its own files only. Changes to them would have
 # to be published.
+# Unicode-3.0 covers tables of characters. Those in unicode-ident serve only the
+# derive macros during the compilation and are not in the built programs.
+# Zlib, ISC and Unicode-3.0 ask only for keeping their notices.
+# OFL-1.1 and Ubuntu-font-1.0 cover the letters built into the window. They may be
+# distributed with a program, but not sold on their own or changed under the same
+# name.
 exceptions = [
-    { allow = ["Unicode-3.0"], crate = "unicode-ident" },
     { allow = ["MPL-2.0"], crate = "serialport" },
+    { allow = ["Unicode-3.0"], crate = "unicode-ident" },
+    { allow = ["Unicode-3.0"], crate = "unicode-properties" },
+    { allow = ["Unicode-3.0"], crate = "yoke" },
+    { allow = ["Unicode-3.0"], crate = "yoke-derive" },
+    { allow = ["Unicode-3.0"], crate = "zerofrom" },
+    { allow = ["Unicode-3.0"], crate = "zerofrom-derive" },
+    { allow = ["Zlib"], crate = "foldhash" },
+    { allow = ["Zlib"], crate = "slotmap" },
+    { allow = ["ISC"], crate = "libloading" },
+    { allow = ["OFL-1.1", "Ubuntu-font-1.0"], crate = "epaint_default_fonts" },
 ]
 
 [licenses.private]

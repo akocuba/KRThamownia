@@ -1,0 +1,535 @@
+//! What the window shows, as plain texts and switches that need no window.
+
+use hamownia_core::{DisconnectReason, MeasurementStatus, Meters, Rejection};
+use hamownia_infrastructure::live::{
+    Indication, MeasurementSummary, NotReady, Peak, Phase, SessionState, StorageFailure,
+};
+use hamownia_infrastructure::session_file::SessionFileError;
+use std::time::Duration;
+
+/// The storage normally saves everything within about a second.
+const LATE_STORAGE: Duration = Duration::from_secs(3);
+const NO_VALUE: &str = "–";
+
+/// The connection as seen by the window.
+#[derive(Debug, Clone, Copy)]
+pub enum Connection<'a> {
+    None,
+    /// A failed attempt does not clear the previous session from the screen.
+    Connecting(Option<&'a SessionState>),
+    Session(&'a SessionState),
+    /// The measurement thread ended because of an error in the program.
+    Broken(&'a SessionState),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Screen {
+    pub status: Message,
+    pub rejected_start: Option<String>,
+    pub storage: Option<Message>,
+    pub can_connect: bool,
+    pub can_disconnect: bool,
+    pub can_start: bool,
+    pub can_stop: bool,
+    /// During a measurement the arm field is locked and shows this text.
+    pub locked_arm: Option<String>,
+    pub rpm: Number,
+    pub torque: Number,
+    pub power: Number,
+    /// The arm length used for the shown torque and power.
+    pub arm: Option<String>,
+    /// Of the last measurement.
+    pub maxima: Option<Maxima>,
+    pub measurements: Vec<Row>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Message {
+    pub text: String,
+    pub tone: Tone,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Plain,
+    Good,
+    Warning,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Number {
+    pub now: String,
+    /// Shown only when there is no current value.
+    pub last: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Maxima {
+    pub title: String,
+    pub torque: String,
+    pub power: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    pub title: String,
+    pub arm: String,
+    pub samples: String,
+    pub torque: String,
+    pub power: String,
+    pub saved: Message,
+}
+
+/// `arm` is what the operator has typed, if it is a correct length.
+pub fn describe(connection: Connection<'_>, arm: Option<Meters>) -> Screen {
+    let state = match connection {
+        Connection::None => None,
+        Connection::Connecting(state) => state,
+        Connection::Session(state) | Connection::Broken(state) => Some(state),
+    };
+    let connected = match connection {
+        Connection::Session(state) if state.phase == Phase::Connected => Some(state),
+        _ => None,
+    };
+    let active = connected.and_then(SessionState::active_measurement);
+    let ready = connected.is_some_and(|state| state.readiness.is_ok());
+    let broken = matches!(connection, Connection::Broken(_));
+    let number = |indication: fn(&SessionState) -> Indication, decimals| {
+        let mut indication = state.map(indication).unwrap_or_default();
+        if broken {
+            indication.now = None;
+        }
+        describe_number(indication, decimals)
+    };
+    Screen {
+        status: describe_status(connection),
+        rejected_start: connected
+            .and_then(|state| state.rejected_start)
+            .map(|reason| format!("Start odrzucony: {}", describe_reason(reason))),
+        storage: state.filter(|_| !broken).map(describe_storage),
+        can_connect: match connection {
+            Connection::None | Connection::Broken(_) => true,
+            Connection::Connecting(_) => false,
+            Connection::Session(state) => matches!(state.phase, Phase::Closed(_)),
+        },
+        can_disconnect: connected.is_some(),
+        can_start: ready && active.is_none() && arm.is_some(),
+        can_stop: active.is_some(),
+        locked_arm: active.map(|measurement| decimal(measurement.arm.value())),
+        rpm: number(|state| state.rpm, 0),
+        torque: number(|state| state.torque, 2),
+        power: number(|state| state.power, 2),
+        arm: state
+            .and_then(|state| state.arm)
+            .map(|arm| format!("ramię {} m", decimal(arm.value()))),
+        maxima: state.and_then(|state| state.measurements.last().map(describe_maxima)),
+        measurements: state.map_or_else(Vec::new, |state| {
+            let rows = state.measurements.iter();
+            rows.map(|measurement| describe_row(state, measurement))
+                .collect()
+        }),
+    }
+}
+
+fn describe_status(connection: Connection<'_>) -> Message {
+    let state = match connection {
+        Connection::None => return Message::new(Tone::Plain, "Wybierz port i kliknij Połącz"),
+        Connection::Connecting(_) => return Message::new(Tone::Plain, "Łączę…"),
+        Connection::Broken(_) => {
+            return Message::new(Tone::Error, "Błąd wewnętrzny programu, sesja przerwana");
+        }
+        Connection::Session(state) => state,
+    };
+    match (state.phase, state.active_measurement(), state.readiness) {
+        (Phase::Connected, Some(active), _) => {
+            Message::new(Tone::Good, format!("Pomiar {} trwa", active.number))
+        }
+        (Phase::Connected, None, Ok(())) => Message::new(Tone::Good, "Gotowy"),
+        (Phase::Connected, None, Err(NotReady::Taring)) => {
+            Message::new(Tone::Warning, "Nie obciążaj, trwa tara")
+        }
+        (Phase::Connected, None, Err(reason)) => Message::new(
+            Tone::Warning,
+            format!("Niegotowy: {}", describe_reason(reason)),
+        ),
+        (Phase::Closing(_), ..) => Message::new(Tone::Plain, "Zapisuję…"),
+        (Phase::Closed(DisconnectReason::Requested), ..) => Message::new(Tone::Plain, "Rozłączono"),
+        (Phase::Closed(DisconnectReason::ConnectionLost), ..) => {
+            Message::new(Tone::Error, "Utracono połączenie z płytką")
+        }
+    }
+}
+
+fn describe_reason(reason: NotReady) -> &'static str {
+    match reason {
+        NotReady::Taring => "trwa tara",
+        NotReady::Session(rejection) => match rejection {
+            Rejection::NotConnected => "brak połączenia",
+            Rejection::MeasurementActive => "pomiar już trwa",
+            Rejection::NoActiveMeasurement => "nie ma pomiaru",
+            Rejection::ArmNotSet => "nie podano ramienia",
+            Rejection::AwaitingConfirmation => "płytka nie potwierdziła polecenia",
+            Rejection::NoFreshReading => "nie ma świeżego odczytu wagi",
+            Rejection::ReadingTooOld => "ostatni odczyt jest zbyt stary",
+        },
+    }
+}
+
+fn describe_storage(state: &SessionState) -> Message {
+    let storage = &state.storage;
+    if storage.failed {
+        let cause = (storage.cause.as_deref())
+            .map(|cause| format!(" ({})", describe_storage_failure(cause)))
+            .unwrap_or_default();
+        return Message::new(
+            Tone::Error,
+            format!(
+                "BŁĄD ZAPISU. W pliku dane do {} s{cause}",
+                tenths(storage.saved_until)
+            ),
+        );
+    }
+    if storage.closed {
+        return Message::new(Tone::Good, "Sesja zapisana");
+    }
+    match storage.waiting {
+        Some(waiting) if waiting >= LATE_STORAGE => Message::new(
+            Tone::Warning,
+            format!("Zapis opóźniony, czeka {} s danych", tenths(waiting)),
+        ),
+        Some(waiting) => Message::new(
+            Tone::Plain,
+            format!("Zapis działa, czeka {} s danych", tenths(waiting)),
+        ),
+        None => Message::new(Tone::Plain, "Zapis działa"),
+    }
+}
+
+fn describe_storage_failure(failure: &StorageFailure) -> String {
+    match failure {
+        StorageFailure::Write(error) => describe_file_error(error),
+        StorageFailure::Overloaded { .. } => "zapis nie nadążał za danymi".to_owned(),
+        StorageFailure::Internal => "błąd wewnętrzny programu".to_owned(),
+    }
+}
+
+/// The explanation of the system or of SQLite, without a translation.
+pub fn describe_file_error(error: &SessionFileError) -> String {
+    match error {
+        SessionFileError::File(cause) => cause.to_string(),
+        SessionFileError::Database(cause) => cause.clone(),
+        other => format!("{other:?}"),
+    }
+}
+
+fn describe_number(indication: Indication, decimals: usize) -> Number {
+    let text = |value| rounded(value, decimals);
+    match indication {
+        Indication {
+            now: Some(value), ..
+        } => Number {
+            now: text(value),
+            last: None,
+        },
+        Indication { now: None, last } => Number {
+            now: NO_VALUE.to_owned(),
+            last: last.map(|value| format!("ostatnio {}", text(value))),
+        },
+    }
+}
+
+fn describe_maxima(measurement: &MeasurementSummary) -> Maxima {
+    let status = match measurement.status {
+        MeasurementStatus::Active => "trwa",
+        MeasurementStatus::Stopped => "zakończony",
+        MeasurementStatus::ConnectionLost => "przerwany: utrata połączenia",
+        MeasurementStatus::DeviceRestarted => "przerwany: restart płytki albo uszkodzona linia",
+    };
+    Maxima {
+        title: format!("Pomiar {}, {status}", measurement.number),
+        torque: describe_peak(measurement.max_torque, "N·m"),
+        power: describe_peak(measurement.max_power, "KM"),
+    }
+}
+
+fn describe_row(state: &SessionState, measurement: &MeasurementSummary) -> Row {
+    let saved = if measurement.status == MeasurementStatus::Active {
+        Message::new(Tone::Plain, "trwa")
+    } else if state.is_saved(measurement) {
+        Message::new(Tone::Good, "zapisany")
+    } else if state.storage.failed {
+        Message::new(Tone::Error, "niezapisany")
+    } else {
+        Message::new(Tone::Plain, "czeka na zapis")
+    };
+    Row {
+        title: format!("Pomiar {}", measurement.number),
+        arm: format!("ramię {} m", decimal(measurement.arm.value())),
+        samples: match measurement.samples {
+            0 => "bez próbek".to_owned(),
+            count => format!("próbki: {count}"),
+        },
+        torque: describe_peak(measurement.max_torque, "N·m"),
+        power: describe_peak(measurement.max_power, "KM"),
+        saved,
+    }
+}
+
+/// The same form as in `hamownia-cli replay`.
+fn describe_peak(peak: Option<Peak>, unit: &str) -> String {
+    match peak {
+        Some(peak) => format!(
+            "{} {unit} przy {} RPM",
+            rounded(peak.value, 2),
+            decimal(peak.rpm)
+        ),
+        None => NO_VALUE.to_owned(),
+    }
+}
+
+/// Whole tenths that have passed, so that saved data are never overstated.
+fn tenths(time: Duration) -> String {
+    let tenths = time.as_millis() / 100;
+    format!("{},{}", tenths / 10, tenths % 10)
+}
+
+fn rounded(value: f64, decimals: usize) -> String {
+    format!("{value:.decimals$}").replace('.', ",")
+}
+
+fn decimal(value: f64) -> String {
+    value.to_string().replace('.', ",")
+}
+
+impl Message {
+    fn new(tone: Tone, text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            tone,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn meters(value: f64) -> Meters {
+        Meters::new(value).unwrap()
+    }
+
+    fn ready() -> SessionState {
+        SessionState {
+            readiness: Ok(()),
+            arm: Some(meters(0.5)),
+            ..SessionState::default()
+        }
+    }
+
+    fn measurement(number: usize, status: MeasurementStatus) -> MeasurementSummary {
+        MeasurementSummary {
+            number,
+            arm: meters(0.5),
+            status,
+            samples: 2,
+            max_torque: Some(Peak {
+                value: 19.6133,
+                rpm: 6000.0,
+            }),
+            max_power: Some(Peak {
+                value: 24.4346,
+                rpm: 10_000.5,
+            }),
+        }
+    }
+
+    fn describe_session(state: &SessionState) -> Screen {
+        describe(Connection::Session(state), state.arm)
+    }
+
+    fn message(tone: Tone, text: &str) -> Message {
+        Message::new(tone, text)
+    }
+
+    #[test]
+    fn status_and_start_button_follow_the_same_readiness() {
+        for (readiness, text) in [
+            (Ok(()), "Gotowy"),
+            (Err(NotReady::Taring), "Nie obciążaj, trwa tara"),
+            (
+                Err(NotReady::Session(Rejection::NoFreshReading)),
+                "Niegotowy: nie ma świeżego odczytu wagi",
+            ),
+            (
+                Err(NotReady::Session(Rejection::ReadingTooOld)),
+                "Niegotowy: ostatni odczyt jest zbyt stary",
+            ),
+        ] {
+            let state = SessionState {
+                readiness,
+                ..ready()
+            };
+            let screen = describe_session(&state);
+            assert_eq!(screen.status.text, text);
+            assert_eq!(screen.can_start, readiness.is_ok(), "{text}");
+            assert!(!screen.can_stop && screen.can_disconnect && !screen.can_connect);
+        }
+    }
+
+    #[test]
+    fn start_needs_a_correct_arm_in_the_field() {
+        let screen = describe(Connection::Session(&ready()), None);
+        assert!(!screen.can_start);
+    }
+
+    #[test]
+    fn active_measurement_locks_the_arm_and_allows_only_a_stop() {
+        let state = SessionState {
+            measurements: vec![measurement(1, MeasurementStatus::Active)],
+            ..ready()
+        };
+        let screen = describe_session(&state);
+        assert_eq!(screen.status, message(Tone::Good, "Pomiar 1 trwa"));
+        assert!(screen.can_stop && !screen.can_start);
+        assert_eq!(screen.locked_arm.as_deref(), Some("0,5"));
+        assert_eq!(screen.measurements[0].saved.text, "trwa");
+        assert_eq!(screen.maxima.unwrap().title, "Pomiar 1, trwa");
+        // A missing reading does not take the Stop away.
+        let state = SessionState {
+            readiness: Err(NotReady::Taring),
+            ..state
+        };
+        assert!(describe_session(&state).can_stop);
+    }
+
+    #[test]
+    fn old_value_is_never_shown_as_the_current_one() {
+        let indication = |now| Indication {
+            now,
+            last: Some(20.1),
+        };
+        let mut state = ready();
+        state.torque = indication(Some(20.1));
+        let shown = describe_session(&state).torque;
+        assert_eq!((shown.now.as_str(), shown.last), ("20,10", None));
+        state.torque = indication(None);
+        let shown = describe_session(&state).torque;
+        let last = Some("ostatnio 20,10".to_owned());
+        assert_eq!((shown.now.as_str(), shown.last), ("–", last));
+        // Nobody measures any more after an error of the thread.
+        state.torque = indication(Some(20.1));
+        let shown = describe(Connection::Broken(&state), state.arm).torque;
+        assert_eq!(shown.now, "–");
+    }
+
+    #[test]
+    fn rows_and_maxima_describe_every_measurement() {
+        let empty = MeasurementSummary {
+            samples: 0,
+            max_torque: None,
+            max_power: None,
+            ..measurement(2, MeasurementStatus::DeviceRestarted)
+        };
+        let mut state = SessionState {
+            measurements: vec![measurement(1, MeasurementStatus::Stopped), empty],
+            ..ready()
+        };
+        state.storage.saved_measurements = 1;
+        let screen = describe_session(&state);
+        let first = &screen.measurements[0];
+        assert_eq!(first.torque, "19,61 N·m przy 6000 RPM");
+        assert_eq!(first.power, "24,43 KM przy 10000,5 RPM");
+        assert_eq!(first.saved, message(Tone::Good, "zapisany"));
+        let second = &screen.measurements[1];
+        assert_eq!(
+            (second.samples.as_str(), second.torque.as_str()),
+            ("bez próbek", "–")
+        );
+        assert_eq!(second.saved, message(Tone::Plain, "czeka na zapis"));
+        let maxima = screen.maxima.unwrap();
+        let title = "Pomiar 2, przerwany: restart płytki albo uszkodzona linia";
+        assert_eq!(
+            (maxima.title.as_str(), maxima.torque.as_str()),
+            (title, "–")
+        );
+    }
+
+    #[test]
+    fn storage_tells_what_is_really_in_the_file() {
+        let seconds = |tenths: u64| Some(Duration::from_millis(100 * tenths));
+        for (waiting, tone, text) in [
+            (None, Tone::Plain, "Zapis działa"),
+            (seconds(6), Tone::Plain, "Zapis działa, czeka 0,6 s danych"),
+            (
+                Some(Duration::from_millis(2999)),
+                Tone::Plain,
+                "Zapis działa, czeka 2,9 s danych",
+            ),
+            (
+                seconds(30),
+                Tone::Warning,
+                "Zapis opóźniony, czeka 3,0 s danych",
+            ),
+        ] {
+            let mut state = ready();
+            state.storage.waiting = waiting;
+            assert_eq!(
+                describe_session(&state).storage,
+                Some(message(tone, text)),
+                "{waiting:?}"
+            );
+        }
+        let mut state = ready();
+        state.phase = Phase::Closed(DisconnectReason::Requested);
+        state.storage.closed = true;
+        let saved = message(Tone::Good, "Sesja zapisana");
+        assert_eq!(describe_session(&state).storage, Some(saved));
+    }
+
+    #[test]
+    fn storage_failure_stays_on_the_screen_and_allows_the_next_start() {
+        let mut state = SessionState {
+            measurements: vec![measurement(1, MeasurementStatus::Stopped)],
+            ..ready()
+        };
+        state.storage.saved_until = Duration::from_millis(41_090);
+        state.storage.failed = true;
+        let screen = describe_session(&state);
+        let text = "BŁĄD ZAPISU. W pliku dane do 41,0 s";
+        assert_eq!(screen.storage, Some(message(Tone::Error, text)));
+        assert_eq!(
+            screen.measurements[0].saved,
+            message(Tone::Error, "niezapisany")
+        );
+        assert!(screen.can_start);
+
+        let error = SessionFileError::Database("disk full".to_owned());
+        state.storage.cause = Some(Arc::new(StorageFailure::Write(error)));
+        state.phase = Phase::Closed(DisconnectReason::Requested);
+        let shown = describe_session(&state).storage.unwrap();
+        assert_eq!(shown, message(Tone::Error, &format!("{text} (disk full)")));
+    }
+
+    #[test]
+    fn connecting_is_possible_only_after_the_previous_session_is_saved() {
+        let mut state = ready();
+        for (phase, possible) in [
+            (Phase::Connected, false),
+            (Phase::Closing(DisconnectReason::Requested), false),
+            (Phase::Closed(DisconnectReason::ConnectionLost), true),
+        ] {
+            state.phase = phase;
+            let screen = describe_session(&state);
+            assert_eq!(screen.can_connect, possible, "{phase:?}");
+            assert_eq!(screen.can_start, phase == Phase::Connected, "{phase:?}");
+        }
+        assert!(describe(Connection::None, None).can_connect);
+        // The previous results stay visible during another attempt.
+        state.measurements = vec![measurement(1, MeasurementStatus::Stopped)];
+        let screen = describe(Connection::Connecting(Some(&state)), None);
+        assert!(!screen.can_connect && !screen.can_disconnect);
+        assert_eq!(screen.measurements.len(), 1);
+    }
+}

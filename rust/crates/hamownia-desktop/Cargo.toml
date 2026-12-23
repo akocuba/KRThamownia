@@ -1,0 +1,21 @@
+[package]
+name = "hamownia-desktop"
+version = "0.1.0"
+edition = "2024"
+publish = false
+# Both programs describe their sources in the same way.
+build = "../hamownia-cli/build.rs"
+
+[dependencies]
+# OpenGL is enough for this window and needs far fewer packages than wgpu.
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts"] }
+egui_plot = "0.39.0"
+hamownia-core = { path = "../hamownia-core" }
+hamownia-infrastructure = { path = "../hamownia-infrastructure" }
+
+# On Linux only the tests run, but a window library needs one display system.
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["x11"] }
+
+[lints]
+workspace = true

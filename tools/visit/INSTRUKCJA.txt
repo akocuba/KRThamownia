@@ -20,6 +20,9 @@ ZASADY
     i bez ciężarka. Ramię zostaw tak, jak jest ustawione do pomiaru.
   * Ciężar połóż lub silnik włącz dopiero po komunikacie "Można obciążyć",
     gdy podane G jest bliskie 0. Inaczej postąp według "GDY TARA SIĘ NIE UDA".
+  * Żaden program nie zatrzymuje silnika. Gdy pojawi się "Błąd:", polecenie
+    odciążenia albo utrata połączenia, najpierw wyłącz silnik, a dopiero potem
+    zajmij się komputerem.
   * Nie klikaj w oknie poleceń, gdy coś w nim działa. Zaznaczenie tekstu
     wstrzymuje program, także zapis na płytkę. Gdy program stoi albo na
     początku tytułu okna pojawi się dodatkowe słowo, np. "Wybierz", naciśnij Esc.
@@ -42,12 +45,15 @@ Przykłady używają portu COM3. Wpisz numer, który pokaże devices.
 GDY TARA SIĘ NIE UDA
   Dotyczy nagrań .krt. Tara się nie udała, gdy "Można obciążyć" nie pojawi się
   w 20 s, G jest dalekie od 0 (np. 50) albo program każe ponownie odciążyć.
-  Zakończ nagranie klawiszem Enter, odciąż i nagraj od nowa pod nową nazwą.
+  Gdy silnik pracuje, wyłącz go. Zakończ nagranie klawiszem Enter, odciąż
+  i nagraj od nowa pod nową nazwą.
   Gdy to samo zdarzy się drugi raz:
     * stary program: pomiń nagrania z ciężarem i silnikiem, zrób pozostałe.
       Krok 6 nie jest wtedy spełniony,
     * nowy program w kroku 7: odłącz kabel USB, sprawdź przewody DOUT (pin 6)
-      i SCK (pin 5), spróbuj jeszcze raz. Potem przywróć stary program, krok 8.
+      i SCK (pin 5), podłącz kabel, sprawdź numer portu przez devices i nagraj
+      jeszcze raz. Gdy tara się uda, wróć do kroku 7. Tylko gdy znów się nie
+      uda, przywróć stary program, krok 8.
   W kroku 9 nie zmieniaj programu płytki, postąp według "GDY POMIAR SIĘ NIE UDA".
 
 1. PRZED PODŁĄCZENIEM PŁYTKI
@@ -65,12 +71,15 @@ GDY TARA SIĘ NIE UDA
    całe ramię, miejsce nacisku na wagę i miarka przyłożona tuż przy ramieniu.
    Zapisz na kartce:
      * wokół czego obraca się ramię. To nie musi być wał silnika,
-     * w którą stronę pręt naciska na wagę, strzałką na szkicu,
-     * odległość od środka osi ramienia do miejsca nacisku na wagę, osobno
-       w poziomie i osobno w pionie,
+     * odległość w poziomie, w centymetrach: od środka osi, wokół której
+       obraca się ramię, do miejsca, w którym pręt naciska na wagę. Miarkę
+       trzymaj poziomo, nie wzdłuż pochylonego ramienia. To jest ramię do
+       kroku 9. Koniecznie je zmierz, najlepiej dwa razy, i nie wpisuj
+       z pamięci. Od niego wprost zależą moment i moc,
+     * odległość w pionie między tymi samymi punktami, tylko do sprawdzenia,
      * czy ramię w spoczynku naciska na wagę.
-   Z tych danych ustalimy potem długość ramienia. Na miejscu jej nie licz.
-   Gdy czegoś nie da się zmierzyć, zapisz dlaczego i idź dalej.
+   Gdy nie masz pewności, która to oś, albo czegoś nie da się zmierzyć,
+   zapisz to i idź dalej.
    Zrób zdjęcie płytki i przewodów. Porównaj piny: DOUT 6, SCK 5, Hall 2.
    Inne piny: zapisz je, zrób kroki 3-5 i nie wgrywaj nowego programu.
    Podłącz płytkę, silnik wyłączony.
@@ -114,15 +123,15 @@ GDY TARA SIĘ NIE UDA
    zakładamy. Zapisz to, zrób kroki 4 i 5 i na tym zakończ.
 
    Potem sprawdź:
-     a) nagranie zakończone klawiszem Enter: zapis zamknięty,
+     a) nagranie zakończone klawiszem Enter po "Można obciążyć": zapis zamknięty,
           .\hamownia-cli record COM3 nagrania\enter.krt
      b) nagranie przerwane po 15 s przez Ctrl+C: replay mówi "niezamknięty",
           .\hamownia-cli record COM3 nagrania\przerwane.krt
           .\hamownia-cli replay nagrania\przerwane.krt
         a gdy zgłosi potrzebę odzyskania:
           .\hamownia-cli recover nagrania\przerwane.krt nagrania\odzyskane.krt
-     c) nagranie 10 minut, a w jego trakcie w drugim oknie probe: port
-        niedostępny, nagranie trwa,
+     c) nagranie 10 minut, a w jego trakcie probe w drugim oknie poleceń,
+        otwartym jak w kroku 1: port niedostępny, nagranie trwa,
           .\hamownia-cli record COM3 nagrania\dlugie.krt --duration 600
           .\hamownia-cli probe COM3
      d) drugie nagranie z tą samą nazwą: odmowa,
@@ -141,7 +150,8 @@ GDY TARA SIĘ NIE UDA
        Brak wyniku oznacza brak błędnych linii. Gdy są w środku, otwórz
        wzorzec.txt w Notatniku. Podobnie uszkodzone linie także tam oznaczają
        zakłócenia, a nie błąd nagrywarki,
-     * nie ma ostrzeżeń o ciszy, których nie tłumaczy wzorzec,
+     * nie ma ostrzeżeń "urządzenie nie przysyła danych" ani "przerwy
+       w danych", których nie tłumaczy wzorzec,
      * punkty a-e dały opisany wynik.
    Inaczej wszystkie nagrania z kroku 4 zrób przez zapis-awaryjny.
 
@@ -151,6 +161,15 @@ GDY TARA SIĘ NIE UDA
      .\hamownia-cli record COM3 nagrania\stary-spoczynek.krt --duration 60
      .\hamownia-cli record COM3 nagrania\stary-obrot.krt --duration 60
      .\hamownia-cli record COM3 nagrania\stary-tara.krt --duration 60 --tare
+   Przy stary-tara niczego nie obciążaj. "Można obciążyć" pojawia się tu
+   później, poczekaj do 30 s. Na końcu program pisze, że ten format nie
+   potwierdza tary. To normalne dla starego programu płytki.
+   Ciężar połóż bezpośrednio na wadze, a nie na ramieniu, bo na ramieniu G
+   zależy od odległości od osi. Zaznacz miejsce i w kroku 7 połóż ciężar tak
+   samo. Gdy się nie mieści, zapisz, gdzie leżał, i zrób zdjęcie. Kryterium
+   z kroku 8 nie da się wtedy zastosować, więc zapytaj właściciela.
+   Co 5 s program pokazuje linię "ostatnia: RPM:...;G:...". Gdy ciężar leży
+   spokojnie, zapisz G z tej linii.
    Ciężar po komunikacie "Można obciążyć", każdy w osobnym nagraniu:
      .\hamownia-cli record COM3 nagrania\stary-750g.krt --duration 60
    Praca silnika według zwykłej procedury, po tym samym komunikacie. Gdy
@@ -262,8 +281,10 @@ GDY TARA SIĘ NIE UDA
    Po "Tara zakończona" połóż 750 g, G ma wynosić około 750.
    Zapisz G dla każdego ciężaru. Współczynnika na miejscu nie zmieniamy.
    Odciąż tensometr i uruchom hamownia.exe. Wybierz port i kliknij "Połącz".
-   Program odbiera dane, gdy po kilku sekundach są widoczne RPM i G, a RPM
-   zmienia się przy obracaniu ręką. Potem zamknij hamownia.exe, bo zajmuje port.
+   Gdy portu nie ma na liście, kliknij "Odśwież". Program odbiera dane, gdy
+   pole "Raw:" pokazuje linie RPM:...;G:..., a "RPM:" zmienia się przy
+   obracaniu ręką. Same zera nie wystarczą. Potem zamknij hamownia.exe, bo
+   zajmuje port.
 
    GDY ZAPIS SIĘ NIE UDA
      Nieudany zapis programu nie rusza bootloadera, więc można go powtórzyć.
@@ -288,6 +309,7 @@ GDY TARA SIĘ NIE UDA
 9. PRÓBNY POMIAR (dodatkowy)
    Tylko gdy po kroku 8 na płytce został nowy program. Przy starym pomiń ten
    krok, bo pomiar potrzebuje danych, których stary program nie wysyła.
+   Pomiń go też, gdy nagrywarka nie przeszła kroku 3.
    Niepowodzenie tego kroku nie unieważnia wcześniejszych nagrań i nie jest
    powodem do zmiany programu płytki.
 
@@ -297,10 +319,20 @@ GDY TARA SIĘ NIE UDA
    Sprawdź, czy masz zdjęcie i odległości z kroku 2. Gdy ich nie ma albo ramię
    zostało przestawione, zrób je teraz, przy wyłączonym silniku.
 
-   W obu poleceniach record zostaw --arm 0.5, z kropką. To wartość próbna,
-   a nie zmierzone ramię, więc moment i moc mogą być nieprawdziwe. Nie oceniaj
-   po nich silnika. Przeliczymy je po ustaleniu ramienia, bo dane zostają
-   w pliku. Przykład: 24,52 N·m przy 0.5 to 19,61 N·m przy 0.4.
+   W obu poleceniach record zamiast słowa RAMIE wpisz ramię z kroku 2, czyli
+   odległość w poziomie, w metrach i z kropką. Centymetry podziel przez 100:
+     42 cm to 0.42, więc --arm 0.42
+     100 cm to 1.0, więc --arm 1.0
+   Nie wpisuj centymetrów: --arm 42 oznacza 42 metry. Słowo RAMIE albo
+   przecinek program odrzuci i nie utworzy pliku.
+   Gdy nie udało się zmierzyć albo nie masz pewności, która to oś, wpisz 0.5.
+   To wartość zastępcza. Gdy ramię ma 1 m, wynik będzie dwa razy za mały.
+   Użytą wartość zapisz na kartce. Program pokaże ją po nagraniu, np. "ramię
+   0,42 m" albo "ramię 1 m". Gdy jest inna, zapisz to. Z tego powodu nie
+   powtarzaj pomiaru.
+   Moment i moc są próbne, dopóki nie sprawdzimy zdjęcia. Nie oceniaj po nich
+   silnika. Przy innym ramieniu przeliczymy je, bo dane zostają w pliku.
+   Przykład: 20 N·m przy 0.5 to 40 N·m przy 1.0.
 
    Program sam robi Start i pokazuje kolejno:
      "Tara zakończona. G wynosi 0,0. Można obciążyć."
@@ -310,12 +342,12 @@ GDY TARA SIĘ NIE UDA
 
    Pomiar bez silnika. Odciąż tensometr. W tej próbie niczego nie obciążaj
    i nie włączaj, także po "Można obciążyć":
-     .\hamownia-cli record COM3 nagrania\pomiar-bez-silnika.krt --arm 0.5 --duration 20
+     .\hamownia-cli record COM3 nagrania\pomiar-bez-silnika.krt --arm RAMIE --duration 20
      .\hamownia-cli replay nagrania\pomiar-bez-silnika.krt
    Oczekiwany wynik nagrania: po 20 s "Pomiar: zakończony" i "Brak próbek".
    Brak próbek jest tu prawidłowy, bo program liczy wynik dopiero od 300 RPM.
    Około 100 odczytów "poniżej progu" też jest prawidłowe.
-   Oczekiwany wynik replay: "zamknięty", "Liczba pomiarów: 1"
+   Oczekiwany wynik replay: "zamknięty", "Liczba pomiarów: 1", wpisane ramię
    i "Wynik pierwotny: zgodny".
    Gdy są próbki mimo wyłączonego silnika, zapisz ich liczbę i podane RPM.
    One nie blokują pomiaru z silnikiem. Inna niezgodność blokuje.
@@ -324,11 +356,12 @@ GDY TARA SIĘ NIE UDA
    objęły całą zwykłą procedurę razem z wyłączeniem silnika. Enter kończy
    pomiar wcześniej. Odciąż tensometr, uruchom polecenie, a silnik włącz
    dopiero po "Pomiar rozpoczęty":
-     .\hamownia-cli record COM3 nagrania\pomiar-silnik.krt --arm 0.5 --duration 60
+     .\hamownia-cli record COM3 nagrania\pomiar-silnik.krt --arm RAMIE --duration 60
      .\hamownia-cli replay nagrania\pomiar-silnik.krt
    Oczekiwany wynik: "Pomiar: zakończony", próbki większe od 0, maksymalny
-   moment i moc, a w replay "Wynik pierwotny: zgodny". Zapisz moment, moc i RPM
-   podane przy każdym z nich. Minus przy G nie jest błędem.
+   moment i moc, wpisane ramię, a w replay "Wynik pierwotny: zgodny".
+   Zapisz moment, moc i RPM podane przy każdym z nich. Minus przy G nie jest
+   błędem.
 
    GDY POMIAR SIĘ NIE UDA
      Gdy program wypisze "Błąd:", a silnik pracuje, najpierw wyłącz silnik.
@@ -338,10 +371,13 @@ GDY TARA SIĘ NIE UDA
        około 30 s z komunikatem "nie było warunków do Startu". Pomiaru nie ma,
        odebrane dane są w pliku.
      * "urządzenie nie przysyła danych. Pomiar trwa": gdy w ciągu 10 s nie ma
-       "Dane wróciły", wyłącz silnik i naciśnij Enter. Gdy dane wróciły,
+       "Dane wróciły", wyłącz silnik i naciśnij Enter. Program napisze
+       "Pomiar: zakończony", ale pomiar jest niepełny. Gdy dane wróciły,
        dokończ pomiar i zapisz, że miał przerwę. Nie trzeba go powtarzać.
-     * "Brak próbek" mimo pracy silnika: program nie widział 300 RPM. Zapisz
-       RPM z linii "ostatnia:" i sprawdź przewód czujnika Halla (pin 2).
+     * "Brak próbek" mimo pracy silnika: wyłącz silnik i zapisz całą linię
+       "Próbki". Potem odłącz kabel USB. Duża liczba "poniżej progu": program
+       nie widział 300 RPM, sprawdź przewód czujnika Halla (pin 2). Duża liczba
+       "bez świeżego obciążenia": sprawdź DOUT (pin 6) i SCK (pin 5).
      * "płytka zrestartowała się": nagranie się skończyło, a płytka od razu
        robi tarę. Dlatego silnik musi być wyłączony przed powtórką.
      * utrata połączenia: sprawdź kabel i uruchom devices.
@@ -370,7 +406,9 @@ DROGA ZAPASOWA: ARDUINO IDE
    powtórz raz, potem postąp jak na końcu "GDY ZAPIS SIĘ NIE UDA".
 
 NA KONIEC
-   Zawsze, także gdy kończymy na wcześniejszym kroku. Wyłącz silnik. Skopiuj na
+   Zawsze, także gdy kończymy na wcześniejszym kroku. Wyłącz silnik i zdejmij
+   ciężar. Zapisz na kartce, który program jest na płytce (stary, nowy albo
+   nie wiadomo) i na którym kroku skończono. Sfotografuj kartkę. Skopiuj na
    drugi nośnik katalog nagrania, zdjęcie kartki oraz zdjęcia ramienia z miarką,
-   płytki i przewodów. Porównaj pliki .krt, .txt i .hex przez fc, jak
-   w krokach 4 i 5.
+   płytki i przewodów. Porównaj przez fc te pliki .krt, .txt i .hex,
+   które powstały, jak w krokach 4 i 5.

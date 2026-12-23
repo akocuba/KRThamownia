@@ -714,6 +714,29 @@ fn load_is_missing_after_a_second_of_a_measurement_without_it() {
 }
 
 #[test]
+fn fresh_load_counts_also_before_the_arm_is_known() {
+    let clock = Cell::new(Duration::ZERO);
+    let stale = |sequence| frame(sequence, "STALE", 3000.0, -1000.0);
+    // The last fresh load comes in 1200 ms.
+    let port = TestPort::ready(&clock)
+        .chunk(1400, stale(3))
+        .chunk(2199, stale(4))
+        .chunk(2200, stale(5));
+    let requests = [
+        (1250, SetArm(meters(0.5))),
+        (1250, Start),
+        (2300, Disconnect),
+    ];
+    let history = run_script(port, any_storage(), &requests);
+    for at in [1300, 1400, 2199] {
+        let state = history.at(at);
+        assert!(state.active_measurement().is_some(), "{at}");
+        assert!(!state.load_missing, "{at}");
+    }
+    assert!(history.at(2200).load_missing);
+}
+
+#[test]
 fn readiness_after_a_restart_is_remembered_until_the_next_start() {
     let clock = Cell::new(Duration::ZERO);
     let port = TestPort::ready(&clock)

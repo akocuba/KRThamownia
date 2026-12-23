@@ -4,7 +4,7 @@ use super::super::tare::RequestedTare;
 use crate::arduino_protocol::Message;
 use crate::recording::ReceivedLine;
 use hamownia_core::{
-    DeviceCommand, DisconnectReason, FrameDecision, MAX_READING_AGE, Measurement,
+    DeviceCommand, DisconnectReason, FrameDecision, LoadStatus, MAX_READING_AGE, Measurement,
     MeasurementStatus, Meters, Sample,
 };
 use std::sync::{Arc, Mutex, PoisonError};
@@ -316,11 +316,14 @@ impl Indicators {
             return;
         }
         self.rpm.set(at, frame.rpm.value());
+        // The preview needs also the arm length, which may come later.
+        if matches!(frame.load, LoadStatus::Fresh(_)) {
+            self.load_at = Some(at);
+        }
         if let Some(reading) = report.preview {
             let calculation = reading.calculation;
             self.torque.set(at, calculation.torque.newton_meters());
             self.power.set(at, calculation.power.metric_horsepower());
-            self.load_at = Some(at);
         } else {
             self.torque.withdrawn = true;
             self.power.withdrawn = true;

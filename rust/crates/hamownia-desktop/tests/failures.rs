@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 
 /// Only ends a test that hangs. No rule depends on it.
 const HANG_GUARD: Duration = Duration::from_secs(30);
+const CLEANING: Duration = Duration::from_secs(2);
 /// Time of the window in one pass, in seconds.
 const PASS: f32 = 0.01;
 
@@ -166,6 +167,8 @@ impl Window {
     fn new(name: &str) -> Self {
         let unique = format!("hamownia-failures-{name}-{}", std::process::id());
         let directory = std::env::temp_dir().join(unique);
+        // An interrupted test of an earlier process may have had the same number.
+        let _ = fs::remove_dir_all(&directory);
         fs::create_dir(&directory).unwrap();
         let bench = Shared(Arc::new(Mutex::new(Bench {
             device: Device::Sending,
@@ -306,7 +309,11 @@ impl Drop for Window {
     fn drop(&mut self) {
         self.bench.get().disk_blocked = false;
         self.harness.state_mut().close();
-        let _ = fs::remove_dir_all(&self.directory);
+        // Without waiting for the disk, the file may still be open for a moment.
+        let started = Instant::now();
+        while fs::remove_dir_all(&self.directory).is_err() && started.elapsed() < CLEANING {
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 }
 

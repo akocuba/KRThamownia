@@ -76,7 +76,7 @@ fn weaker_and_stronger_run_have_the_announced_maxima() {
     let storage = Storage::start(Nowhere, QUEUE_CAPACITY);
     control(
         port,
-        storage,
+        Ok(storage),
         &shared,
         || clock.get(),
         || {

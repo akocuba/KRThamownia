@@ -690,3 +690,27 @@ fn replayed_command_matches_the_recorded_request() {
 fn change(path: &Path, sql: &str) {
     Connection::open(path).unwrap().execute_batch(sql).unwrap();
 }
+
+/// The offset depends on the computer, so only its form and rounding are certain.
+#[test]
+fn local_start_can_be_a_part_of_a_file_name() {
+    let start = |unix_ms| {
+        let started_at = std::time::UNIX_EPOCH + Duration::from_millis(unix_ms);
+        let application = ApplicationInfo {
+            version: "1".to_owned(),
+            commit: None,
+            dirty: None,
+            profile: "test".to_owned(),
+        };
+        let info = SessionInfo::new(application, started_at, None);
+        info.local_start().unwrap()
+    };
+    // 2026-12-23 13:44:12.999 UTC. No time zone changes the seconds.
+    let text = start(1_798_033_452_999);
+    assert_eq!(text.len(), 19, "{text}");
+    assert!(
+        text.starts_with("2026-12-2") && text.ends_with("-12"),
+        "{text}"
+    );
+    assert!(text.chars().all(|c| c.is_ascii_digit() || " -".contains(c)));
+}

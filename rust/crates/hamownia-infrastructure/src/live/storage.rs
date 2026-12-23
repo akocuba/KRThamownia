@@ -32,6 +32,16 @@ impl BatchWriter for SessionWriter {
     }
 }
 
+impl BatchWriter for Box<dyn BatchWriter> {
+    fn append(
+        &mut self,
+        entries: &[Entry],
+        results: &[MeasurementResult],
+    ) -> Result<(), SessionFileError> {
+        (**self).append(entries, results)
+    }
+}
+
 /// Writes a session file on its own thread, so that a slow disk does not stop
 /// the reception. After the first failure nothing more is written, because
 /// a later entry would hide the missing ones.
@@ -48,7 +58,7 @@ enum Item {
 }
 
 /// The committed part of the file, described by its last entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Saved {
     pub number: u64,
     pub at: Duration,

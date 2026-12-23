@@ -11,12 +11,15 @@ pub use state::{
 use super::gate::{NotReady, StartGate};
 use super::silence::SilenceMonitor;
 use super::storage::Storage;
+use super::tare::LineFormat;
 use super::{PRESENCE_INTERVAL, READ_BUFFER, read_available};
 use crate::recording::Recording;
 use crate::serial::DevicePort;
-use crate::session_file::Request;
-use hamownia_core::{DisconnectReason, Measurement, MeasurementStatus, Meters, Rejection};
-use state::Indicators;
+use crate::session_file::{Request, SessionFileError};
+use hamownia_core::{
+    DisconnectReason, FrameDecision, Measurement, MeasurementStatus, Meters, Rejection,
+};
+use state::{CurveBreaks, Indicators};
 use std::convert::Infallible;
 use std::time::Duration;
 use store::TolerantStore;
@@ -39,11 +42,14 @@ pub enum OperatorRequest {
 /// port is released before the wait for the disk. When the function returns, the
 /// phase in `shared` is [`Phase::Closed`].
 ///
+/// Without a file, `storage` explains why. Measurements are then possible, but
+/// they exist only in `shared`.
+///
 /// `now` gives the time since the connection and must not decrease.
 /// `next_request` gives the waiting requests in order and never blocks.
 pub fn control<P: DevicePort>(
     mut port: P,
-    storage: Storage,
+    storage: Result<Storage, SessionFileError>,
     shared: &SharedState,
     mut now: impl FnMut() -> Duration,
     mut next_request: impl FnMut() -> Option<OperatorRequest>,
@@ -53,10 +59,13 @@ pub fn control<P: DevicePort>(
         gate: StartGate::default(),
         silence: SilenceMonitor::default(),
         next_presence_check: Duration::ZERO,
+        last_data: None,
         indicators: Indicators::default(),
+        curve_breaks: CurveBreaks::default(),
         rejected_start: None,
         shared,
     };
+    control.publish(now(), Phase::Connected);
     let reason = control.run(&mut port, &mut now, &mut next_request);
     control.close(now(), reason);
     drop(port);
@@ -68,7 +77,9 @@ struct Control<'a> {
     gate: StartGate,
     silence: SilenceMonitor,
     next_presence_check: Duration,
+    last_data: Option<Duration>,
     indicators: Indicators,
+    curve_breaks: CurveBreaks,
     rejected_start: Option<NotReady>,
     shared: &'a SharedState,
 }
@@ -128,6 +139,7 @@ impl Control<'_> {
         self.rejected_start = decision.err();
         if self.rejected_start.is_none() {
             self.silence.measurement_started();
+            self.curve_breaks = CurveBreaks::default();
         }
     }
 
@@ -139,8 +151,14 @@ impl Control<'_> {
     fn receive(&mut self, at: Duration, bytes: &[u8]) {
         let lines = stored(self.recording.receive(at, bytes));
         self.silence.receive(at);
+        self.last_data = Some(at);
         for line in &lines {
             self.indicators.receive(at, line);
+            match line.report.map(|report| report.decision) {
+                Some(FrameDecision::Sampled) => self.curve_breaks.add_sample(),
+                Some(FrameDecision::LoadUnavailable) => self.curve_breaks.break_line(),
+                _ => {}
+            }
         }
         self.gate.receive(at, lines.iter().map(|line| line.line));
     }
@@ -174,8 +192,11 @@ impl Control<'_> {
             state.readiness = readiness;
             state.rejected_start = self.rejected_start;
             state.arm = session.arm();
+            state.last_data = self.last_data;
+            state.silent = phase == Phase::Connected && self.silence.is_silent();
+            state.old_firmware = self.gate.format() == Some(LineFormat::RpmG);
             self.indicators.describe(state);
-            state.describe_measurements(session.measurements());
+            state.describe_measurements(session.measurements(), &self.curve_breaks);
             state.storage = storage;
         });
     }

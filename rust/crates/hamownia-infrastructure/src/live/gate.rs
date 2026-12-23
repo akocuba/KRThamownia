@@ -1,4 +1,4 @@
-use super::tare::TareMonitor;
+use super::tare::{LineFormat, TareMonitor};
 use crate::arduino_protocol::DecodedLine;
 use hamownia_core::{Rejection, Session};
 use std::time::Duration;
@@ -32,6 +32,11 @@ impl StartGate {
     /// Call after [`StartGate::pass_time`] with the same time for all received bytes.
     pub fn receive(&mut self, at: Duration, lines: impl IntoIterator<Item = DecodedLine>) {
         self.tare.receive(at, lines);
+    }
+
+    /// Of the last reading. The RPM/G format never allows a Start.
+    pub fn format(&self) -> Option<LineFormat> {
+        self.tare.format()
     }
 
     /// The session must have received the same lines.

@@ -111,7 +111,13 @@ fn run(
         // The window is gone.
         Err(TryRecvError::Disconnected) => Some(OperatorRequest::Disconnect),
     };
-    control(port, storage, shared, || connected.elapsed(), next_request);
+    control(
+        port,
+        Ok(storage),
+        shared,
+        || connected.elapsed(),
+        next_request,
+    );
 }
 
 impl Link {

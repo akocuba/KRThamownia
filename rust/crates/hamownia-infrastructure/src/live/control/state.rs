@@ -11,6 +11,8 @@ use std::time::Duration;
 /// An older reading is not shown as the current one. The session applies the
 /// same limit to a Start.
 const MAX_SHOWN_AGE: Duration = Duration::from_secs(1);
+/// A line through a longer break would pretend that something was measured there.
+const MIN_CURVE_BREAK: Duration = Duration::from_secs(1);
 
 /// Passes the state of a session to the thread that draws it.
 #[derive(Debug, Default)]
@@ -27,6 +29,13 @@ pub struct SessionState {
     /// Why the last Start was rejected. Cleared by the next accepted one.
     pub rejected_start: Option<NotReady>,
     pub arm: Option<Meters>,
+    /// When any bytes came last. `None` before the first ones.
+    pub last_data: Option<Duration>,
+    /// Whether the device has been silent for too long. After the connection it
+    /// gets more time for its restart.
+    pub silent: bool,
+    /// The last reading came in the RPM/G format, which never allows a Start.
+    pub old_firmware: bool,
     pub rpm: Indication,
     /// In N·m.
     pub torque: Indication,
@@ -80,11 +89,15 @@ pub struct CurvePoint {
     pub rpm: f64,
     pub torque: f64,
     pub power: f64,
+    /// Whether no line leads here from the previous point.
+    pub starts_line: bool,
 }
 
 /// "Saved" always means a committed transaction, never data in the queue.
 #[derive(Debug, Clone, Default)]
 pub struct StorageState {
+    /// Without a file nothing is stored from the beginning.
+    pub has_file: bool,
     /// Time of the last saved entry since the connection.
     pub saved_until: Duration,
     /// Results are saved in order, so these are the first ones.
@@ -131,6 +144,9 @@ impl Default for SessionState {
             readiness: Err(NotReady::Taring),
             rejected_start: None,
             arm: None,
+            last_data: None,
+            silent: false,
+            old_firmware: false,
             rpm: Indication::default(),
             torque: Indication::default(),
             power: Indication::default(),
@@ -150,14 +166,35 @@ impl SessionState {
         measurement.number as u64 <= self.storage.saved_measurements
     }
 
-    pub(super) fn describe_measurements(&mut self, measurements: &[Measurement]) {
+    /// Ended measurements with samples that exist only on the screen.
+    pub fn unsaved_measurements(&self) -> impl Iterator<Item = &MeasurementSummary> {
+        self.measurements.iter().filter(|measurement| {
+            measurement.status != MeasurementStatus::Active
+                && measurement.samples > 0
+                && !self.is_saved(measurement)
+        })
+    }
+
+    pub(super) fn describe_measurements(
+        &mut self,
+        measurements: &[Measurement],
+        breaks: &CurveBreaks,
+    ) {
         if measurements.len() != self.measurements.len() {
             self.curve.clear();
         }
         self.measurements = measurements.iter().map(MeasurementSummary::new).collect();
         let samples = measurements.last().map_or(&[][..], Measurement::samples);
-        let new = &samples[self.curve.len()..];
-        self.curve.extend(new.iter().map(CurvePoint::new));
+        for index in self.curve.len()..samples.len() {
+            let previous = index.checked_sub(1).map(|previous| &samples[previous]);
+            let late = previous.is_none_or(|previous| {
+                samples[index].elapsed.saturating_sub(previous.elapsed) >= MIN_CURVE_BREAK
+            });
+            self.curve.push(CurvePoint {
+                starts_line: late || breaks.are_before(index),
+                ..CurvePoint::new(&samples[index])
+            });
+        }
     }
 }
 
@@ -188,7 +225,32 @@ impl CurvePoint {
             rpm: sample.reading.rpm.value(),
             torque: calculation.torque.newton_meters(),
             power: calculation.power.metric_horsepower(),
+            starts_line: false,
         }
+    }
+}
+
+/// Places in one measurement where a frame came without a fresh load.
+#[derive(Debug, Default)]
+pub struct CurveBreaks {
+    samples: usize,
+    /// Indexes of the samples after the breaks, in order.
+    before: Vec<usize>,
+}
+
+impl CurveBreaks {
+    pub fn add_sample(&mut self) {
+        self.samples += 1;
+    }
+
+    pub fn break_line(&mut self) {
+        if self.before.last() != Some(&self.samples) {
+            self.before.push(self.samples);
+        }
+    }
+
+    fn are_before(&self, sample: usize) -> bool {
+        self.before.binary_search(&sample).is_ok()
     }
 }
 
@@ -209,6 +271,14 @@ struct Reading {
 
 impl Indicators {
     pub fn receive(&mut self, at: Duration, line: &ReceivedLine) {
+        // The old firmware repeats the last load when the load cell is silent, so
+        // only the speed can be trusted.
+        if let Ok(Message::LegacyReading { rpm, .. }) = line.line.content {
+            self.rpm.set(at, rpm.value());
+            self.torque.withdrawn = true;
+            self.power.withdrawn = true;
+            return;
+        }
         let (Ok(Message::Frame(frame)), Some(report)) = (line.line.content, line.report) else {
             return;
         };

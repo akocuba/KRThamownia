@@ -1,7 +1,7 @@
 use super::state::StorageState;
 use crate::live::storage::{Saved, Storage, StorageFailure};
 use crate::recording::EntryStore;
-use crate::session_file::{Entry, MeasurementResult};
+use crate::session_file::{Entry, MeasurementResult, SessionFileError};
 use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -13,6 +13,7 @@ use std::time::Duration;
 pub struct TolerantStore {
     /// `None` once the storage has ended.
     storage: Option<Storage>,
+    has_file: bool,
     /// Never cleared, also when entries accepted earlier are saved later.
     failed: bool,
     /// Known only after the storage has ended.
@@ -25,12 +26,18 @@ pub struct TolerantStore {
 }
 
 impl TolerantStore {
-    pub fn new(storage: Storage) -> Self {
-        let saved = storage.saved();
+    /// An error means that there is no file at all.
+    pub fn new(storage: Result<Storage, SessionFileError>) -> Self {
+        let (storage, error) = match storage {
+            Ok(storage) => (Some(storage), None),
+            Err(error) => (None, Some(StorageFailure::Write(error))),
+        };
+        let saved = storage.as_ref().map(Storage::saved).unwrap_or_default();
         Self {
-            storage: Some(storage),
-            failed: false,
-            cause: None,
+            has_file: storage.is_some(),
+            storage,
+            failed: error.is_some(),
+            cause: error.map(Arc::new),
             saved,
             accepted: saved.number,
             waiting: VecDeque::new(),
@@ -49,6 +56,7 @@ impl TolerantStore {
             self.waiting.pop_front();
         }
         StorageState {
+            has_file: self.has_file,
             saved_until: self.saved.at,
             saved_measurements: self.saved.results,
             waiting: (self.waiting.front()).map(|(_, since)| at.saturating_sub(*since)),

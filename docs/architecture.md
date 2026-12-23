@@ -209,6 +209,8 @@ GUI odświeża się niezależnie od odbioru. Osobno otrzymuje aktualny stan (`Sn
 
 Pętlą pomiaru dla okna jest `control` z `live/control.rs`. Stan (`SessionState`) i próbki krzywej są pod jednym `Mutex` w `SharedState`, dlatego nie trzeba łączyć dwóch kolejek. Okno kopiuje cały stan i tylko te próbki, których jeszcze nie ma. Pętla `record` jest osobna, bo kończy się po restarcie płytki i po błędzie zapisu, a `control` działa dalej. Czytanie portu, cisza, tara, zapis i `Recording` są wspólne. Po odbiorze etapu 3 ocenimy, czy przenieść `record` na wspólną pętlę.
 
+Pętla decyduje też, gdzie linia wykresu się urywa. `CurvePoint::starts_line` jest ustawione, gdy od poprzedniej próbki minęło co najmniej 1000 ms czasu pomiaru albo była między nimi ramka STALE lub TARING. Próbki w 5,000 s i 5,999 s są więc połączone, a w 5,000 s i 6,000 s już nie. Odczyt poniżej progu RPM linii nie urywa. Dla formatu RPM/G stan podaje tylko prędkość, bo stary szkic po awarii wagi powtarza ostatnie obciążenie.
+
 Wczytanie wyniku historycznego do porównania podczas pomiaru powinno być możliwe bez ponownego przetworzenia całego strumienia. Na początek nie tworzymy stałego `Analysis Thread`. Sprawdzimy responsywność na realistycznych plikach. Kosztowna analiza nie powinna blokować `Measurement Thread`.
 
 ### Zgodność GUI i CLI
@@ -219,7 +221,7 @@ Interfejsy odpowiadają za dobór wejścia i prezentację, a wspólne biblioteki
 
 ### Potwierdzenie zapisu i Graceful Shutdown
 
-Rozróżniamy przyjęcie do kolejki, zapis do pliku, udaną synchronizację z nośnikiem i błąd. Potwierdzenia synchronizacji mogą być zbiorcze. Samo wysłanie wiadomości do `Storage Thread` nie uprawnia GUI do pokazania „Zapisano”. W `StorageState` „zapisane” oznacza transakcję SQLite zakończoną z `synchronous = FULL`, osobno dla ostatniego zdarzenia, liczby wyników pomiarów i końca sesji. Pole `waiting` podaje wiek najstarszych danych, które jeszcze na to czekają. Po pierwszym błędzie pole `failed` zostaje ustawione do końca sesji, także gdy później zatwierdzą się wcześniejsze porcje.
+Rozróżniamy przyjęcie do kolejki, zapis do pliku, udaną synchronizację z nośnikiem i błąd. Potwierdzenia synchronizacji mogą być zbiorcze. Samo wysłanie wiadomości do `Storage Thread` nie uprawnia GUI do pokazania „Zapisano”. W `StorageState` „zapisane” oznacza transakcję SQLite zakończoną z `synchronous = FULL`, osobno dla ostatniego zdarzenia, liczby wyników pomiarów i końca sesji. Pole `waiting` podaje wiek najstarszych danych, które jeszcze na to czekają. Po pierwszym błędzie pole `failed` zostaje ustawione do końca sesji, także gdy później zatwierdzą się wcześniejsze porcje. Gdy pliku nie udało się utworzyć, `has_file` ma wartość `false` i od początku nic nie jest zapisywane, ale pomiary są możliwe.
 
 Przy normalnym zamykaniu kończymy aktywny pomiar, zatrzymujemy odbiór i przekazujemy ostatnie dane sesji. `Storage Thread` opróżnia kolejkę i synchronizuje plik. Po potwierdzeniu wyniku aplikacja zwalnia zasoby i kończy pracę wątków. Po udanym zapisie GUI zamyka się bez pytania. Podczas oczekiwania pozostaje responsywne i pokazuje postęp. Jeśli zapis się nie udał, operator może zapisać dostępne wyniki w innym miejscu (zapis ratunkowy powstanie po pierwszej wersji okna), zamknąć mimo ostrzeżenia lub anulować zamknięcie okna. Anulowanie nie wznawia zakończonego pomiaru. Zapis odzyskanych wyników nie przywraca brakujących bajtów sesji.
 

@@ -1,7 +1,9 @@
+use super::SessionFileError;
 use hamownia_core::{
     ALGORITHM_VERSION, Command, DeviceCommand, DisconnectReason, MIN_SAMPLE_RPM, Meters, Rejection,
     Rpm,
 };
+use rusqlite::Connection;
 use std::fmt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
@@ -49,6 +51,17 @@ impl SessionInfo {
             algorithm_version: ALGORITHM_VERSION,
             port,
         }
+    }
+
+    /// The start in the time zone of this computer, in a form allowed in a file
+    /// name: `2026-12-23 14-41-12`. Two sessions may share it when the clocks go
+    /// back.
+    pub fn local_start(&self) -> Result<String, SessionFileError> {
+        // The standard library does not know time zones, but SQLite does.
+        let connection = Connection::open_in_memory()?;
+        let seconds = i64::try_from(self.started_at_unix_ms / 1000).unwrap_or(i64::MAX);
+        let query = "SELECT strftime('%Y-%m-%d %H-%M-%S', ?1, 'unixepoch', 'localtime')";
+        Ok(connection.query_row(query, [seconds], |row| row.get(0))?)
     }
 }
 

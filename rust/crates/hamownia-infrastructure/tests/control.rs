@@ -179,6 +179,14 @@ impl History {
 fn run(
     port: TestPort<'_>,
     storage: Storage,
+    decide: impl FnMut(&SessionState) -> Option<OperatorRequest>,
+) -> History {
+    run_with(port, Ok(storage), decide)
+}
+
+fn run_with(
+    port: TestPort<'_>,
+    storage: Result<Storage, SessionFileError>,
     mut decide: impl FnMut(&SessionState) -> Option<OperatorRequest>,
 ) -> History {
     let clock = port.clock;
@@ -311,10 +319,12 @@ fn two_measurements_in_one_file_agree_with_the_replay() {
         );
     }
     let curve_of = |result: &MeasurementResult| {
-        let samples = result.samples.iter().map(|sample| CurvePoint {
+        let samples = result.samples.iter().enumerate();
+        let samples = samples.map(|(index, sample)| CurvePoint {
             rpm: sample.rpm,
             torque: sample.torque,
             power: sample.power,
+            starts_line: index == 0,
         });
         samples.collect::<Vec<_>>()
     };
@@ -581,6 +591,171 @@ fn port_is_released_before_the_wait_for_the_disk() {
     let history = run_script(port, storage, &[(1300, Disconnect)]);
     assert!(started.elapsed() < HANG_GUARD);
     assert!(history.end().storage.closed);
+}
+
+/// A loaded frame with any device time.
+fn at_device_time(sequence: u32, device_ms: u32, state: &str, rpm: f64) -> Vec<u8> {
+    format!("RPM:{rpm:.1};G:-1000.0;MS:{device_ms};SEQ:{sequence};STATE:{state}\r\n").into_bytes()
+}
+
+#[test]
+fn curve_is_broken_where_nothing_was_measured() {
+    let clock = Cell::new(Duration::ZERO);
+    let port = TestPort::ready(&clock)
+        .chunk(1400, at_device_time(3, 5000, "OK", 3000.0))
+        .chunk(2399, at_device_time(4, 5999, "OK", 3000.0))
+        .chunk(3399, at_device_time(5, 6999, "OK", 3000.0))
+        // A frame below the threshold is a reading, so it does not break the line.
+        .chunk(3600, at_device_time(6, 7200, "OK", 299.0))
+        .chunk(3800, at_device_time(7, 7400, "OK", 3000.0))
+        // The state between two samples in one chunk must not be missed.
+        .chunk(
+            4000,
+            [
+                at_device_time(8, 7600, "OK", 3000.0),
+                at_device_time(9, 7800, "STALE", 3000.0),
+                at_device_time(10, 7900, "STALE", 3000.0),
+                at_device_time(11, 8000, "OK", 3000.0),
+            ]
+            .concat(),
+        )
+        .chunk(4200, at_device_time(12, 8200, "OK", 3000.0));
+    let requests = [
+        (0, SetArm(meters(0.5))),
+        (1200, Start),
+        (4200, Stop),
+        (4220, Start),
+        (4300, Disconnect),
+    ];
+    let history = run_script(port, any_storage(), &requests);
+    let starts: Vec<_> = history
+        .at(4200)
+        .curve
+        .iter()
+        .map(|p| p.starts_line)
+        .collect();
+    assert_eq!(starts, [true, false, true, false, false, true, false]);
+    assert_eq!(history.end().curve, []);
+}
+
+#[test]
+fn silence_is_shown_and_does_not_end_the_measurement() {
+    let clock = Cell::new(Duration::ZERO);
+    let port = TestPort::ready(&clock)
+        .chunk(1400, ok(3, 3000.0, -1000.0))
+        .chunk(2399, "R")
+        .chunk(4400, "\r\n")
+        .chunk(4600, ok(19, 3000.0, -1000.0));
+    let requests = [
+        (0, SetArm(meters(0.5))),
+        (1200, Start),
+        (4700, Stop),
+        (4800, Disconnect),
+    ];
+    let history = run_script(port, any_storage(), &requests);
+    let quiet = history.at(3380);
+    assert_eq!((quiet.silent, quiet.last_data), (false, Some(ms(2399))));
+    let silent = history.at(3420);
+    assert!(silent.silent && silent.active_measurement().is_some());
+    assert_eq!(silent.last_data, Some(ms(2399)));
+    assert!(!history.at(4400).silent);
+    assert_eq!(samples(history.end()), [2]);
+    assert!(!history.end().silent);
+}
+
+#[test]
+fn device_without_any_data_gets_ten_seconds() {
+    let clock = Cell::new(Duration::ZERO);
+    let requests = [(10_100, Disconnect)];
+    let history = run_script(TestPort::new(&clock), any_storage(), &requests);
+    assert!(!history.at(9980).silent);
+    let silent = history.at(10_000);
+    assert_eq!((silent.silent, silent.last_data), (true, None));
+}
+
+#[test]
+fn old_firmware_shows_the_speed_only() {
+    let clock = Cell::new(Duration::ZERO);
+    let mut port = TestPort::new(&clock);
+    for at in (200..=11_000).step_by(200) {
+        port = port.chunk(at, "RPM:3000.0;G:-1000.0\r\n");
+    }
+    let requests = [
+        (0, SetArm(meters(0.5))),
+        (10_900, Start),
+        (11_000, Disconnect),
+    ];
+    let history = run_script(port, any_storage(), &requests);
+    for at in [200, 10_880] {
+        let state = history.at(at);
+        assert!(state.old_firmware);
+        assert_eq!(state.rpm, now(3000.0));
+        assert_eq!(state.torque, Indication::default());
+        assert!(state.readiness.is_err());
+    }
+    assert_eq!(samples(history.end()), []);
+}
+
+#[test]
+fn lost_digit_of_the_device_time_interrupts_one_measurement_only() {
+    let clock = Cell::new(Duration::ZERO);
+    let port = TestPort::new(&clock)
+        .chunk(1000, at_device_time(58, 11_600, "OK", 3000.0))
+        .chunk(1200, at_device_time(59, 11_800, "OK", 3000.0))
+        .chunk(1400, at_device_time(60, 12_000, "OK", 3000.0))
+        .chunk(1600, at_device_time(61, 1200, "OK", 3000.0))
+        .chunk(1800, at_device_time(62, 12_400, "OK", 3000.0))
+        .chunk(2000, at_device_time(63, 12_600, "OK", 3000.0));
+    let requests = [
+        (0, SetArm(meters(0.5))),
+        (1200, Start),
+        (1800, Start),
+        (2100, Disconnect),
+    ];
+    let history = run_script(port, any_storage(), &requests);
+    let interrupted = history.at(1600);
+    let first = interrupted.measurements[0];
+    assert_eq!(first.status, MeasurementStatus::DeviceRestarted);
+    assert!(first.max_torque.is_some() && interrupted.readiness.is_err());
+    assert_eq!(history.at(1800).readiness, Ok(()));
+    assert_eq!(samples(history.end()), [1, 1]);
+}
+
+#[test]
+fn measurements_are_possible_without_a_file() {
+    let clock = Cell::new(Duration::ZERO);
+    let port = TestPort::ready(&clock)
+        .chunk(1400, ok(3, 3000.0, -1000.0))
+        .chunk(1600, ok(4, 0.0, 0.0))
+        .chunk(2000, ok(5, 3000.0, -1000.0));
+    let mut requests = VecDeque::from([
+        (0, SetArm(meters(0.5))),
+        (1200, Start),
+        (1500, Stop),
+        (1600, Start),
+        (1700, Stop),
+        (1800, Start),
+        (2100, Disconnect),
+    ]);
+    let error = SessionFileError::File(io::Error::other("disk full"));
+    let history = run_with(port, Err(error), |state| {
+        let due = requests.pop_front_if(|(at, _)| ms(*at) <= state.at);
+        due.map(|(_, request)| request)
+    });
+    for state in &history.0 {
+        assert!(state.storage.failed && !state.storage.has_file && !state.storage.closed);
+        assert!(state.storage.cause.is_some());
+        assert_eq!(state.storage.waiting, None);
+    }
+    let unsaved = |state: &SessionState| {
+        let numbers = state.unsaved_measurements().map(|m| m.number);
+        numbers.collect::<Vec<_>>()
+    };
+    // Neither an active measurement nor an empty one can be lost.
+    assert_eq!(unsaved(history.at(1400)), []);
+    assert_eq!(unsaved(history.at(2080)), [1]);
+    assert_eq!(samples(history.end()), [1, 0, 1]);
+    assert_eq!(unsaved(history.end()), [1, 3]);
 }
 
 /// Requests made one after another, each when its condition is met. The real

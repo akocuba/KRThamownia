@@ -141,12 +141,14 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
         if !self.look.prepare(ui.ctx(), places.unit) {
             return;
         }
+        // Asked before drawing, in which Escape closes an open list.
+        let has_open_list = Popup::is_any_open(ui.ctx());
         // The field for the arm comes before every Start, which uses its text.
         let screen = self.describe();
         self.draw_footer(ui, &places, &screen);
         let screen = self.describe();
         if !self.confirms_reconnection && self.closing == Closing::NotRequested {
-            self.handle_keys(ui.ctx(), &screen);
+            self.handle_keys(ui.ctx(), &screen, has_open_list);
         }
         self.draw_header(ui, &places, &screen);
         if !self.view.is_large {
@@ -266,7 +268,7 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
     }
 
     /// The keys follow the same rules as the buttons.
-    fn handle_keys(&mut self, ctx: &Context, screen: &Screen) {
+    fn handle_keys(&mut self, ctx: &Context, screen: &Screen, has_open_list: bool) {
         let (start, stop) =
             ctx.input(|input| (input.key_pressed(START_KEY), input.key_pressed(STOP_KEY)));
         if start && screen.can_start {
@@ -276,9 +278,7 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
             self.send(OperatorRequest::Stop);
         }
         // An open list takes the key for itself.
-        if self.view.is_large
-            && ctx.input(|input| input.key_pressed(Key::Escape))
-            && !Popup::is_any_open(ctx)
+        if self.view.is_large && ctx.input(|input| input.key_pressed(Key::Escape)) && !has_open_list
         {
             self.view.is_large = false;
             ctx.request_repaint();

@@ -6,8 +6,8 @@ use crate::paint::{announce, put};
 use crate::theme::{self, GRID, PANEL, POWER, TEXT, TORQUE, YELLOW};
 use crate::viewport::{Range, Series, Viewport};
 use eframe::egui::{
-    Align2, Color32, PointerButton, Rect, Response, Shape, Stroke, StrokeKind, Ui, UiBuilder, pos2,
-    vec2,
+    Align2, Color32, PointerButton, Pos2, Rect, Response, Shape, Stroke, StrokeKind, Ui, UiBuilder,
+    pos2, vec2,
 };
 use egui_plot::{
     AxisHints, GridInput, GridMark, HPlacement, Line, LineStyle, Plot, PlotBounds, PlotPoint,
@@ -146,7 +146,7 @@ impl Chart<'_> {
         view: &Viewport,
         u: f32,
     ) -> Option<Reading> {
-        let pointer = response.hover_pos()?;
+        let pointer = point_over(response, transform)?;
         let at = transform.value_from_position(pointer);
         let pointer = Pointer {
             rpm: at.x.clamp(range.low, range.high),
@@ -199,6 +199,11 @@ impl Chart<'_> {
     }
 }
 
+/// A drag that began on the chart is reported also outside of it.
+fn point_over(response: &Response, transform: &PlotTransform) -> Option<Pos2> {
+    (response.hover_pos()).filter(|pointer| transform.frame().contains(*pointer))
+}
+
 /// The wheel zooms, a drag moves and a double click shows everything. The next
 /// pass already has the new range.
 fn change_range(
@@ -210,7 +215,7 @@ fn change_range(
 ) {
     let before = view.clone();
     // Not when an open list or a question covers the chart.
-    if let Some(pointer) = response.hover_pos() {
+    if let Some(pointer) = point_over(response, transform) {
         let wheel = ui.input(|input| input.smooth_scroll_delta().y);
         if wheel != 0.0 {
             let rpm = transform.value_from_position(pointer).x;

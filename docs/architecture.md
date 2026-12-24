@@ -654,9 +654,9 @@ Podczas pomiaru wykres domyślnie dopasowuje zakres do danych. Operator może pr
 
 Kółko myszy zmienia zakres RPM wokół kursora, od całości do 800 RPM, a przeciąganie go przesuwa. Skala momentu i mocy się nie zmienia. Zakres zostaje po nowym Starcie, zmianie odniesienia i w następnej sesji, aż do „Całość” lub podwójnego kliknięcia. Gdy bieżący punkt trwającego pomiaru jest poza zakresem, przy „Całość” stoi „Pomiar poza widokiem”. Całość obejmuje też porównywany pomiar.
 
-Silnik może minąć te same obroty kilka razy, dlatego dla każdego przejścia bierzemy próbkę najbliższą w RPM. Spośród przejść równie bliskich, z dokładnością do jednej jednostki okna, decyduje wysokość kursora. Liczą się tylko widoczne krzywe i próbki w zakresie. Czas próbki liczymy od Startu. Zastrzeżeń do pojedynczej próbki okno jeszcze nie pokazuje.
+Silnik może minąć te same obroty kilka razy, dlatego dla każdego przejścia bierzemy próbkę najbliższą w RPM. Spośród przejść równie bliskich, z dokładnością do jednej jednostki okna, decyduje wysokość kursora. Liczą się tylko widoczne krzywe i próbki w zakresie, a wyjście obrotów poza zakres kończy przejście. Poza wykresem odczytu nie ma, także podczas przeciągania, które nadal przesuwa zakres. Czas próbki liczymy od Startu. Zastrzeżeń do pojedynczej próbki okno jeszcze nie pokazuje.
 
-Duży wykres zasłania pola liczb i listę pomiarów. Stan, przyciski i zapis zostają na swoich miejscach.
+Duży wykres zasłania pola liczb i listę pomiarów. Stan, przyciski i zapis zostają na swoich miejscach. Escape zamyka najpierw otwartą listę, a następne zmniejsza wykres.
 
 Operator może wyłączyć odniesienie, włączyć automatyczne porównanie z poprzednim pomiarem lub przypiąć wybrany pomiar odniesienia do czasu jego zmiany bądź odpięcia. Przy nowym Starcie tryb automatyczny wybiera ostatni prawidłowo zakończony pomiar z próbkami w bieżącej sesji. Pomija pomiary puste i przerwane. Jeśli nie ma odpowiedniego odniesienia, pokazujemy tylko bieżący pomiar. Przypięte odniesienie może pochodzić z innej sesji. Na wykresie identyfikujemy najwyżej dwa pomiary. Zmiana odniesienia nie usuwa pomiarów z historii.
 

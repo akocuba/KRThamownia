@@ -3,8 +3,8 @@
 
 use eframe::egui::accesskit::{Role, Toggled};
 use eframe::egui::{
-    Color32, Event, Id, Key, Modifiers, MouseWheelSource, MouseWheelUnit, Shape, TouchPhase, Ui,
-    ViewportCommand, ViewportEvent, ViewportId, vec2,
+    Color32, Event, Id, Key, Modifiers, MouseWheelSource, MouseWheelUnit, Popup, Shape, TouchPhase,
+    Ui, ViewportCommand, ViewportEvent, ViewportId, vec2,
 };
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -372,6 +372,19 @@ impl Window {
             _ => false,
         });
         drawn.count()
+    }
+
+    /// The numbers under the chart, without zero, and their places.
+    fn rpm_axis(&self) -> Vec<(u32, f32)> {
+        let chart = self.harness.get_by_label("Wykres momentu i mocy").rect();
+        let shapes = self.harness.output().shapes.iter();
+        let texts = shapes.filter_map(|clipped| match &clipped.shape {
+            Shape::Text(text) if text.pos.x > chart.left() && text.pos.y > chart.center().y => {
+                Some((text.galley.text().parse().ok()?, text.pos.x))
+            }
+            _ => None,
+        });
+        texts.filter(|(number, _)| *number >= 1000).collect()
     }
 
     /// Over the chart, on this share of its width.
@@ -867,13 +880,9 @@ fn open_list_does_not_block_start_and_stop() {
 #[test]
 fn new_window_shows_the_whole_chart_with_both_curves() {
     let window = Window::new("zoom-first");
-    let shapes = window.harness.output().shapes.iter();
-    let texts = shapes.filter_map(|clipped| match &clipped.shape {
-        Shape::Text(text) => text.galley.text().parse::<u32>().ok(),
-        _ => None,
-    });
-    let rpm: Vec<_> = texts.filter(|number| *number >= 1000).collect();
-    assert_eq!(rpm, [2000, 4000, 6000, 8000, 10_000, 12_000, 14_000]);
+    let numbers = window.rpm_axis().into_iter().map(|(number, _)| number);
+    let numbers: Vec<_> = numbers.collect();
+    assert_eq!(numbers, [2000, 4000, 6000, 8000, 10_000, 12_000, 14_000]);
     assert!(!window.can_click("Całość") && window.shows("Duży wykres"));
     assert!(window.shows("Wartości maksymalne") && !window.shows("Pomiar poza widokiem"));
     for series in ["Moment", "Moc"] {
@@ -1081,6 +1090,63 @@ fn large_chart_hides_only_the_numbers_and_the_list() {
     window.bench.get().has_disk = false;
     window.click("Połącz");
     window.wait_for("BEZ ZAPISU");
+}
+
+#[test]
+fn escape_closes_an_open_list_before_the_large_chart() {
+    for list in ["Port", "Porównanie"] {
+        // The ports can be chosen only without a session.
+        let mut window = Window::new("escape-list");
+        window.click("Duży wykres");
+        (window.harness)
+            .get_by_role_and_label(Role::ComboBox, list)
+            .click();
+        window.pass();
+        window.pass();
+        assert!(Popup::is_any_open(&window.harness.ctx), "{list}");
+        window.harness.key_press(Key::Escape);
+        window.pass();
+        window.pass();
+        assert!(!Popup::is_any_open(&window.harness.ctx), "{list}");
+        assert!(window.shows("Zmniejsz"), "{list}");
+        window.harness.key_press(Key::Escape);
+        window.pass();
+        window.pass();
+        assert!(window.shows("Duży wykres"), "{list}");
+    }
+}
+
+#[test]
+fn drag_outside_the_chart_moves_it_but_reads_and_zooms_nothing() {
+    let mut window = Window::connected("drag-outside");
+    window.measure(1);
+    window.point_at_chart(0.5);
+    window.turn_wheel(3.0);
+    let chart = window.harness.get_by_label("Wykres momentu i mocy").rect();
+    window.harness.drag_at(chart.center());
+    window.pass();
+    // A drag within the chart still reads.
+    window.harness.hover_at(chart.center() + vec2(20.0, 0.0));
+    window.pass();
+    window.pass();
+    assert!(window.shows("Przy kursorze"));
+    let before = window.rpm_axis();
+
+    let numbers = window.harness.get_by_label("RPM teraz").rect().center();
+    window.harness.hover_at(numbers);
+    window.pass();
+    window.pass();
+    assert!(window.shows("Wartości maksymalne") && !window.shows("Przy kursorze"));
+    let moved = window.rpm_axis();
+    assert_ne!(moved, before);
+    window.turn_wheel(-30.0);
+    assert_eq!(window.rpm_axis(), moved);
+
+    window.harness.hover_at(chart.center());
+    window.pass();
+    window.pass();
+    assert!(window.shows("Przy kursorze") && !window.shows("Wartości maksymalne"));
+    window.harness.drop_at(chart.center());
 }
 
 #[test]

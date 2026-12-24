@@ -204,6 +204,9 @@ pub struct Places {
     pub panel: Rect,
     pub maxima: Rect,
     pub chart: Rect,
+    /// The button that shows the whole chart and the one that enlarges it.
+    pub chart_buttons: [Rect; 2],
+    /// Empty when the chart is large.
     pub rows: Rect,
     pub footer: Rect,
 }
@@ -217,7 +220,14 @@ pub fn unit_of(window: Rect) -> f32 {
 }
 
 impl Places {
+    #[cfg(test)]
     pub fn new(window: Rect) -> Self {
+        Self::arrange(window, false)
+    }
+
+    /// A large chart takes the place of the plates and of the measurements.
+    /// Everything else stays where it was.
+    pub fn arrange(window: Rect, has_large_chart: bool) -> Self {
         let u = unit_of(window);
         let area = Rect::from_min_max(
             window.min + vec2(1.8, 1.4) * u,
@@ -249,13 +259,24 @@ impl Places {
         });
 
         let panel = Rect::from_min_max(
-            pos2(area.left() + 26.4 * u, top),
+            pos2(
+                area.left() + if has_large_chart { 0.0 } else { 26.4 * u },
+                top,
+            ),
             pos2(area.right(), bottom),
         );
         let inside = panel.shrink2(vec2(1.2, 0.9) * u);
         let part = |from: f32, to: f32| Rect::from_x_y_ranges(inside.x_range(), from..=to);
-        let rows = part(inside.bottom() - 5.1 * u, inside.bottom());
+        let rows = if has_large_chart { 0.0 } else { 5.1 * u };
+        let rows = part(inside.bottom() - rows, inside.bottom());
         let maxima = part(inside.top(), inside.top() + 6.9 * u);
+        let above_rows = if has_large_chart { 0.0 } else { 0.8 * u };
+        let chart = part(maxima.bottom() + 0.6 * u, rows.top() - above_rows);
+        // Between the names of the axes.
+        let button = |right: f32, width: f32| {
+            let corner = pos2(chart.right() - right * u, chart.top());
+            Rect::from_two_pos(corner, corner + vec2(-width, 2.0) * u)
+        };
         Self {
             unit: u,
             logo,
@@ -266,9 +287,37 @@ impl Places {
             plates,
             panel,
             maxima,
-            chart: part(maxima.bottom() + 0.6 * u, rows.top() - 0.8 * u),
+            chart,
+            chart_buttons: [button(20.0, 6.0), button(8.4, 11.0)],
             rows,
             footer,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::Pos2;
+
+    #[test]
+    fn large_chart_moves_nothing_that_tells_the_state() {
+        for size in [[1280.0, 720.0], SMALLEST_WINDOW, [1024.0, 768.0]] {
+            let window = Rect::from_min_size(Pos2::ZERO, size.into());
+            let [usual, large] = [false, true].map(|large| Places::arrange(window, large));
+            for (before, after) in [
+                (usual.status, large.status),
+                (usual.tare, large.tare),
+                (usual.start, large.start),
+                (usual.stop, large.stop),
+                (usual.footer, large.footer),
+            ] {
+                assert_eq!(before, after);
+            }
+            for place in [large.status, large.stop, large.footer] {
+                assert!(!large.panel.intersects(place));
+            }
+            assert!(large.chart.area() > 1.5 * usual.chart.area());
         }
     }
 }

@@ -2,8 +2,8 @@
 
 use hamownia_core::{DisconnectReason, MeasurementStatus, Meters, Rejection};
 use hamownia_infrastructure::live::{
-    FailedRequest, Indication, MeasurementSummary, NotReady, Peak, Phase, RequestedTare,
-    SessionState, StorageFailure,
+    CurvePoint, FailedRequest, Indication, MeasurementSummary, NotReady, Peak, Phase,
+    RequestedTare, SessionState, StorageFailure,
 };
 use hamownia_infrastructure::session_file::SessionFileError;
 use std::time::Duration;
@@ -427,6 +427,30 @@ pub fn describe_peak(peak: Option<Peak>, unit: &str) -> String {
             decimal(peak.rpm)
         ),
         None => NO_VALUE.to_owned(),
+    }
+}
+
+/// One sample, with the time since Start.
+pub fn describe_sample(sample: Option<&CurvePoint>) -> Maxima {
+    let texts = sample.map(|sample| {
+        [
+            format!(
+                "{} N·m przy {} RPM",
+                rounded(sample.torque, 2),
+                decimal(sample.rpm)
+            ),
+            format!(
+                "{} KM po {} s",
+                rounded(sample.power, 2),
+                tenths(sample.elapsed)
+            ),
+        ]
+    });
+    let [torque, power] = texts.unwrap_or_else(|| [NO_VALUE, NO_VALUE].map(str::to_owned));
+    Maxima {
+        title: String::new(),
+        torque,
+        power,
     }
 }
 

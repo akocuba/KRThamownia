@@ -178,6 +178,58 @@ impl Button<'_> {
     }
 }
 
+/// Its square has the color of what it shows.
+pub struct CheckBox<'a> {
+    pub label: &'a str,
+    pub font: FontId,
+    pub color: Color32,
+    pub checked: bool,
+    pub enabled: bool,
+}
+
+impl CheckBox<'_> {
+    /// Returns whether it was clicked.
+    pub fn put(self, ui: &mut Ui, place: Rect) -> bool {
+        let sense = if self.enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
+        let response = ui.interact(place, Id::unique(("check box", self.label)), sense);
+        response.widget_info(|| {
+            WidgetInfo::selected(Role::CheckBox, self.enabled, self.checked, self.label)
+        });
+        let size = self.font.size;
+        let middle = place.left_center() + vec2(0.6 * size, 0.0);
+        let square = Rect::from_center_size(middle, Vec2::splat(1.1 * size));
+        let painter = ui.painter();
+        if self.checked {
+            painter.rect_filled(square, 0.0, self.color);
+            let mark = [(-0.3, 0.0), (-0.08, 0.24), (0.32, -0.26)];
+            let mark = mark.map(|(x, y)| middle + vec2(x, y) * size);
+            painter.line(mark.to_vec(), Stroke::new(0.15 * size, PANEL));
+        } else {
+            let border = Stroke::new(0.12 * size, self.color);
+            painter.rect_stroke(square, 0.0, border, StrokeKind::Inside);
+        }
+        let color = if !self.checked {
+            TEXT_OFF
+        } else if self.enabled && response.hovered() {
+            theme::ORANGE
+        } else {
+            TEXT
+        };
+        let left = square.right() + 0.5 * size;
+        let galley = fit(painter, self.label, &self.font, color, place.right() - left);
+        painter.galley(pos2(left, middle.y - galley.size().y / 2.0), galley, color);
+        if response.has_focus() {
+            let ring = Stroke::new(0.15 * size, FOCUS);
+            painter.rect_stroke(place, 0.0, ring, StrokeKind::Outside);
+        }
+        response.clicked()
+    }
+}
+
 /// Only the sides are slanted. The text on it stays straight.
 pub fn slanted(painter: &Painter, place: Rect, slant: f32, fill: Color32) {
     let points = vec![

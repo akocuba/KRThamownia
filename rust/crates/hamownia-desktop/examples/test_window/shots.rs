@@ -5,8 +5,8 @@
 use crate::faults::Fault;
 use crate::port::{TrialPort, TrialPorts};
 use eframe::egui::{
-    ColorImage, Context, Event, IconData, Id, Key, Modifiers, RawInput, Ui, ViewportBuilder,
-    ViewportCommand,
+    ColorImage, Context, Event, IconData, Id, Key, Modifiers, MouseWheelSource, MouseWheelUnit,
+    RawInput, TouchPhase, Ui, ViewportBuilder, ViewportCommand, vec2,
 };
 use eframe::icon_data::IconDataExt;
 use hamownia_desktop::{App, SMALLEST_WINDOW, Setup, create_first_free, windows_font};
@@ -25,15 +25,22 @@ pub const USAGE: &str = "zrzuty KATALOG SCENA [1280x720] [skala=1.25] [czcionka-
 /// Every scene saves one or more moments.
 pub const SCENES: &str = "przebieg cisza odczyt awaria awaria-programu laczenie nieudane tara tara-bez-potwierdzenia \
     tara-niewyslana bez-pliku stary-program brak-danych utrata rozlaczenie skala wiele ramie \
-    lista pytania zapisuje fokus porownanie lista-porownania rozne-ramie";
+    lista pytania zapisuje fokus porownanie lista-porownania rozne-ramie \
+    zblizenie poza-widokiem ukryty-moment duzy-wykres duzy-wykres-awaria";
 
 enum Step {
     /// Puts the focus on a button drawn by the window.
     Focus(&'static str),
     /// The same and Enter.
     Choose(&'static str),
+    /// The same for a check box.
+    Toggle(&'static str),
     TypeArm(&'static str),
     Press(Key),
+    /// The simulated pointer, in shares of the window.
+    Point(f32, f32),
+    /// Lines of the wheel, up for a closer look.
+    Wheel(f32),
     CloseWindow,
     Save(&'static str),
     End,
@@ -362,6 +369,39 @@ fn choose_scene(name: &str) -> Option<Scene> {
             (13.5, start()),
             (18.0, Save("rozne-ramie")),
         ]),
+        "zblizenie" => usual(second_run(vec![
+            (30.0, Step::Point(0.62, 0.5)),
+            (31.0, Save("kursor")),
+            (31.2, Step::Wheel(4.0)),
+            (32.2, Save("zblizenie-i-kursor")),
+        ])),
+        // The next run begins below the range chosen after the first one.
+        "poza-widokiem" => usual(second_run(vec![
+            (20.0, Step::Point(0.65, 0.5)),
+            (20.5, Step::Wheel(8.0)),
+            (22.0, Step::Point(0.5, 0.95)),
+            (27.0, Save("pomiar-poza-widokiem")),
+        ])),
+        "ukryty-moment" => usual(second_run(vec![
+            (29.0, Step::Toggle("Moment")),
+            (31.0, Save("ukryty-moment")),
+        ])),
+        "duzy-wykres" => usual(second_run(vec![
+            (29.0, Choose("Duży wykres")),
+            (31.0, Save("duzy-wykres")),
+            (32.0, Step::Point(0.45, 0.5)),
+            (33.0, Save("duzy-wykres-kursor")),
+        ])),
+        "duzy-wykres-awaria" => Scene {
+            disk: Fault::FailedStorage,
+            ..failing(
+                Fault::StaleLoad,
+                second_run(vec![
+                    (29.0, Choose("Duży wykres")),
+                    (33.5, Save("duzy-wykres-awaria")),
+                ]),
+            )
+        },
         _ => return None,
     };
     Some(scene)
@@ -471,6 +511,11 @@ impl eframe::App for Shots {
                 focus(ctx, label);
                 input.events.extend(press(Key::Enter));
             }
+            Step::Toggle(label) => {
+                let mark = Id::unique(("check box", label));
+                ctx.memory_mut(|memory| memory.request_focus(mark));
+                input.events.extend(press(Key::Enter));
+            }
             Step::TypeArm(arm) => {
                 ctx.memory_mut(|memory| memory.request_focus(Id::unique("arm")));
                 input.events.push(Event::Text(arm.to_owned()));
@@ -478,6 +523,18 @@ impl eframe::App for Shots {
             }
             Step::CloseWindow => ctx.send_viewport_cmd(ViewportCommand::Close),
             Step::Press(key) => input.events.extend(press(key)),
+            Step::Point(x, y) => {
+                let window = ctx.content_rect();
+                let at = window.min + vec2(x, y) * window.size();
+                input.events.push(Event::PointerMoved(at));
+            }
+            Step::Wheel(lines) => input.events.push(Event::MouseWheel {
+                unit: MouseWheelUnit::Line,
+                delta: vec2(0.0, lines),
+                phase: TouchPhase::Move,
+                source: MouseWheelSource::Wheel,
+                modifiers: Modifiers::NONE,
+            }),
             Step::Save(moment) => {
                 let file = format!("{moment}-{}.png", self.name);
                 let file = self.directory.join(file);

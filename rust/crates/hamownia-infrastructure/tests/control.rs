@@ -337,6 +337,7 @@ fn two_measurements_in_one_file_agree_with_the_replay() {
     let curve_of = |result: &MeasurementResult| {
         let samples = result.samples.iter().enumerate();
         let samples = samples.map(|(index, sample)| CurvePoint {
+            elapsed: sample.elapsed,
             rpm: sample.rpm,
             torque: sample.torque,
             power: sample.power,

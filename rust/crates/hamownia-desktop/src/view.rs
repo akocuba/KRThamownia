@@ -1,11 +1,12 @@
 //! Draws the parts of [`Screen`] that only inform the operator.
 
-use crate::paint::{announce, cut, fit, fit_parts, fit_path, put, slanted};
+use crate::paint::{Button, CheckBox, Look, announce, cut, fit, fit_parts, fit_path, put, slanted};
 use crate::screen::{Maxima, Message, NO_VALUE, Number, Row, Screen, Tone};
 use crate::theme::{
     GREEN, GREEN_TEXT, GRID, ORANGE, PANEL, PLATE_OFF, POWER, Places, RED, RED_TEXT, TEXT,
     TEXT_DIM, TEXT_OFF, TORQUE, YELLOW, bold, narrow, narrow_bold, regular,
 };
+use crate::viewport::{Series, Viewport};
 use eframe::egui::text::{LayoutJob, TextWrapping};
 use eframe::egui::{
     Align2, Color32, FontId, Galley, Painter, Rect, ScrollArea, Shape, Stroke, Ui, UiBuilder, pos2,
@@ -212,22 +213,29 @@ pub fn place_choice(places: &Places) -> Rect {
     )
 }
 
-/// The exact results of the last measurement and of the one compared with it.
-/// The headings and the lines are also the legend of the chart, which this way
-/// covers no curve.
+/// The exact results of the last measurement and of the one compared with it,
+/// or their samples at the `pointer`. The headings and the lines are also the
+/// legend of the chart, which this way covers no curve. The headings hide and
+/// show torque and power.
 pub fn draw_maxima(
     ui: &mut Ui,
     places: &Places,
     maxima: Option<&Maxima>,
     reference: Option<&Maxima>,
     warning: Option<&str>,
+    pointer: Option<f64>,
+    view: &mut Viewport,
 ) {
     let (place, u) = (places.maxima, places.unit);
     let columns = [0.0, 33.5, 51.0].map(|x| place.left() + x * u);
     let widths = [32.0, 16.5, place.width() / u - 51.0].map(|width| width * u);
     let small = regular(1.2 * u);
 
-    let title = "Wartości maksymalne";
+    let title = pointer.map_or_else(
+        || "Wartości maksymalne".to_owned(),
+        |rpm| format!("Przy kursorze, {rpm:.0} RPM"),
+    );
+    let title = &title;
     let galley = fit(ui.painter(), title, &small, TEXT_DIM, widths[0]);
     let title = put(
         ui,
@@ -242,16 +250,22 @@ pub fn draw_maxima(
         let galley = fit(ui.painter(), warning, &bold(1.2 * u), YELLOW, width);
         put(ui, at, Align2::LEFT_CENTER, warning, galley);
     }
-    for (x, title, color) in [(columns[1], "Moment", TORQUE), (columns[2], "Moc", POWER)] {
-        let galley = fit(ui.painter(), title, &small, TEXT_DIM, 8.0 * u);
-        let at = pos2(x + 3.4 * u, place.top());
-        let title = put(ui, at, Align2::LEFT_TOP, title, galley);
-        let line = [
-            pos2(x, title.center().y),
-            pos2(x + 2.6 * u, title.center().y),
-        ];
-        ui.painter()
-            .line_segment(line, Stroke::new(0.42 * u, color));
+    for (x, label, color, series) in [
+        (columns[1], "Moment", TORQUE, Series::Torque),
+        (columns[2], "Moc", POWER, Series::Power),
+    ] {
+        let corner = pos2(x, title.center().y - u);
+        let mark = CheckBox {
+            label,
+            font: small.clone(),
+            color,
+            checked: view.shows(series),
+            enabled: view.can_toggle(series),
+        };
+        if mark.put(ui, Rect::from_min_size(corner, vec2(9.0, 2.0) * u)) {
+            view.toggle(series);
+            ui.request_repaint();
+        }
     }
 
     let y = place.top() + 3.0 * u;
@@ -283,13 +297,48 @@ pub fn draw_maxima(
             continue;
         };
         for (number, text) in [(1, &maxima.torque), (2, &maxima.power)] {
-            let number_end = text.find(' ').filter(|_| text.contains("RPM"));
+            let number_end = text
+                .find(' ')
+                .filter(|_| text.starts_with(|first: char| first == '-' || first.is_ascii_digit()));
             let (value, rest) = text.split_at(number_end.unwrap_or(0));
             let parts = [(value, bold(1.7 * u)), (rest, regular(1.35 * u))];
             let galley = fit_parts(ui.painter(), &parts, TEXT, widths[number]);
             let at = pos2(columns[number], y);
             put(ui, at, Align2::LEFT_CENTER, text, galley);
         }
+    }
+}
+
+/// Above the chart. The place next to them tells that the current point of a
+/// measurement is not on the chart.
+pub fn draw_chart_buttons(ui: &mut Ui, places: &Places, view: &mut Viewport, is_beyond: bool) {
+    let u = places.unit;
+    let [whole, large] = places.chart_buttons;
+    let button = |label, enabled| Button {
+        label,
+        font: regular(1.25 * u),
+        hint: None,
+        look: Look::Outlined,
+        enabled,
+    };
+    if button("Całość", view.is_zoomed()).put(ui, whole) {
+        view.show_all();
+        ui.request_repaint();
+    }
+    let label = if view.is_large {
+        "Zmniejsz"
+    } else {
+        "Duży wykres"
+    };
+    if button(label, true).put(ui, large) {
+        view.is_large = !view.is_large;
+        ui.request_repaint();
+    }
+    if is_beyond {
+        let text = "Pomiar poza widokiem";
+        let at = whole.left_center() - vec2(0.8 * u, 0.0);
+        let galley = fit(ui.painter(), text, &narrow_bold(1.45 * u), YELLOW, 12.4 * u);
+        put(ui, at, Align2::RIGHT_CENTER, text, galley);
     }
 }
 
@@ -461,34 +510,53 @@ mod tests {
                 [1024.0, 768.0],
                 [1920.0, 800.0],
             ] {
-                let places = Places::new(Rect::from_min_size(Pos2::ZERO, size.into()));
-                let shapes = draw_shapes(size, font.clone(), |ui, _| {
-                    draw_status(ui, &places, &screen, &[problem]);
-                    draw_numbers(ui, &places, &screen);
-                    let maxima = screen.maxima.as_ref();
-                    let warning = "Różne ramię: 0,525 m i 0,515 m";
-                    draw_maxima(ui, &places, maxima, maxima, Some(warning));
-                    draw_rows(ui, &places, &screen.measurements);
-                    let left = places.footer.left() + 52.0 * places.unit;
-                    let place = places.footer.with_min_x(left);
-                    let file = Path::new("C:/Sesje/2026-12-23 14-44-12 (2).krt");
-                    if let Some(storage) = &screen.storage {
-                        draw_storage(ui, place, places.unit, Some(storage), Some(file));
+                for is_large in [false, true] {
+                    let window = Rect::from_min_size(Pos2::ZERO, size.into());
+                    let places = Places::arrange(window, is_large);
+                    let shapes = draw_shapes(size, font.clone(), |ui, _| {
+                        draw_status(ui, &places, &screen, &[problem]);
+                        if !is_large {
+                            draw_numbers(ui, &places, &screen);
+                            draw_rows(ui, &places, &screen.measurements);
+                        }
+                        let maxima = screen.maxima.as_ref();
+                        let warning = "Różne ramię: 0,525 m i 0,515 m";
+                        for pointer in [None, Some(14_000.0)] {
+                            let view = &mut Viewport::default();
+                            draw_maxima(ui, &places, maxima, maxima, Some(warning), pointer, view);
+                        }
+                        let view = &mut Viewport::default();
+                        view.is_large = is_large;
+                        draw_chart_buttons(ui, &places, view, true);
+                        let left = places.footer.left() + 52.0 * places.unit;
+                        let place = places.footer.with_min_x(left);
+                        let file = Path::new("C:/Sesje/2026-12-23 14-44-12 (2).krt");
+                        if let Some(storage) = &screen.storage {
+                            draw_storage(ui, place, places.unit, Some(storage), Some(file));
+                        }
+                    });
+                    let texts = shapes.into_iter().filter_map(|shape| match shape {
+                        Shape::Text(text) => Some((text.visual_bounding_rect(), text.galley)),
+                        _ => None,
+                    });
+                    let galleys: Vec<_> = texts.collect();
+                    assert!(galleys.len() > 15, "{}", galleys.len());
+                    let mut parts = vec![places.status, places.maxima, places.rows, places.footer];
+                    if !is_large {
+                        parts.extend(places.plates);
                     }
-                });
-                let texts = shapes.into_iter().filter_map(|shape| match shape {
-                    Shape::Text(text) => Some((text.visual_bounding_rect(), text.galley)),
-                    _ => None,
-                });
-                let galleys: Vec<_> = texts.collect();
-                assert!(galleys.len() > 30, "{}", galleys.len());
-                let mut parts = vec![places.status, places.maxima, places.rows, places.footer];
-                parts.extend(places.plates);
-                for (place, galley) in galleys {
-                    let text = galley.text();
-                    assert!(!galley.elided, "{font:?} {size:?}: {text}");
-                    let inside = (parts.iter()).any(|part| part.expand(1.0).contains_rect(place));
-                    assert!(inside, "{font:?} {size:?}: {text} {place:?}");
+                    parts.extend(places.chart_buttons);
+                    // After the mark of trial data, which ends here.
+                    let note = places.chart_buttons[0];
+                    let left = places.chart.left() + 27.5 * places.unit;
+                    parts.push(note.with_max_x(note.left()).with_min_x(left));
+                    for (place, galley) in galleys {
+                        let text = galley.text();
+                        assert!(!galley.elided, "{font:?} {size:?}: {text}");
+                        let inside =
+                            (parts.iter()).any(|part| part.expand(1.0).contains_rect(place));
+                        assert!(inside, "{font:?} {size:?}: {text} {place:?}");
+                    }
                 }
             }
         }

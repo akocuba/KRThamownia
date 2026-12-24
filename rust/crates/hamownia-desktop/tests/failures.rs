@@ -3,10 +3,11 @@
 
 use eframe::egui::accesskit::Role;
 use eframe::egui::{
-    Color32, Event, Id, Key, Modifiers, Shape, Ui, ViewportCommand, ViewportEvent, ViewportId, vec2,
+    Color32, Event, Id, Key, Modifiers, MouseWheelSource, MouseWheelUnit, Shape, TouchPhase, Ui,
+    ViewportCommand, ViewportEvent, ViewportId, vec2,
 };
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use hamownia_desktop::{App, NewFile, Setup, create_first_free, windows_font};
 use hamownia_infrastructure::live::BatchWriter;
 use hamownia_infrastructure::replay::replay_session;
@@ -371,6 +372,34 @@ impl Window {
             _ => false,
         });
         drawn.count()
+    }
+
+    /// Over the chart, on this share of its width.
+    fn point_at_chart(&mut self, share: f32) {
+        let chart = self.harness.get_by_label("Wykres momentu i mocy").rect();
+        let at = chart.left_center() + vec2(share * chart.width(), 0.0);
+        self.harness.hover_at(at);
+        self.pass();
+        self.pass();
+    }
+
+    fn turn_wheel(&mut self, lines: f32) {
+        self.harness.event(Event::MouseWheel {
+            unit: MouseWheelUnit::Line,
+            delta: vec2(0.0, lines),
+            phase: TouchPhase::Move,
+            source: MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        });
+        // It turns smoothly.
+        for _ in 0..60 {
+            self.pass();
+        }
+    }
+
+    fn can_click(&self, label: &str) -> bool {
+        let button = (self.harness).get_by_role_and_label(Role::Button, label);
+        !button.accesskit_node().is_disabled()
     }
 
     fn open_comparisons(&mut self) {
@@ -809,6 +838,226 @@ fn open_list_does_not_block_start_and_stop() {
     window.start(1);
     window.stop(1);
     assert!(window.shows("Bez porównania"));
+}
+
+#[test]
+fn zoom_stays_with_the_next_start_and_tells_what_is_beyond() {
+    let beyond = "Pomiar poza widokiem";
+    let mut window = Window::connected("zoom");
+    assert!(!window.can_click("Całość"));
+    window.measure(1);
+    // About 10 000 RPM, and the engine has 3000.
+    window.point_at_chart(0.7);
+    window.turn_wheel(5.0);
+    assert!(window.can_click("Całość"));
+    // Nothing is measured now.
+    assert!(!window.shows(beyond));
+    window.start(2);
+    assert!(window.shows(beyond) && window.can_click("Całość"));
+    window.bench.get().rpm = 10_000.0;
+    window.wait_for("przy 10000 RPM");
+    assert!(!window.shows(beyond));
+    window.bench.get().rpm = 3000.0;
+    window.wait_until("beyond again", |window| window.shows(beyond));
+    // The comparison changes only the curves.
+    window.compare_with("Bez porównania");
+    assert!(window.shows(beyond) && window.can_click("Całość"));
+    window.click("Całość");
+    assert!(!window.shows(beyond) && !window.can_click("Całość"));
+    window.stop(2);
+}
+
+#[test]
+fn engine_without_samples_may_also_be_beyond_the_chart() {
+    let beyond = "Pomiar poza widokiem";
+    let mut window = Window::connected("zoom-no-samples");
+    // About 10 000 RPM.
+    window.point_at_chart(0.7);
+    window.turn_wheel(5.0);
+    // Too slow for a sample.
+    window.bench.get().rpm = 200.0;
+    window.wait_a_moment();
+    window.harness.key_press(Key::F5);
+    window.wait_for("Pomiar 1 trwa");
+    assert!(!window.shows("próbki: ") && window.shows(beyond));
+    window.bench.get().rpm = 10_000.0;
+    window.wait_for("przy 10000 RPM");
+    assert!(!window.shows(beyond));
+    // The last sample stays on the chart, but the engine does not.
+    window.bench.get().device = Device::Stale;
+    window.wait_a_moment();
+    assert!(!window.shows(beyond));
+    window.bench.get().rpm = 3000.0;
+    window.wait_until("beyond", |window| window.shows(beyond));
+}
+
+#[test]
+fn zoom_and_large_chart_stay_in_the_next_session() {
+    let mut window = Window::connected("zoom-session");
+    window.measure(1);
+    window.click("Duży wykres");
+    window.point_at_chart(0.7);
+    window.turn_wheel(5.0);
+    window.click("Rozłącz");
+    window.wait_for("Sesja zapisana");
+    window.click("Połącz");
+    window.wait_for("Gotowy");
+    assert!(window.can_click("Całość") && window.shows("Zmniejsz"));
+    assert!(!window.shows("Pomiar poza widokiem"));
+    window.start(1);
+    assert!(window.shows("Pomiar poza widokiem"));
+}
+
+#[test]
+fn wheel_over_an_open_list_does_not_zoom() {
+    let mut window = Window::connected("wheel-list");
+    // So many that the list has to be scrolled.
+    for number in 1..=12 {
+        window.measure(number);
+    }
+    window.open_comparisons();
+    let last = |window: &Window| {
+        let one = (window.harness).get_by_role_and_label(Role::Button, "Pomiar 1");
+        one.rect().center()
+    };
+    let place = (window.harness)
+        .get_by_role_and_label(Role::Button, "Pomiar 9")
+        .rect();
+    let chart = (window.harness)
+        .get_by_label("Wykres momentu i mocy")
+        .rect();
+    assert!(chart.contains(place.center()));
+    window.harness.hover_at(place.center());
+    window.pass();
+    let before = last(&window);
+    window.turn_wheel(-3.0);
+    assert!(last(&window).y < before.y - 10.0);
+    // Also when the list is already at its end.
+    window.turn_wheel(-30.0);
+    window.turn_wheel(30.0);
+    window.turn_wheel(30.0);
+    assert!(!window.can_click("Całość"));
+    assert!(!window.shows("Przy kursorze"));
+}
+
+#[test]
+fn pointer_reads_both_measurements() {
+    let mut window = Window::connected("pointer");
+    window.measure(1);
+    window.point_at_chart(0.5);
+    assert!(window.shows("Przy kursorze, 7") && window.shows("4,90 N·m przy 3000 RPM"));
+    assert!(window.shows("2,09 KM po "));
+    // There is nothing to compare with yet.
+    assert_eq!(
+        window
+            .harness
+            .query_all_by_label_contains(" KM po ")
+            .count(),
+        1
+    );
+    window.bench.get().rpm = 6000.0;
+    window.harness.key_press(Key::F5);
+    window.wait_for("4,19 KM po ");
+    assert_eq!(
+        window
+            .harness
+            .query_all_by_label_contains(" KM po ")
+            .count(),
+        2
+    );
+    window.stop(2);
+    window.compare_with("Pomiar 2");
+    window.point_at_chart(0.5);
+    assert!(window.shows("To ten sam pomiar") && window.shows("4,19 KM po "));
+    // Above the chart there are the maxima again.
+    let title = window.harness.get_by_label("Moment [N·m]").rect().center();
+    window.harness.hover_at(title);
+    window.pass();
+    window.pass();
+    assert!(window.shows("Wartości maksymalne") && !window.shows(" KM po "));
+}
+
+#[test]
+fn keys_work_in_a_drag_and_on_a_large_zoomed_chart() {
+    let mut window = Window::connected("drag");
+    window.click("Duży wykres");
+    window.point_at_chart(0.3);
+    window.turn_wheel(3.0);
+    let chart = window.harness.get_by_label("Wykres momentu i mocy").rect();
+    window.harness.drag_at(chart.center());
+    window.pass();
+    for (number, moved) in [(1, 40.0), (2, 80.0)] {
+        window.harness.hover_at(chart.center() + vec2(moved, 0.0));
+        window.pass();
+        window.start(number);
+        window.stop(number);
+    }
+    window.harness.drop_at(chart.center());
+    window.pass();
+    assert!(window.shows("Zmniejsz"));
+}
+
+#[test]
+fn large_chart_hides_only_the_numbers_and_the_list() {
+    let mut window = Window::connected("large");
+    window.start(1);
+    assert!(window.shows("RPM teraz") && window.shows("próbki: "));
+    window.click("Duży wykres");
+    assert!(!window.shows("RPM teraz") && !window.shows("próbki: "));
+    assert!(window.shows("Pomiar 1 trwa") && window.shows("Zapis działa"));
+    assert!(window.can_click("Stop (F8)"));
+    window.bench.get().disk_fails = true;
+    window.wait_for("BŁĄD ZAPISU. W pliku dane do");
+    window.bench.get().device = Device::Stale;
+    window.wait_for("odczytu wagi");
+    window.bench.get().device = Device::Sending;
+    window.stop(1);
+
+    // Escape closes first what is open over the chart.
+    window.open_comparisons();
+    window.harness.key_press(Key::Escape);
+    window.pass();
+    window.pass();
+    assert!(window.shows("Zmniejsz") && !window.shows("Bez porównania"));
+    window.click("Rozłącz");
+    window.wait_for("Rozłączono");
+    window.click("Połącz");
+    assert!(window.shows("Pomiar 1 nie jest zapisany"));
+    window.harness.key_press(Key::Escape);
+    window.pass();
+    window.pass();
+    // The question waits for an answer.
+    assert!(window.shows("Zmniejsz") && window.shows("Pomiar 1 nie jest zapisany"));
+    window.click("Anuluj");
+    window.harness.key_press(Key::Escape);
+    window.pass();
+    window.pass();
+    assert!(window.shows("Duży wykres") && window.shows("RPM teraz"));
+
+    let mut window = Window::new("large-without-file");
+    window.click("Duży wykres");
+    window.bench.get().has_disk = false;
+    window.click("Połącz");
+    window.wait_for("BEZ ZAPISU");
+}
+
+#[test]
+fn one_of_torque_and_power_is_always_visible() {
+    let mut window = Window::connected("hidden");
+    window.measure(1);
+    let is_disabled = |window: &Window, label| {
+        let mark = (window.harness).get_by_role_and_label(Role::CheckBox, label);
+        mark.accesskit_node().is_disabled()
+    };
+    assert!(!is_disabled(&window, "Moment") && !is_disabled(&window, "Moc"));
+    (window.harness)
+        .get_by_role_and_label(Role::CheckBox, "Moment")
+        .click();
+    window.pass();
+    window.pass();
+    assert!(is_disabled(&window, "Moc") && !is_disabled(&window, "Moment"));
+    // The exact results stay.
+    assert!(window.shows("4,90 N·m przy 3000 RPM"));
 }
 
 #[test]

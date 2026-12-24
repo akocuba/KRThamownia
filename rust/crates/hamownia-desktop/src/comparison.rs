@@ -178,11 +178,13 @@ mod tests {
     use super::*;
     use MeasurementStatus::{Active, DeviceRestarted, Stopped};
     use hamownia_core::Meters;
+    use std::time::Duration;
 
     /// Every measurement has its number as the torque of all its samples.
     fn session(measurements: &[(MeasurementStatus, usize)]) -> SessionState {
         let curve = |number: usize, samples: usize| {
             let point = |index: usize| CurvePoint {
+                elapsed: Duration::ZERO,
                 rpm: 1000.0 + index as f64,
                 torque: number as f64,
                 power: 1.0,

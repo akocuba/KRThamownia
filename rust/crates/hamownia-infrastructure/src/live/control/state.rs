@@ -105,6 +105,8 @@ pub struct Peak {
 /// Units: RPM, N·m, metric horsepower.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CurvePoint {
+    /// Since Start.
+    pub elapsed: Duration,
     pub rpm: f64,
     pub torque: f64,
     pub power: f64,
@@ -251,6 +253,7 @@ impl CurvePoint {
     fn new(sample: &Sample) -> Self {
         let calculation = sample.reading.calculation;
         Self {
+            elapsed: sample.elapsed,
             rpm: sample.reading.rpm.value(),
             torque: calculation.torque.newton_meters(),
             power: calculation.power.metric_horsepower(),

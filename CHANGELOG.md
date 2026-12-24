@@ -12,6 +12,9 @@ Zmiany widoczne dla operatora i użytkownika CLI. Wersje aplikacji i firmware nu
 - Okno pyta, zanim ponowne połączenie lub zamknięcie usunie wyniki, których nie ma w pliku, także po błędzie programu w trakcie pomiaru. Przy długim zapisie wymienia te pomiary obok „Zamknij mimo to”.
 - Przycisk Tara w oknie zeruje wagę w trakcie sesji, poza pomiarem. „Gotowy” wraca po potwierdzeniu płytki i dwóch świeżych odczytach. Gdy płytka nie potwierdzi tary w 5 s albo nie uda się wysłać polecenia, okno prosi o ponowienie.
 - Okno porównuje bieżący pomiar z poprzednim zakończonym w tej sesji: przerywane krzywe i drugi wiersz maksimów. Z listy można wybrać inny pomiar sesji albo wyłączyć porównanie. Wybrany pomiar zostaje także po ponownym połączeniu, jeśli jest zapisany. Przy różnym ramieniu okno ostrzega.
+- Wykres w oknie można przybliżyć kółkiem myszy i przesunąć. „Całość” lub podwójne kliknięcie pokazuje wszystko. Gdy trwający pomiar jest poza widocznym zakresem, okno o tym informuje.
+- Po wskazaniu wykresu okno podaje najbliższą próbkę obu pomiarów: moment, RPM, moc i czas od Startu.
+- Moment lub moc można ukryć na wykresie. „Duży wykres” zajmuje miejsce liczb i listy pomiarów, Escape go zmniejsza.
 - `hamownia-cli devices` wypisuje porty szeregowe z identyfikatorami USB bez otwierania portów.
 - `hamownia-cli probe <PORT>` słucha urządzenia i podaje format danych, liczbę linii oraz odstęp między nimi. Niczego nie wysyła.
 - `hamownia-cli record <PORT> <PLIK>` nagrywa surowe dane do nowego pliku sesji. Kończy po `--duration` lub po Enter. Informuje o ciszy, utracie połączenia i chwili, od której można obciążyć tensometr. `--tare` wysyła jedną tarę. Nagrywanie sprawdzono na porcie testowym, jeszcze nie na płytce.

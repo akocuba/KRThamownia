@@ -3,16 +3,22 @@ use crate::chart::Chart;
 use crate::comparison::{Choice, Comparison};
 use crate::link::{Attempt, CreateFile, Link, Progress};
 use crate::paint::{self, Button, announce, fit, put};
-use crate::screen::{Connection, Screen, Tone, describe, describe_unsaved};
+use crate::screen::{
+    Connection, Maxima, Screen, Tone, describe, describe_sample, describe_unsaved,
+};
 use crate::theme::{
     GROUND, Look, ORANGE, PANEL, PLATE_OFF, Places, RED_TEXT, TEXT, TEXT_DIM, YELLOW, bold, narrow,
     narrow_bold, regular,
 };
-use crate::view::{draw_maxima, draw_numbers, draw_rows, draw_status, draw_storage, place_choice};
+use crate::view::{
+    draw_chart_buttons, draw_maxima, draw_numbers, draw_rows, draw_status, draw_storage,
+    place_choice,
+};
+use crate::viewport::Viewport;
 use eframe::egui::accesskit::Role;
 use eframe::egui::{
-    self, Align, Align2, Color32, ComboBox, Context, Frame, Id, Key, Layout, Modal, Rect, RichText,
-    Stroke, TextEdit, Ui, UiBuilder, ViewportCommand, WidgetInfo, pos2, vec2,
+    self, Align, Align2, Color32, ComboBox, Context, Frame, Id, Key, Layout, Modal, Popup, Rect,
+    RichText, Stroke, TextEdit, Ui, UiBuilder, ViewportCommand, WidgetInfo, pos2, vec2,
 };
 use hamownia_core::Meters;
 use hamownia_infrastructure::live::{OperatorRequest, SessionState};
@@ -60,6 +66,8 @@ pub struct App<P> {
     link: Option<Link>,
     /// The measurement to compare with.
     choice: Choice,
+    /// What is visible on the chart. It stays also in the next session.
+    view: Viewport,
     broken: bool,
     /// Whether the end of the current session has been reported.
     end_reported: bool,
@@ -102,6 +110,7 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
             attempt: None,
             link: None,
             choice: Choice::default(),
+            view: Viewport::default(),
             broken: false,
             end_reported: false,
             problem: None,
@@ -128,7 +137,7 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
     pub fn draw(&mut self, ui: &mut Ui) {
         let window = ui.max_rect();
         ui.painter().rect_filled(window, 0.0, GROUND);
-        let places = Places::new(window);
+        let places = Places::arrange(window, self.view.is_large);
         if !self.look.prepare(ui.ctx(), places.unit) {
             return;
         }
@@ -140,7 +149,9 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
             self.handle_keys(ui.ctx(), &screen);
         }
         self.draw_header(ui, &places, &screen);
-        draw_numbers(ui, &places, &screen);
+        if !self.view.is_large {
+            draw_numbers(ui, &places, &screen);
+        }
         self.draw_measurements(ui, &places, &screen);
         self.draw_questions(ui.ctx(), places.unit);
     }
@@ -264,6 +275,14 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
         if stop && screen.can_stop {
             self.send(OperatorRequest::Stop);
         }
+        // An open list takes the key for itself.
+        if self.view.is_large
+            && ctx.input(|input| input.key_pressed(Key::Escape))
+            && !Popup::is_any_open(ctx)
+        {
+            self.view.is_large = false;
+            ctx.request_repaint();
+        }
     }
 
     fn draw_header(&mut self, ui: &mut Ui, places: &Places, screen: &Screen) {
@@ -347,32 +366,56 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
         draw_choice(ui, place_choice(places), u, &mut self.choice, state);
         // What was chosen above is already drawn.
         let comparison = self.choice.find(state);
-        let warning = comparison.warning(state);
-        draw_maxima(
-            ui,
-            places,
-            screen.maxima.as_ref(),
-            comparison.maxima().as_ref(),
-            warning.as_deref(),
-        );
         let measuring = state.filter(|_| screen.can_stop);
         let curve = state.map_or(&[][..], |state| &state.curve);
         let note = "Krzywa pojawi się po naciśnięciu Start.";
+        let unmeasured_until =
+            (measuring.filter(|state| state.torque.now.is_none())).and_then(|state| state.rpm.now);
         let chart = Chart {
             curve,
             reference: comparison.curve(),
-            unmeasured_until: (measuring.filter(|state| state.torque.now.is_none()))
-                .and_then(|state| state.rpm.now),
+            unmeasured_until,
             // Not when the device allows no measurement.
             empty_note: (curve.is_empty() && measuring.is_none())
                 .then_some(note)
                 .filter(|_| screen.status.tone != Tone::Error),
         };
-        chart.draw(ui, places.chart, u);
-        if let Some(banner) = &self.banner {
-            draw_banner(ui, places.chart.center_top(), u, banner);
+        // Before the first sample the engine may already be beyond the range.
+        let current = unmeasured_until
+            .or_else(|| curve.last().map(|point| point.rpm))
+            .or_else(|| measuring.and_then(|state| state.rpm.now));
+        let current = current.filter(|_| measuring.is_some());
+        let is_beyond = current.is_some_and(|rpm| !chart.shows(rpm, &self.view));
+        let reading = chart.draw(ui, places.chart, u, &mut self.view);
+        let warning = comparison.warning(state);
+        let mut maxima = screen.maxima.clone();
+        let mut reference = comparison.maxima();
+        if let Some(reading) = &reading {
+            maxima = maxima.map(|maxima| Maxima {
+                title: maxima.title,
+                ..describe_sample(reading.shown.as_ref())
+            });
+            if matches!(comparison, Comparison::With { .. }) {
+                reference = Some(describe_sample(reading.reference.as_ref()));
+            }
         }
-        draw_rows(ui, places, &screen.measurements);
+        draw_maxima(
+            ui,
+            places,
+            maxima.as_ref(),
+            reference.as_ref(),
+            warning.as_deref(),
+            reading.map(|reading| reading.rpm),
+            &mut self.view,
+        );
+        draw_chart_buttons(ui, places, &mut self.view, is_beyond);
+        if let Some(banner) = &self.banner {
+            // Between the name of the axis and the buttons.
+            draw_banner(ui, places.chart.left_top() + vec2(18.6 * u, 0.0), u, banner);
+        }
+        if !self.view.is_large {
+            draw_rows(ui, places, &screen.measurements);
+        }
     }
 
     /// The controls of the connection, the arm and the state of the saving.
@@ -559,7 +602,7 @@ enum Answer {
 
 /// Marks results that do not come from the test stand.
 fn draw_banner(ui: &mut Ui, top: egui::Pos2, u: f32, text: &str) {
-    let galley = fit(ui.painter(), text, &narrow_bold(1.45 * u), PANEL, 40.0 * u);
+    let galley = fit(ui.painter(), text, &narrow_bold(1.45 * u), PANEL, 15.8 * u);
     let place = Align2::CENTER_TOP.anchor_size(top, galley.size() + vec2(1.6, 0.2) * u);
     ui.painter().rect_filled(place, 0.0, YELLOW);
     put(ui, place.center(), Align2::CENTER_CENTER, text, galley);

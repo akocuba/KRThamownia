@@ -8,12 +8,14 @@ mod arm;
 mod build;
 mod chart;
 mod comparison;
+mod cursor;
 mod files;
 mod link;
 mod paint;
 mod screen;
 mod theme;
 mod view;
+mod viewport;
 
 pub use app::{App, Setup};
 pub use files::{NewFile, create_dated_file, create_first_free};

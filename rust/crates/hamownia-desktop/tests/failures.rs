@@ -1,7 +1,7 @@
 //! Failures of the device and of the disk in the window, up to its closing.
 #![cfg(test)]
 
-use eframe::egui::accesskit::Role;
+use eframe::egui::accesskit::{Role, Toggled};
 use eframe::egui::{
     Color32, Event, Id, Key, Modifiers, MouseWheelSource, MouseWheelUnit, Shape, TouchPhase, Ui,
     ViewportCommand, ViewportEvent, ViewportId, vec2,
@@ -807,6 +807,30 @@ fn third_measurement_is_compared_with_the_second_or_the_chosen_one() {
 }
 
 #[test]
+fn rejected_start_does_not_change_the_comparison() {
+    let mut window = Window::connected("comparison-rejected");
+    window.measure(1);
+    window.bench.get().rpm = 6000.0;
+    window.harness.key_press(Key::F5);
+    window.wait_for("4,90 N·m przy 6000 RPM");
+    window.stop(2);
+    window.bench.get().device = Device::Stale;
+    window.wait_for("Niegotowy: nie ma świeżego odczytu wagi");
+    window.harness.key_press(Key::F5);
+    window.wait_a_moment();
+    assert!(!window.shows("Pomiar 3") && window.shows("Pomiar 2, zakończony"));
+    assert_eq!(window.comparison(), "Poprzedni: Pomiar 1");
+    assert!(window.shows("4,90 N·m przy 3000 RPM"));
+    assert!(window.shows("4,90 N·m przy 6000 RPM"));
+    // An accepted Start does.
+    window.bench.get().device = Device::Sending;
+    window.wait_for("Gotowy");
+    window.harness.key_press(Key::F5);
+    window.wait_for("Pomiar 3 trwa");
+    assert_eq!(window.comparison(), "Poprzedni: Pomiar 2");
+}
+
+#[test]
 fn compared_curve_and_another_arm_are_visible() {
     let mut window = Window::connected("comparison-drawn");
     let warning = "Różne ramię: 0,55 m i 0,5 m";
@@ -838,6 +862,24 @@ fn open_list_does_not_block_start_and_stop() {
     window.start(1);
     window.stop(1);
     assert!(window.shows("Bez porównania"));
+}
+
+#[test]
+fn new_window_shows_the_whole_chart_with_both_curves() {
+    let window = Window::new("zoom-first");
+    let shapes = window.harness.output().shapes.iter();
+    let texts = shapes.filter_map(|clipped| match &clipped.shape {
+        Shape::Text(text) => text.galley.text().parse::<u32>().ok(),
+        _ => None,
+    });
+    let rpm: Vec<_> = texts.filter(|number| *number >= 1000).collect();
+    assert_eq!(rpm, [2000, 4000, 6000, 8000, 10_000, 12_000, 14_000]);
+    assert!(!window.can_click("Całość") && window.shows("Duży wykres"));
+    assert!(window.shows("Wartości maksymalne") && !window.shows("Pomiar poza widokiem"));
+    for series in ["Moment", "Moc"] {
+        let mark = (window.harness).get_by_role_and_label(Role::CheckBox, series);
+        assert_eq!(mark.accesskit_node().toggled(), Some(Toggled::True));
+    }
 }
 
 #[test]

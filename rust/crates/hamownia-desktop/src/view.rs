@@ -1,4 +1,5 @@
-//! Draws the parts of [`Screen`] that only inform the operator.
+//! Draws the parts of [`Screen`] that inform the operator, and the controls
+//! that change only the view of the chart. Those of the measurement are in `app`.
 
 use crate::paint::{Button, CheckBox, Look, announce, cut, fit, fit_parts, fit_path, put, slanted};
 use crate::screen::{Maxima, Message, NO_VALUE, Number, Row, Screen, Tone};

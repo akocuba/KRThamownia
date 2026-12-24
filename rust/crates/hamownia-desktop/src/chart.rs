@@ -450,6 +450,10 @@ mod tests {
         let axis = |low, high, step| Axis { low, high, step };
         assert_eq!(chart(&[], None).rpm_axis(), axis(0.0, 14_000.0, 2000.0));
         assert_eq!(chart(&[], None).value_axis(), axis(0.0, 35.0, 5.0));
+        // The whole chart ends with a line of the grid.
+        let slightly_beyond = [point(14_350.0, true)];
+        let axis_beyond = chart(&slightly_beyond, None).rpm_axis();
+        assert_eq!(axis_beyond, axis(0.0, 16_000.0, 2000.0));
         let curve = [
             CurvePoint {
                 torque: -3.0,

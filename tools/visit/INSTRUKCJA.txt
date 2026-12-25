@@ -63,8 +63,8 @@ Przykłady używają portu COM6. Wpisz numer, który pokaże devices.
    Oba porównania mają pokazać brak różnic, po angielsku "no differences
    encountered".
      * Różnią się dwa nowe odczyty: przełóż kabel, odczytaj pamięć jeszcze raz
-       do nagrania\plytka-3.hex i porównaj z plytka-1.hex i plytka-2.hex. Gdy z którymś
-       się zgadza, porównaj go z kopią z 24.12. Gdy z żadnym: STOP.
+       do nagrania\plytka-3.hex i porównaj z plytka-1.hex i plytka-2.hex.
+       Zgadza się z którymś: porównaj go z kopią z 24.12. Z żadnym: STOP.
      * Dwa odczyty są zgodne, ale inne niż kopia z 24.12: na płytce jest inny
        program. STOP.
    STOP znaczy: niczego nie wgrywaj i przejdź do "NA KONIEC".

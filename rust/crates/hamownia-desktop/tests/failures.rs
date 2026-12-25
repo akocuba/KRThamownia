@@ -13,7 +13,7 @@ use hamownia_infrastructure::live::BatchWriter;
 use hamownia_infrastructure::replay::replay_session;
 use hamownia_infrastructure::serial::{DevicePort, PortDescription, PortError, Ports};
 use hamownia_infrastructure::session_file::{
-    Entry, MeasurementResult, PortInfo, RecordedSession, SessionFileError, read_session,
+    Entry, MeasurementResult, PortInfo, Record, RecordedSession, SessionFileError, read_session,
 };
 use hamownia_infrastructure::settings::{SettingsFile, WindowSettings};
 use std::fs;
@@ -281,6 +281,64 @@ impl Window {
         field.value().unwrap_or_default()
     }
 
+    /// What the closed list of the gears shows.
+    fn gear(&self) -> String {
+        let list = (self.harness).get_by_role_and_label(Role::ComboBox, "Bieg");
+        list.value().unwrap_or_default()
+    }
+
+    fn open_gears(&mut self) {
+        (self.harness)
+            .get_by_role_and_label(Role::ComboBox, "Bieg")
+            .click();
+        self.pass();
+        self.pass();
+        assert!(self.shows("Zęby: silnik"));
+    }
+
+    fn choose_gear(&mut self, number: u8) {
+        self.open_gears();
+        let name = format!("{number}. bieg, przełożenie");
+        self.harness.get_by_label_contains(&name).click();
+        self.pass();
+        self.pass();
+        assert!(!self.shows("Zęby: silnik"));
+    }
+
+    /// Replaces the text of a field in the open list.
+    fn type_teeth(&mut self, label: &str, text: &str) {
+        (self.harness)
+            .get_by_role_and_label(Role::TextInput, label)
+            .click();
+        self.pass();
+        self.pass();
+        (self.harness).key_press_modifiers(Modifiers::COMMAND, Key::A);
+        self.pass();
+        self.harness.key_press(Key::Delete);
+        self.pass();
+        if !text.is_empty() {
+            self.harness.event(Event::Text(text.to_owned()));
+            self.pass();
+        }
+        self.pass();
+    }
+
+    fn close_gears(&mut self) {
+        let outside = self.harness.get_by_label("RPM teraz").rect().center();
+        self.harness.hover_at(outside);
+        self.harness.drag_at(outside);
+        self.pass();
+        self.harness.drop_at(outside);
+        self.pass();
+        self.pass();
+        assert!(!self.shows("Zęby: silnik"));
+    }
+
+    /// How many settings are marked as remembered.
+    fn notes(&self) -> usize {
+        self.harness.query_all_by_label(REMEMBERED).count()
+    }
+
     fn port(&self) -> String {
         let list = (self.harness).get_by_role_and_label(Role::ComboBox, "Port");
         list.value().unwrap_or_default()
@@ -318,6 +376,8 @@ impl Window {
         let mut window = Self::new(name);
         window.click("Połącz");
         window.wait_for("Gotowy");
+        window.choose_gear(6);
+        // The field keeps the focus.
         window.type_arm("0,5");
         window
     }
@@ -407,7 +467,7 @@ impl Window {
         self.stop(number);
     }
 
-    /// The torque is not 4,90 N·m when the arm is not 0,5 m.
+    /// The torque is not 0,36 N·m when the arm is not 0,5 m.
     fn measure_with_any_arm(&mut self, number: u32) {
         self.harness.key_press(Key::F5);
         self.wait_for(&format!("Pomiar {number} trwa"));
@@ -418,7 +478,7 @@ impl Window {
     fn start(&mut self, number: u32) {
         self.harness.key_press(Key::F5);
         self.wait_for(&format!("Pomiar {number} trwa"));
-        self.wait_for("4,90 N·m przy 3000 RPM");
+        self.wait_for("0,36 N·m przy 3000 RPM");
     }
 
     fn stop(&mut self, number: u32) {
@@ -663,7 +723,7 @@ fn restart_ends_the_measurement_and_the_next_one_needs_a_tare() {
     }
     window.wait_for("Odciąż i poczekaj na tarę");
     assert!(window.shows("Pomiar 1, przerwany: restart płytki albo uszkodzona linia"));
-    assert!(window.shows("4,90 N·m przy 3000 RPM"));
+    assert!(window.shows("0,36 N·m przy 3000 RPM"));
     window.harness.key_press(Key::F5);
     window.pass();
     assert!(!window.shows("Pomiar 2"));
@@ -679,7 +739,7 @@ fn lost_port_keeps_the_results_and_the_next_session_has_its_own_file() {
     window.bench.get().device = Device::Lost;
     window.wait_for("Pomiar 1, przerwany: utrata połączenia");
     window.wait_for("Sesja zapisana");
-    assert!(window.shows("4,90 N·m przy 3000 RPM"));
+    assert!(window.shows("0,36 N·m przy 3000 RPM"));
     // The program does not connect on its own.
     assert_eq!(window.bench.get().opened, 1);
 
@@ -805,7 +865,7 @@ fn error_of_the_program_does_not_remove_the_measurement_without_consent() {
     window.bench.get().device = Device::Crashing;
     window.wait_for("Błąd wewnętrzny programu, sesja przerwana");
     assert!(window.shows("Pomiar 1, przerwany: błąd programu"));
-    assert!(window.shows("niezapisany") && window.shows("4,90 N·m przy 3000 RPM"));
+    assert!(window.shows("niezapisany") && window.shows("0,36 N·m przy 3000 RPM"));
     // The question sends the operator to the file.
     assert!(window.shows("Plik: ") && !window.shows("Zapis działa"));
 
@@ -907,7 +967,7 @@ fn rejected_start_does_not_change_the_comparison() {
     window.measure(1);
     window.bench.get().rpm = 6000.0;
     window.harness.key_press(Key::F5);
-    window.wait_for("4,90 N·m przy 6000 RPM");
+    window.wait_for("0,36 N·m przy 6000 RPM");
     window.stop(2);
     window.bench.get().device = Device::Stale;
     window.wait_for("Niegotowy: nie ma świeżego odczytu wagi");
@@ -915,8 +975,8 @@ fn rejected_start_does_not_change_the_comparison() {
     window.wait_a_moment();
     assert!(!window.shows("Pomiar 3") && window.shows("Pomiar 2, zakończony"));
     assert_eq!(window.comparison(), "Poprzedni: Pomiar 1");
-    assert!(window.shows("4,90 N·m przy 3000 RPM"));
-    assert!(window.shows("4,90 N·m przy 6000 RPM"));
+    assert!(window.shows("0,36 N·m przy 3000 RPM"));
+    assert!(window.shows("0,36 N·m przy 6000 RPM"));
     // An accepted Start does.
     window.bench.get().device = Device::Sending;
     window.wait_for("Gotowy");
@@ -940,7 +1000,7 @@ fn compared_curve_and_another_arm_are_visible() {
     window.pass();
     window.type_and_start("0,55");
     window.wait_for("Pomiar 2 trwa");
-    window.wait_for("5,39 N·m przy 6000 RPM");
+    window.wait_for("0,40 N·m przy 6000 RPM");
     window.stop(2);
     assert!(window.shows(warning));
     // Every dash is a segment of its own.
@@ -1078,8 +1138,8 @@ fn pointer_reads_both_measurements() {
     let mut window = Window::connected("pointer");
     window.measure(1);
     window.point_at_chart(0.5);
-    assert!(window.shows("Przy kursorze, 7") && window.shows("4,90 N·m przy 3000 RPM"));
-    assert!(window.shows("2,09 KM po "));
+    assert!(window.shows("Przy kursorze, 7") && window.shows("0,36 N·m przy 3000 RPM"));
+    assert!(window.shows("0,15 KM po "));
     // There is nothing to compare with yet.
     assert_eq!(
         window
@@ -1090,7 +1150,7 @@ fn pointer_reads_both_measurements() {
     );
     window.bench.get().rpm = 6000.0;
     window.harness.key_press(Key::F5);
-    window.wait_for("4,19 KM po ");
+    window.wait_for("0,31 KM po ");
     assert_eq!(
         window
             .harness
@@ -1101,7 +1161,7 @@ fn pointer_reads_both_measurements() {
     window.stop(2);
     window.compare_with("Pomiar 2");
     window.point_at_chart(0.5);
-    assert!(window.shows("To ten sam pomiar") && window.shows("4,19 KM po "));
+    assert!(window.shows("To ten sam pomiar") && window.shows("0,31 KM po "));
     // Above the chart there are the maxima again.
     let title = window.harness.get_by_label("Moment [N·m]").rect().center();
     window.harness.hover_at(title);
@@ -1247,7 +1307,7 @@ fn one_of_torque_and_power_is_always_visible() {
     window.pass();
     assert!(is_disabled(&window, "Moc") && !is_disabled(&window, "Moment"));
     // The exact results stay.
-    assert!(window.shows("4,90 N·m przy 3000 RPM"));
+    assert!(window.shows("0,36 N·m przy 3000 RPM"));
 }
 
 #[test]
@@ -1336,7 +1396,7 @@ fn start_uses_the_arm_typed_at_the_same_moment() {
     let mut window = Window::connected("arm-and-start");
     window.type_and_start("5");
     window.wait_for("Pomiar 1 trwa");
-    window.wait_for("5,39 N·m przy 3000 RPM");
+    window.wait_for("0,40 N·m przy 3000 RPM");
     window.stop(1);
     window.click("Rozłącz");
     window.wait_for("Sesja zapisana");
@@ -1466,6 +1526,7 @@ fn closing_without_the_disk_names_the_results_that_will_be_lost() {
 }
 
 const REMEMBERED: &str = "Wartość z poprzedniego razu";
+const SIXTH_GEAR: &str = "drivetrain = { gear = 6, engine_teeth = 14, pump_teeth = 52 }";
 
 #[test]
 fn arm_of_the_last_accepted_start_comes_back() {
@@ -1476,15 +1537,17 @@ fn arm_of_the_last_accepted_start_comes_back() {
     window.wait_for("Gotowy");
     assert!(!window.can_click("Start (F5)"));
     window.type_arm("0,6");
+    window.choose_gear(6);
     window.measure_with_any_arm(1);
 
     window.reopen();
     assert_eq!(window.arm(), "0,6");
-    assert!(window.shows(REMEMBERED) && !window.shows("Podaj ramię"));
+    assert!(window.notes() == 2 && !window.shows("Podaj ramię"));
     // Typed, but no Start confirms it.
     window.type_arm("5");
     assert_ne!(window.arm(), "0,6");
-    assert!(!window.shows(REMEMBERED));
+    // The note of the gear stays.
+    assert_eq!(window.notes(), 1);
     window.click("Połącz");
     window.wait_for("Gotowy");
     window.reopen();
@@ -1497,7 +1560,7 @@ fn arm_of_the_last_accepted_start_comes_back() {
     window.measure_with_any_arm(1);
     assert!(!window.shows(REMEMBERED));
     // 1000 g on 0,6 m.
-    assert!(window.shows("5,88 N·m przy 3000 RPM"));
+    assert!(window.shows("0,43 N·m przy 3000 RPM"));
     window.harness.state_mut().close();
     let recorded = window.read_file(3);
     assert_eq!(recorded.results.len(), 1);
@@ -1505,11 +1568,11 @@ fn arm_of_the_last_accepted_start_comes_back() {
 }
 
 #[test]
-fn only_an_accepted_start_or_typing_removes_the_note_of_the_arm() {
-    let mut window = Window::with_settings("arm-note", "arm_m = 0.6");
+fn only_an_accepted_start_or_a_change_removes_the_notes() {
+    let mut window = Window::with_settings("arm-note", &format!("arm_m = 0.6\n{SIXTH_GEAR}"));
     window.click("Połącz");
     window.wait_for("Gotowy");
-    assert!(window.shows("ramię 0,6 m") && window.shows(REMEMBERED));
+    assert!(window.shows("6. bieg, ramię 0,6 m") && window.notes() == 2);
     window.click("Tara");
     window.wait_for("Nie obciążaj, trwa tara");
     window.bench.get().confirms_tare = true;
@@ -1526,7 +1589,7 @@ fn only_an_accepted_start_or_typing_removes_the_note_of_the_arm() {
     window.wait_for("Niegotowy");
     window.harness.key_press(Key::F5);
     window.wait_a_moment();
-    assert!(!window.shows("Pomiar 1") && window.shows(REMEMBERED));
+    assert!(!window.shows("Pomiar 1") && window.notes() == 2);
     window.bench.get().device = Device::Sending;
     window.wait_for("Gotowy");
     window.measure_with_any_arm(1);
@@ -1554,6 +1617,8 @@ fn arm_that_cannot_be_read_must_be_typed_again() {
     .enumerate()
     {
         let mut window = Window::with_settings(&format!("arm-wrong-{number}"), text);
+        // Only the arm prevents the Start.
+        window.choose_gear(6);
         assert_eq!(window.arm(), "");
         assert!(window.shows(warning) && window.shows("Podaj ramię w metrach"));
         assert!(!window.shows(REMEMBERED));
@@ -1633,8 +1698,9 @@ fn settings_that_cannot_be_saved_disturb_neither_the_measurement_nor_its_file() 
     window.click("Połącz");
     window.wait_for("Gotowy");
     window.type_arm("0,5");
+    window.choose_gear(6);
     window.measure(1);
-    window.wait_for("Nie zapisano ustawień. Następnym razem sprawdź ramię");
+    window.wait_for("Nie zapisano ustawień. Następnym razem sprawdź ramię i bieg");
     window.measure(2);
     window.request_close();
     window.wait_until("closed", |window| window.closed);
@@ -1678,4 +1744,254 @@ fn size_and_look_of_the_chart_come_back_without_the_zoom() {
     assert_eq!(torque.accesskit_node().toggled(), Some(Toggled::False));
     // Every run compares with the previous measurement at first.
     assert!(window.comparison().starts_with("Poprzedni pomiar"));
+}
+
+/// The gear, the arm and the power in the window and in the file are the same.
+fn check_gear(window: &Window, file: u32, shown: &str, ratio: f64) {
+    let recorded = window.read_file(file);
+    assert!(agrees_with_replay(&recorded));
+    let last = recorded.results.last().unwrap();
+    let gear = recorded.drivetrain_of(last).unwrap();
+    assert!((gear.ratio().value() - ratio).abs() < 5e-4, "{gear:?}");
+    let arm = if window.shows("ramię 0,6 m") {
+        0.6
+    } else {
+        0.5
+    };
+    let torque = arm * 9.80665 / ratio;
+    let sample = last.samples[0];
+    assert!((sample.torque - torque).abs() < 1e-4, "{sample:?}");
+    let torque = format!("{torque:.2} N·m przy 3000 RPM").replace('.', ",");
+    assert!(window.shows(&torque), "{torque}");
+    // In the row of the measurement.
+    let row = format!("{shown}, ramię {arm} m").replace("0.", "0,");
+    assert!(window.shows(&row), "{row}");
+}
+
+#[test]
+fn first_run_needs_a_gear_before_the_start() {
+    // Also the settings of a version that knew no gear.
+    for settings in ["", "arm_m = 0.6\n"] {
+        let mut window = Window::with_settings(&format!("gear-{}", settings.len()), settings);
+        assert_eq!(window.gear(), "Wybierz bieg");
+        assert_eq!(window.notes(), usize::from(!settings.is_empty()));
+        assert!(window.shows("Start wymaga biegu") && !window.shows("Nie odczytano"));
+        window.click("Połącz");
+        window.wait_for("Gotowy");
+        if settings.is_empty() {
+            window.type_arm("0,6");
+        } else {
+            assert_eq!(window.arm(), "0,6");
+        }
+        window.wait_for("3000");
+        window.harness.key_press(Key::F5);
+        window.wait_a_moment();
+        assert!(!window.can_click("Start (F5)") && !window.shows("Pomiar 1"));
+        assert!(!window.shows("Start odrzucony"));
+        // RPM as usual, but no torque and no power.
+        assert_eq!(window.harness.query_all_by_label("–").count(), 2);
+
+        window.choose_gear(6);
+        assert_eq!(window.gear(), "6. bieg, 14/52");
+        assert!(!window.shows("Start wymaga biegu"));
+        window.wait_for("0,43");
+        window.measure_with_any_arm(1);
+        window.click("Rozłącz");
+        window.wait_for("Sesja zapisana");
+        check_gear(&window, 1, "6. bieg, 14/52", 13.5756);
+    }
+}
+
+#[test]
+fn gear_of_the_last_accepted_start_comes_back() {
+    let mut window = Window::connected("gear-back");
+    window.choose_gear(5);
+    window.measure_with_any_arm(1);
+    window.reopen();
+    assert_eq!(
+        (window.gear().as_str(), window.notes()),
+        ("5. bieg, 14/52", 2)
+    );
+    // Chosen, but no Start confirms it. The note of the arm stays.
+    window.choose_gear(6);
+    assert_eq!(
+        (window.gear().as_str(), window.notes()),
+        ("6. bieg, 14/52", 1)
+    );
+    window.reopen();
+    assert_eq!(
+        (window.gear().as_str(), window.notes()),
+        ("5. bieg, 14/52", 2)
+    );
+    // The first Start needs no choice and uses what the window shows.
+    window.click("Połącz");
+    window.wait_for("Gotowy");
+    assert!(window.shows("5. bieg, ramię 0,5 m"));
+    window.measure_with_any_arm(1);
+    assert_eq!(window.notes(), 0);
+    window.click("Rozłącz");
+    window.wait_for("Sesja zapisana");
+    check_gear(&window, 2, "5. bieg, 14/52", 15.3281);
+}
+
+#[test]
+fn wrong_gear_in_the_settings_must_be_chosen_again() {
+    let gear = |gear: u8, engine: u8| {
+        format!("drivetrain = {{ gear = {gear}, engine_teeth = {engine}, pump_teeth = 52 }}")
+    };
+    let only_gear = "Nie odczytano biegu z poprzedniego razu. Wybierz go";
+    let both = "Nie odczytano ramienia i biegu z poprzedniego razu";
+    for (number, (arm, wrong, warning)) in [
+        ("0.6", gear(0, 14), only_gear),
+        ("0.6", gear(7, 14), only_gear),
+        ("0.6", gear(6, 4), only_gear),
+        ("0", gear(7, 14), both),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = format!("arm_m = {arm}\n{wrong}");
+        let window = Window::with_settings(&format!("gear-wrong-{number}"), &text);
+        assert!(window.shows(warning), "{text}");
+        assert_eq!(window.gear(), "Wybierz bieg");
+        assert!(!window.can_click("Start (F5)"));
+    }
+}
+
+#[test]
+fn wrong_teeth_prevent_the_start_and_correct_ones_are_recorded() {
+    let mut window = Window::connected("teeth");
+    let explanation = "Zęby łańcucha: od 5 do 99";
+    window.open_gears();
+    let pump = (window.harness).get_by_role_and_label(Role::TextInput, "pompa");
+    let engine = (window.harness).get_by_role_and_label(Role::TextInput, "Zęby: silnik");
+    let (pump, engine) = (pump.rect(), engine.rect());
+    assert!(
+        (pump.width() - engine.width()).abs() < 0.5,
+        "{pump:?} {engine:?}"
+    );
+    for wrong in ["4", "100", "14,5", ""] {
+        window.type_teeth("Zęby: silnik", wrong);
+        assert!(window.shows(explanation), "{wrong}");
+        assert!(window.shows("Podaj liczby całkowite od 5 do 99"));
+        assert!(!window.can_click("Start (F5)"), "{wrong}");
+        window.harness.key_press(Key::F5);
+        window.wait_a_moment();
+        assert!(!window.shows("Pomiar 1"), "{wrong}");
+    }
+    for limit in ["5", "99"] {
+        window.type_teeth("Zęby: silnik", limit);
+        assert!(!window.shows(explanation) && window.can_click("Start (F5)"));
+    }
+    window.type_teeth("Zęby: silnik", "15");
+    window.type_teeth("pompa", "50");
+    assert!(window.shows("6. bieg, przełożenie 12,183"));
+    // The list closes with a click outside, which finishes the change.
+    window.close_gears();
+    assert_eq!(window.gear(), "6. bieg, 15/50");
+    // 0.5 kg·m on the pump, without any Start.
+    window.wait_for("0,40");
+    window.measure_with_any_arm(1);
+    window.click("Rozłącz");
+    window.wait_for("Sesja zapisana");
+    check_gear(&window, 1, "6. bieg, 15/50", 12.18324);
+    // Escape finishes the change too.
+    window.click("Połącz");
+    window.wait_for("Gotowy");
+    window.wait_for("0,40");
+    window.open_gears();
+    window.type_teeth("Zęby: silnik", "30");
+    window.harness.key_press(Key::Escape);
+    window.pass();
+    window.pass();
+    assert_eq!(window.gear(), "6. bieg, 30/50");
+    window.wait_for("0,80");
+    window.click("Rozłącz");
+    window.wait_for("Sesja zapisana");
+    window.reopen();
+    assert_eq!(window.gear(), "6. bieg, 15/50");
+}
+
+#[test]
+fn start_uses_the_gear_chosen_just_before() {
+    let mut window = Window::connected("gear-and-start");
+    window.measure(1);
+    window.open_gears();
+    let place = window
+        .harness
+        .get_by_label_contains("5. bieg, przełożenie")
+        .rect();
+    window.harness.hover_at(place.center());
+    window.harness.drag_at(place.center());
+    window.pass();
+    // The choice and the key come in one pass.
+    window.harness.drop_at(place.center());
+    window.harness.key_press(Key::F5);
+    window.pass();
+    window.wait_for("Pomiar 2 trwa");
+    window.wait_for("0,32 N·m przy 3000 RPM");
+    assert!(window.shows("5. bieg, ramię 0,5 m"));
+    window.stop(2);
+    window.click("Rozłącz");
+    window.wait_for("Sesja zapisana");
+    let recorded = window.read_file(1);
+    let rejected = recorded.entries.iter().any(|entry| {
+        matches!(
+            entry.record,
+            Record::Requested {
+                rejection: Some(_),
+                ..
+            }
+        )
+    });
+    assert!(!rejected);
+    check_gear(&window, 1, "5. bieg, 14/52", 15.3281);
+    // The finished measurement keeps its gear.
+    assert!(window.shows("6. bieg, 14/52, ramię 0,5 m"));
+}
+
+#[test]
+fn teeth_typed_at_the_moment_of_the_start_are_used() {
+    let mut window = Window::connected("teeth-and-start");
+    window.open_gears();
+    window.type_teeth("Zęby: silnik", "1");
+    window.type_and_start("5");
+    window.wait_for("Pomiar 1 trwa");
+    window.wait_for("0,39 N·m przy 3000 RPM");
+    // The open list closes, because nothing can be changed now.
+    window.pass();
+    assert!(!window.shows("Zęby: silnik"));
+    let list = (window.harness).get_by_role_and_label(Role::ComboBox, "Bieg");
+    assert!(list.accesskit_node().is_disabled());
+    assert_eq!(window.gear(), "6. bieg, 15/52");
+    window.stop(1);
+    window.click("Rozłącz");
+    window.wait_for("Sesja zapisana");
+    check_gear(&window, 1, "6. bieg, 15/52", 12.67057);
+}
+
+#[test]
+fn gear_chosen_without_a_connection_goes_to_the_next_session() {
+    let mut window = Window::connected("gear-next");
+    window.measure(1);
+    window.click("Rozłącz");
+    window.wait_for("Sesja zapisana");
+    window.choose_gear(5);
+    // The numbers of the closed session still have their gear.
+    assert!(window.shows("6. bieg, ramię 0,5 m"));
+    window.click("Połącz");
+    window.wait_for("Gotowy");
+    window.wait_for("5. bieg, ramię 0,5 m");
+    window.bench.get().device = Device::Stale;
+    window.wait_for("Niegotowy");
+    window.harness.key_press(Key::F5);
+    window.wait_a_moment();
+    // A Start without an effect changes nothing.
+    assert_eq!(window.gear(), "5. bieg, 14/52");
+    window.bench.get().device = Device::Sending;
+    window.wait_for("Gotowy");
+    window.measure_with_any_arm(1);
+    window.click("Rozłącz");
+    window.wait_for("Sesja zapisana");
+    check_gear(&window, 2, "5. bieg, 14/52", 15.3281);
 }

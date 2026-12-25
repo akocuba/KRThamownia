@@ -1,5 +1,7 @@
 use super::record::{Entry, EntryProblem, Record, Request, StartSettings};
-use hamownia_core::{DeviceCommand, DisconnectReason, Meters, Rejection, Rpm};
+use hamownia_core::{
+    Chain, DeviceCommand, DisconnectReason, Drivetrain, Gear, GearRatio, Meters, Rejection, Rpm,
+};
 use rusqlite::{Row, Statement};
 use std::time::Duration;
 
@@ -11,6 +13,10 @@ CREATE TABLE events (
     stream_position INTEGER,
     bytes BLOB,
     arm_m REAL,
+    gear INTEGER,
+    chain_engine_teeth INTEGER,
+    chain_pump_teeth INTEGER,
+    gear_ratio REAL,
     min_sample_rpm REAL,
     rejection TEXT,
     device_command TEXT,
@@ -21,12 +27,20 @@ CREATE TABLE events (
 
 pub(super) const INSERT_EVENT: &str = "
 INSERT INTO events (number, at_us, kind, stream_position, bytes, arm_m, min_sample_rpm,
-    rejection, device_command, succeeded, disconnect_reason)
-VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)";
+    rejection, device_command, succeeded, disconnect_reason,
+    gear, chain_engine_teeth, chain_pump_teeth, gear_ratio)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)";
 
 pub(super) const SELECT_EVENTS: &str = "
 SELECT number, at_us, kind, stream_position, bytes, arm_m, min_sample_rpm,
-    rejection, device_command, succeeded, disconnect_reason
+    rejection, device_command, succeeded, disconnect_reason,
+    gear, chain_engine_teeth, chain_pump_teeth, gear_ratio
+FROM events ORDER BY number";
+
+/// Schemas 1 and 2 have no gear ratio.
+pub(super) const SELECT_EVENTS_WITHOUT_RATIO: &str = "
+SELECT number, at_us, kind, stream_position, bytes, arm_m, min_sample_rpm,
+    rejection, device_command, succeeded, disconnect_reason, NULL, NULL, NULL, NULL
 FROM events ORDER BY number";
 
 /// One row of `events`. Columns that do not apply to the kind are `None`.
@@ -43,6 +57,10 @@ pub(super) struct Columns {
     device_command: Option<String>,
     succeeded: Option<i64>,
     disconnect_reason: Option<String>,
+    gear: Option<i64>,
+    chain_engine_teeth: Option<i64>,
+    chain_pump_teeth: Option<i64>,
+    gear_ratio: Option<f64>,
 }
 
 impl Columns {
@@ -74,8 +92,15 @@ impl Columns {
                         columns.arm_m = Some(arm.value());
                         Kind::SetArm
                     }
+                    Request::SetDrivetrain(drivetrain) => {
+                        columns.set_drivetrain(*drivetrain);
+                        Kind::SetDrivetrain
+                    }
                     Request::Start(settings) => {
                         columns.arm_m = settings.arm.map(Meters::value);
+                        if let Some(drivetrain) = settings.drivetrain {
+                            columns.set_drivetrain(drivetrain);
+                        }
                         columns.min_sample_rpm = Some(settings.min_sample_rpm.value());
                         Kind::Start
                     }
@@ -120,8 +145,10 @@ impl Columns {
             Kind::Connected => Record::Connected,
             Kind::BytesReceived => Record::BytesReceived(self.bytes.clone()?),
             Kind::SetArm => self.requested(Request::SetArm(self.arm()??))?,
+            Kind::SetDrivetrain => self.requested(Request::SetDrivetrain(self.drivetrain()??))?,
             Kind::Start => self.requested(Request::Start(StartSettings {
                 arm: self.arm()?,
+                drivetrain: self.drivetrain()?,
                 min_sample_rpm: Rpm::new(self.min_sample_rpm?).ok()?,
             }))?,
             Kind::Stop => self.requested(Request::Stop)?,
@@ -140,6 +167,32 @@ impl Columns {
     /// The outer `None` means an invalid length, the inner one a missing length.
     fn arm(&self) -> Option<Option<Meters>> {
         self.arm_m.map(Meters::new).transpose().ok()
+    }
+
+    fn set_drivetrain(&mut self, drivetrain: Drivetrain) {
+        self.gear_ratio = Some(drivetrain.ratio().value());
+        if let Some((gear, chain)) = drivetrain.selection() {
+            self.gear = Some(gear.number().into());
+            self.chain_engine_teeth = Some(chain.engine().into());
+            self.chain_pump_teeth = Some(chain.pump().into());
+        }
+    }
+
+    /// Like [`Self::arm`]. A gear without its chain or ratio does not survive
+    /// the comparison in [`Self::decode`].
+    fn drivetrain(&self) -> Option<Option<Drivetrain>> {
+        let Some(ratio) = self.gear_ratio else {
+            return Some(None);
+        };
+        let ratio = GearRatio::new(ratio).ok()?;
+        let teeth = (self.gear, self.chain_engine_teeth, self.chain_pump_teeth);
+        let (Some(gear), Some(engine), Some(pump)) = teeth else {
+            return Some(Some(Drivetrain::from_ratio(ratio)));
+        };
+        let small = |number: i64| u8::try_from(number).ok();
+        let gear = Gear::new(small(gear)?).ok()?;
+        let chain = Chain::new(small(engine)?, small(pump)?).ok()?;
+        Some(Some(Drivetrain::recorded(gear, chain, ratio)))
     }
 
     fn requested(&self, request: Request) -> Option<Record> {
@@ -163,6 +216,10 @@ impl Columns {
             self.device_command,
             self.succeeded,
             self.disconnect_reason,
+            self.gear,
+            self.chain_engine_teeth,
+            self.chain_pump_teeth,
+            self.gear_ratio,
         ])
     }
 
@@ -179,6 +236,10 @@ impl Columns {
             device_command: row.get(8)?,
             succeeded: row.get(9)?,
             disconnect_reason: row.get(10)?,
+            gear: row.get(11)?,
+            chain_engine_teeth: row.get(12)?,
+            chain_pump_teeth: row.get(13)?,
+            gear_ratio: row.get(14)?,
         })
     }
 }
@@ -188,6 +249,7 @@ enum Kind {
     Connected,
     BytesReceived,
     SetArm,
+    SetDrivetrain,
     Start,
     Stop,
     Tare,
@@ -219,6 +281,7 @@ stored_names!(Kind, kind_name, find_kind, {
     Connected => "connected",
     BytesReceived => "bytes_received",
     SetArm => "set_arm",
+    SetDrivetrain => "set_drivetrain",
     Start => "start",
     Stop => "stop",
     Tare => "tare",
@@ -232,6 +295,7 @@ stored_names!(Rejection, rejection_name, find_rejection, {
     MeasurementActive => "measurement_active",
     NoActiveMeasurement => "no_active_measurement",
     ArmNotSet => "arm_not_set",
+    DrivetrainNotSet => "drivetrain_not_set",
     AwaitingConfirmation => "awaiting_confirmation",
     NoFreshReading => "no_fresh_reading",
     ReadingTooOld => "reading_too_old",

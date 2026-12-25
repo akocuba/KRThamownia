@@ -150,9 +150,9 @@ impl<S: EntryStore> Recording<S> {
         Ok(decision)
     }
 
-    /// Requests Start with the arm length and sampling rules currently in force.
+    /// Requests Start with the settings and sampling rules currently in force.
     pub fn start(&mut self, at: Duration) -> Result<Result<Option<Effect>, Rejection>, S::Error> {
-        let settings = StartSettings::current(self.session.arm());
+        let settings = StartSettings::current(&self.session);
         self.request(at, Request::Start(settings))
     }
 

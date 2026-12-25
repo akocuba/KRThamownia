@@ -1,47 +1,18 @@
 //! The result on the engine shaft, calculated again for a gear given by the user.
 
+use crate::drivetrain::{DrivetrainReport, describe, describe_after_for};
 use crate::text::{decimal, rounded};
-use hamownia_core::{Chain, Gear, GearRatio, Measurement, MeasurementError, Sample};
+use hamownia_core::{Drivetrain, Measurement, MeasurementError, Sample};
 use hamownia_infrastructure::replay::Replay;
 use hamownia_infrastructure::session_file::RecordedSession;
 use serde::Serialize;
-use std::fmt::{self, Display, Write};
-
-/// What connects the engine with the pump.
-#[derive(Debug, Clone, Copy)]
-pub enum Drivetrain {
-    Gear(Gear, Chain),
-    Ratio(GearRatio),
-}
-
-impl Drivetrain {
-    fn ratio(self) -> GearRatio {
-        match self {
-            Self::Gear(gear, chain) => gear.ratio(chain),
-            Self::Ratio(ratio) => ratio,
-        }
-    }
-}
-
-impl Display for Drivetrain {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Gear(gear, chain) => write!(
-                f,
-                "{}. biegu, łańcuch {}/{}, przełożenie {}",
-                gear.number(),
-                chain.engine(),
-                chain.pump(),
-                rounded(self.ratio().value(), 3)
-            ),
-            Self::Ratio(ratio) => write!(f, "przełożenia {}", decimal(ratio.value())),
-        }
-    }
-}
+use std::fmt::{self, Write};
 
 pub struct Recalculation {
     drivetrain: Drivetrain,
     measurements: Vec<Measurement>,
+    /// As recorded, for the same measurements.
+    recorded: Vec<Option<Drivetrain>>,
     /// Some recorded results have no replayed measurement.
     incomplete: bool,
 }
@@ -53,11 +24,13 @@ impl Recalculation {
         drivetrain: Drivetrain,
     ) -> Result<Self, MeasurementError> {
         let measurements = replay.session().measurements().iter();
-        let measurements =
-            measurements.map(|measurement| measurement.recalculate(drivetrain.ratio()));
+        let measurements = measurements.map(|measurement| measurement.recalculate(drivetrain));
         Ok(Self {
             drivetrain,
             measurements: measurements.collect::<Result<_, _>>()?,
+            recorded: (replay.session().measurements().iter())
+                .map(Measurement::drivetrain)
+                .collect(),
             incomplete: replay.unmatched_results(recorded).next().is_some(),
         })
     }
@@ -76,7 +49,11 @@ impl Recalculation {
             }
             return Ok(());
         }
-        writeln!(out, "Przeliczono dla {}. Plik bez zmian", self.drivetrain)?;
+        writeln!(
+            out,
+            "Przeliczono dla {}. Plik bez zmian",
+            describe_after_for(self.drivetrain)
+        )?;
         writeln!(out, "  Bez uwzględnienia strat w napędzie")?;
         if self.measurements.len() > 1 {
             writeln!(
@@ -85,24 +62,19 @@ impl Recalculation {
                 self.measurements.len()
             )?;
         }
-        for measurement in &self.measurements {
-            write_measurement(out, measurement, details)?;
+        for (measurement, recorded) in self.measurements.iter().zip(&self.recorded) {
+            write!(out, "  Pomiar {}", measurement.number())?;
+            if let Some(recorded) = recorded {
+                write!(out, ", w pliku: {}", describe(*recorded))?;
+            }
+            write_maxima(out, measurement, details)?;
         }
         Ok(())
     }
 
     pub fn report(&self, details: bool) -> Report {
-        let (gear, chain) = match self.drivetrain {
-            Drivetrain::Gear(gear, chain) => (Some(gear), Some(chain)),
-            Drivetrain::Ratio(_) => (None, None),
-        };
         Report {
-            gear: gear.map(Gear::number),
-            chain: chain.map(|chain| ChainReport {
-                engine_teeth: chain.engine(),
-                pump_teeth: chain.pump(),
-            }),
-            gear_ratio: self.drivetrain.ratio().value(),
+            drivetrain: Some(self.drivetrain).into(),
             measurements: (self.measurements.iter())
                 .map(|measurement| MeasurementReport {
                     number: measurement.number(),
@@ -121,8 +93,7 @@ impl Recalculation {
     }
 }
 
-fn write_measurement(out: &mut String, measurement: &Measurement, details: bool) -> fmt::Result {
-    write!(out, "  Pomiar {}", measurement.number())?;
+fn write_maxima(out: &mut String, measurement: &Measurement, details: bool) -> fmt::Result {
     let (Some(torque), Some(power)) = (measurement.max_torque(), measurement.max_power()) else {
         return writeln!(out, ": brak próbek, więc nie ma czego przeliczyć");
     };
@@ -158,17 +129,9 @@ fn write_measurement(out: &mut String, measurement: &Measurement, details: bool)
 
 #[derive(Serialize)]
 pub struct Report {
-    /// `null` when the user gave the ratio itself.
-    gear: Option<u8>,
-    chain: Option<ChainReport>,
-    gear_ratio: f64,
+    #[serde(flatten)]
+    drivetrain: DrivetrainReport,
     measurements: Vec<MeasurementReport>,
-}
-
-#[derive(Serialize)]
-struct ChainReport {
-    engine_teeth: u8,
-    pump_teeth: u8,
 }
 
 #[derive(Serialize)]
@@ -185,7 +148,6 @@ struct SampleReport {
     elapsed_us: u128,
     rpm: f64,
     load_g: f64,
-    /// On the engine shaft, unlike in `measurements` of the whole response.
     torque_nm: f64,
     pump_torque_nm: f64,
     power_km: f64,

@@ -7,7 +7,9 @@ mod common;
 mod scenarios;
 
 use common::TestDirectory;
-use hamownia_core::{ALGORITHM_VERSION, DeviceCommand, Meters, Rejection, Rpm};
+use hamownia_core::{
+    ALGORITHM_VERSION, Chain, DeviceCommand, Drivetrain, Gear, GearRatio, Meters, Rejection, Rpm,
+};
 use hamownia_infrastructure::session_file::{
     ApplicationInfo, Entry, MeasurementResult, PortInfo, Record, Request, SessionId, SessionInfo,
     SessionWriter, StartSettings, UsbId,
@@ -99,9 +101,11 @@ fn disturbed_session_succeeds_and_reports_its_quality() {
         "Błędne linie: 1",
         "Niezgodność formatu, linie RPM/G wśród ramek rozszerzonych: 1",
         "Brakujące numery SEQ: 2 (mogą to być te same ramki co linie wyżej, nie sumować)",
-        "Odrzucone polecenie: Start po 0,420 s, brak świeżego odczytu (zdarzenie 11)",
-        "Maks. moment na pompie: 4,90 N·m przy 3000 RPM",
-        "Moc: nieznana bez biegu, zapisano 2,09 KM przy 3000 RPM",
+        "Odrzucone polecenie: Start po 0,420 s, brak świeżego odczytu (zdarzenie 12)",
+        "Napęd: przełożenie 1\n",
+        "Maks. moment na silniku: 4,90 N·m przy 3000 RPM, na pompie 4,90 N·m",
+        "Maks. moc: 2,09 KM przy 3000 RPM",
+        "Bez uwzględnienia strat w napędzie",
         "Pomiar 2: przerwany, utrata połączenia",
         "Ustawienia i decyzje: zgodne z zapisem",
     ] {
@@ -116,7 +120,7 @@ fn disturbed_session_succeeds_and_reports_its_quality() {
     let outcome = replay(&file, &["--json"]);
     assert_eq!(outcome.code, Some(0));
     let response = outcome.json();
-    assert_eq!(response["schema_version"], 2);
+    assert_eq!(response["schema_version"], 3);
     assert_eq!(response["session"]["closed"], true);
     assert_eq!(response["session"]["disconnect_reason"], "connection_lost");
     assert_eq!(
@@ -140,13 +144,13 @@ fn disturbed_session_succeeds_and_reports_its_quality() {
     assert_eq!(
         response["session"]["rejected_requests"],
         json!([
-            { "event": 6, "at_us": 210_000, "request": "start", "reason": "awaiting_confirmation" },
-            { "event": 11, "at_us": 420_000, "request": "start", "reason": "no_fresh_reading" },
-            { "event": 22, "at_us": 1_660_000, "request": "tare", "reason": "measurement_active" },
+            { "event": 7, "at_us": 210_000, "request": "start", "reason": "awaiting_confirmation" },
+            { "event": 12, "at_us": 420_000, "request": "start", "reason": "no_fresh_reading" },
+            { "event": 23, "at_us": 1_660_000, "request": "tare", "reason": "measurement_active" },
         ])
     );
     assert_eq!(first["max_power"]["rpm"], 3000.0);
-    assert_eq!(first["max_power"]["event"], 14);
+    assert_eq!(first["max_power"]["event"], 15);
     assert_eq!(first.get("samples"), None);
     assert_eq!(response.get("lines"), None);
 }
@@ -159,7 +163,7 @@ fn details_add_samples_and_the_assessment_of_every_line() {
     let sample = &response["measurements"][0]["samples"][1];
     assert_eq!(
         (&sample["event"], &sample["elapsed_us"], &sample["load_g"]),
-        (&json!(17), &json!(700_000), &json!(-900.0))
+        (&json!(18), &json!(700_000), &json!(-900.0))
     );
     let torque = sample["torque_nm"].as_f64().unwrap();
     assert!((torque - 4.4129925).abs() <= 1e-9);
@@ -188,7 +192,7 @@ fn details_add_samples_and_the_assessment_of_every_line() {
     assert_eq!(
         lines[5],
         json!({
-            "event": 15,
+            "event": 16,
             "at_us": 1_000_000,
             "bytes": { "start": 168, "end": 213 },
             "kind": "invalid",
@@ -202,10 +206,10 @@ fn details_add_samples_and_the_assessment_of_every_line() {
 
     let text = replay(&file, &["--details"]).stdout;
     for expected in [
-        "0,700 s: 3200 RPM, -900 g, 8,83 N, na pompie 4,41 N·m, SEQ 6, zdarzenie 17",
-        "Zdarzenie 15, 1,000 s, bajty 168-212: błędna linia, nieprawidłowe znaki od bajtu 6 linii",
+        "0,700 s: 3200 RPM, -900 g, 8,83 N, na pompie 4,41 N·m, na silniku 4,41 N·m, 2,01 KM, SEQ 6, zdarzenie 18",
+        "Zdarzenie 16, 1,000 s, bajty 168-212: błędna linia, nieprawidłowe znaki od bajtu 6 linii",
         "RPM/G, 3100 RPM, -950 g, niezgodność formatu",
-        "Zdarzenie 14, 0,800 s, bajty 124-167: SEQ 3, 3000 RPM, -1000 g, próbka",
+        "Zdarzenie 15, 0,800 s, bajty 124-167: SEQ 3, 3000 RPM, -1000 g, próbka",
     ] {
         assert!(text.contains(expected), "{expected}\n{text}");
     }
@@ -264,7 +268,7 @@ fn original_result_is_compared_with_the_replayed_one() {
     let response = replay(&same, &["--json"]).json();
     let original = &response["measurements"][0]["original"];
     assert_eq!(original["matches"], true);
-    assert_eq!(original["start_event"], 4);
+    assert_eq!(original["start_event"], 5);
     assert_eq!(original["max_power"]["bytes"]["start"], 126);
     assert_eq!(response["unmatched_results"], json!([]));
 
@@ -277,7 +281,8 @@ fn original_result_is_compared_with_the_replayed_one() {
     });
     let outcome = replay(&file, &[]);
     assert_eq!(outcome.code, Some(0));
-    let expected = "  Moc: nieznana bez biegu, zapisano 2,09 KM przy 3000 RPM
+    let expected = "  Maks. moc: 2,09 KM przy 3000 RPM
+  Bez uwzględnienia strat w napędzie
   Wynik pierwotny: RÓŻNI SIĘ
     Próbki: zapisano 1, odtworzono 2
     Poniżej progu: zapisano 2, odtworzono 1
@@ -331,18 +336,19 @@ fn missing_and_unmatched_results_are_named() {
 
     // Without the ready frame the current rules reject the first Start.
     let mut entries = scenario.entries().to_vec();
-    entries[1].record = Record::BytesReceived(b"\n".to_vec());
+    entries[2].record = Record::BytesReceived(b"\n".to_vec());
     let file = save_with_results(&directory, &scenario, &entries, |_| {});
     let text = replay(&file, &[]).stdout;
-    let expected = "Zapisany wynik bez odpowiednika w odtworzeniu, Start w zdarzeniu 4: zakończony
+    let expected = "Zapisany wynik bez odpowiednika w odtworzeniu, Start w zdarzeniu 5: zakończony
   Próbki: 1
-  Maks. moment na pompie: 4,90 N·m przy 3000 RPM
-  Moc: nieznana bez biegu, zapisano 2,09 KM przy 3000 RPM
+  Napęd: przełożenie 1
+  Maks. moment na silniku: 4,90 N·m przy 3000 RPM
+  Maks. moc: 2,09 KM przy 3000 RPM
 ";
     assert!(text.ends_with(expected), "{text}");
     let response = replay(&file, &["--json"]).json();
     let unmatched = &response["unmatched_results"][0];
-    assert_eq!(unmatched["start_event"], 4);
+    assert_eq!(unmatched["start_event"], 5);
     assert_eq!(unmatched["matches"], Value::Null);
     let text = replay(&file, &["--gear", "6"]).stdout;
     let expected = "
@@ -419,7 +425,7 @@ Przeliczono dla {title}. Plik bez zmian
 fn recalculated_json_keeps_the_recorded_values_apart() {
     let options = ["--json", "--details", "--gear", "6"];
     let response = replay(schema_2(), &options).json();
-    assert_eq!(response["schema_version"], 2);
+    assert_eq!(response["schema_version"], 3);
     let recalculated = &response["recalculated"];
     assert_eq!(recalculated["gear"], 6);
     assert_eq!(
@@ -467,7 +473,7 @@ fn recalculation_explains_missing_samples_and_many_measurements() {
     let text = replay(&file, &["--gear", "6"]).stdout;
     for expected in [
         "  To samo przełożenie dla wszystkich pomiarów: 2\n",
-        "  Pomiar 1\n    Maks. moment na silniku: 0,36 N·m",
+        "  Pomiar 1, w pliku: przełożenie 1\n    Maks. moment na silniku: 0,36 N·m",
         "  Pomiar 2",
     ] {
         assert!(text.contains(expected), "{expected}\n{text}");
@@ -479,7 +485,8 @@ fn recalculation_explains_missing_samples_and_many_measurements() {
     run.receive(300, b"RPM:299.0;G:-1000.0;MS:1200;SEQ:5;STATE:OK\r\n");
     run.request(400, Request::Stop);
     let text = replay(&save(&directory, &run), &["--gear", "6"]).stdout;
-    let expected = "  Pomiar 1: brak próbek, więc nie ma czego przeliczyć\n";
+    let expected =
+        "  Pomiar 1, w pliku: przełożenie 1: brak próbek, więc nie ma czego przeliczyć\n";
     assert!(text.ends_with(expected), "{text}");
 
     let outcome = replay(schema_2(), &["--ratio", "1e-320", "--json"]);
@@ -514,6 +521,9 @@ fn legacy_session_shows_usual_readings_and_the_rejected_start() {
     // The recorded decision is shown even if the current rules differ.
     let arm = Request::SetArm(Meters::new(0.6).unwrap());
     entries.push(rejected(arm, Rejection::MeasurementActive));
+    let fifth_gear = Drivetrain::from_gear(Gear::new(5).unwrap(), Chain::default());
+    let gear = Request::SetDrivetrain(fifth_gear);
+    entries.push(rejected(gear, Rejection::MeasurementActive));
     entries.push(ended);
     let file = directory.file("session.krt");
     let mut writer = SessionWriter::create(&file, &info()).unwrap();
@@ -528,16 +538,22 @@ fn legacy_session_shows_usual_readings_and_the_rejected_start() {
     assert_eq!(
         session["rejected_requests"],
         json!([
-            { "event": 4, "at_us": 200_000, "request": "start", "reason": "no_fresh_reading" },
-            { "event": 6, "at_us": 350_000, "request": "set_arm", "arm_m": 0.6, "reason": "measurement_active" },
+            { "event": 5, "at_us": 200_000, "request": "start", "reason": "no_fresh_reading" },
+            { "event": 7, "at_us": 350_000, "request": "set_arm", "arm_m": 0.6, "reason": "measurement_active" },
+            {
+                "event": 8, "at_us": 350_000, "request": "set_drivetrain", "gear": 5,
+                "chain": { "engine_teeth": 14, "pump_teeth": 52 }, "gear_ratio": fifth_gear.ratio().value(),
+                "reason": "measurement_active",
+            },
         ])
     );
     let text = replay(&file, &["--details"]).stdout;
     for expected in [
         "  Odczyty RPM/G: 3\n",
         "  Brakujące numery SEQ: 0\n",
-        "Odrzucone polecenie: Start po 0,200 s, brak świeżego odczytu (zdarzenie 4)",
-        "Odrzucone polecenie: ramię 0,6 m po 0,350 s, trwa pomiar (zdarzenie 6)",
+        "Odrzucone polecenie: Start po 0,200 s, brak świeżego odczytu (zdarzenie 5)",
+        "Odrzucone polecenie: ramię 0,6 m po 0,350 s, trwa pomiar (zdarzenie 7)",
+        "Odrzucone polecenie: 5. bieg, łańcuch 14/52, przełożenie 15,328 po 0,350 s, trwa",
     ] {
         assert!(text.contains(expected), "{expected}\n{text}");
     }
@@ -561,11 +577,12 @@ fn every_difference_from_the_record_is_shown() {
         record,
     }));
     entries.push(ended);
-    let Record::Requested { request, rejection } = &mut entries[2].record else {
+    let Record::Requested { request, rejection } = &mut entries[3].record else {
         panic!("expected the Start request");
     };
     *request = Request::Start(StartSettings {
         arm: Some(Meters::new(0.7).unwrap()),
+        drivetrain: Some(Drivetrain::from_ratio(GearRatio::new(13.2).unwrap())),
         min_sample_rpm: Rpm::new(250.0).unwrap(),
     });
     *rejection = Some(Rejection::ReadingTooOld);
@@ -600,6 +617,7 @@ fn every_difference_from_the_record_is_shown() {
     ] {
         assert!(text.contains(expected), "{expected}\n{text}");
     }
+    let ratio = |value: f64| json!({ "gear": null, "chain": null, "gear_ratio": value });
     let difference = |kind: &str, event: Value, recorded: Value, replayed: Value| json!({ "kind": kind, "event": event, "recorded": recorded, "replayed": replayed });
     assert_eq!(
         response["replay"]["mismatches"],
@@ -610,21 +628,22 @@ fn every_difference_from_the_record_is_shown() {
                 json!(9),
                 json!(ALGORITHM_VERSION)
             ),
-            difference("start_arm_m", json!(4), json!(0.7), json!(0.5)),
-            difference("start_threshold_rpm", json!(4), json!(250.0), json!(300.0)),
+            difference("start_arm_m", json!(5), json!(0.7), json!(0.5)),
+            difference("start_drivetrain", json!(5), ratio(13.2), ratio(1.0)),
+            difference("start_threshold_rpm", json!(5), json!(250.0), json!(300.0)),
             difference(
                 "decision",
-                json!(4),
+                json!(5),
                 json!("reading_too_old"),
                 json!("accepted")
             ),
             difference(
                 "unexpected_send",
-                json!(12),
+                json!(13),
                 json!("reset_rpm"),
                 json!(null)
             ),
-            difference("missing_send_result", json!(11), json!(null), json!("tare")),
+            difference("missing_send_result", json!(12), json!(null), json!("tare")),
         ])
     );
     // The arm set earlier applies, not the one recorded with Start.
@@ -633,12 +652,13 @@ fn every_difference_from_the_record_is_shown() {
     let text = replay(&file, &[]).stdout;
     for expected in [
         "NIEZGODNE z zapisem",
-        "Wersja algorytmu: zapisano 9, odtworzono 1",
-        "Zdarzenie 4, ramię przy Starcie: zapisano 0,7 m, odtworzono 0,5 m",
-        "Zdarzenie 4, próg przy Starcie: zapisano 250 RPM, odtworzono 300 RPM",
-        "Zdarzenie 4, polecenie: zapisano odrzucone (odczyt zbyt stary), odtworzono przyjęte",
-        "Zdarzenie 12, wysłanie bez żądania: reset RPM",
-        "Zdarzenie 11, żądanie bez wyniku wysłania: tara",
+        "Wersja algorytmu: zapisano 9, odtworzono 2",
+        "Zdarzenie 5, ramię przy Starcie: zapisano 0,7 m, odtworzono 0,5 m",
+        "Zdarzenie 5, napęd przy Starcie: zapisano przełożenie 13,2, odtworzono przełożenie 1",
+        "Zdarzenie 5, próg przy Starcie: zapisano 250 RPM, odtworzono 300 RPM",
+        "Zdarzenie 5, polecenie: zapisano odrzucone (odczyt zbyt stary), odtworzono przyjęte",
+        "Zdarzenie 13, wysłanie bez żądania: reset RPM",
+        "Zdarzenie 12, żądanie bez wyniku wysłania: tara",
     ] {
         assert!(text.contains(expected), "{expected}\n{text}");
     }
@@ -652,7 +672,7 @@ fn unreadable_files_end_with_code_3_and_a_stable_error_code() {
     let newer = directory.file("newer.krt");
     let mut content = fs::read(&valid).unwrap();
     // The SQLite header stores user_version as a big-endian number at byte 60.
-    content[60..64].copy_from_slice(&3_u32.to_be_bytes());
+    content[60..64].copy_from_slice(&4_u32.to_be_bytes());
     fs::write(&newer, content).unwrap();
 
     // Without application_id, stored at byte 68, it belongs to another application.
@@ -681,7 +701,7 @@ fn unreadable_files_end_with_code_3_and_a_stable_error_code() {
         let outcome = replay(file, &["--json"]);
         assert_eq!(outcome.code, Some(3), "{code}");
         let response = outcome.json();
-        assert_eq!(response["schema_version"], 2);
+        assert_eq!(response["schema_version"], 3);
         assert_eq!(response["error"]["code"], code);
         assert_eq!(response["error"]["context"]["path"], file.to_str().unwrap());
         let text = replay(file, &[]);
@@ -855,5 +875,62 @@ fn help_and_version_are_successful_calls() {
         let help = run(arguments);
         assert_eq!((help.code, help.stderr.as_str()), (Some(0), ""));
         assert!(help.stdout.contains(expected), "{}", help.stdout);
+    }
+}
+
+/// A session recorded in 6th gear, and once without it.
+#[test]
+fn recorded_gear_gives_the_same_results_as_a_recalculation() {
+    let directory = TestDirectory::new();
+    let sixth_gear = Drivetrain::from_gear(Gear::new(6).unwrap(), Chain::default());
+    let mut run = Scenario::with_arm("gear", 0.6).unwrap();
+    run.request(20, Request::SetDrivetrain(sixth_gear));
+    run.receive(100, b"RPM:0.0;G:0.0;MS:1000;SEQ:4;STATE:OK\r\n");
+    run.start(200);
+    run.receive(300, b"RPM:9000.0;G:-5000.0;MS:1200;SEQ:5;STATE:OK\r\n");
+    run.request(400, Request::Stop);
+    let file = save(&directory, &run);
+    let text = replay(&file, &[]).stdout;
+    let expected = "  Napęd: 6. bieg, łańcuch 14/52, przełożenie 13,576
+  Próbki: 1 (pominięte: poniżej progu 0, bez świeżego obciążenia 0, błąd obliczeń 0)
+  Maks. moment na silniku: 2,17 N·m przy 9000 RPM, na pompie 29,42 N·m
+  Maks. moc: 2,78 KM przy 9000 RPM
+  Bez uwzględnienia strat w napędzie
+  Wynik pierwotny: zgodny
+";
+    assert!(text.replace("\n  Ramki rozszerzone: 1 (w tym powtórzone 0, sprzeczne 0)\n  Błędne linie: 0\n  Brakujące numery SEQ: 0\n  Próbki", "\n  Próbki").ends_with(expected), "{text}");
+
+    // The gear given by mistake can be corrected without changing the file.
+    let text = replay(&file, &["--gear", "5"]).stdout;
+    for expected in [
+        "Przeliczono dla 5. biegu, łańcuch 14/52, przełożenie 15,328. Plik bez zmian\n",
+        "  Pomiar 1, w pliku: 6. bieg, łańcuch 14/52, przełożenie 13,576\n",
+        "    Maks. moc: 2,46 KM przy 9000 RPM\n",
+    ] {
+        assert!(text.contains(expected), "{expected}\n{text}");
+    }
+
+    let options = ["--json", "--details", "--gear", "6"];
+    let response = replay(&file, &options).json();
+    let measurement = &response["measurements"][0];
+    assert_eq!(measurement["gear"], 6);
+    assert_eq!(
+        measurement["chain"],
+        json!({ "engine_teeth": 14, "pump_teeth": 52 })
+    );
+    assert_eq!(measurement["gear_ratio"], sixth_gear.ratio().value());
+    let sample = &measurement["samples"][0];
+    let recalculated = &response["recalculated"]["measurements"][0]["samples"][0];
+    for field in ["torque_nm", "pump_torque_nm", "power_km"] {
+        assert_eq!(sample[field], recalculated[field], "{field}");
+    }
+    let old = replay(schema_2(), &options).json();
+    let old_measurement = &old["measurements"][0];
+    assert_eq!(old_measurement["gear_ratio"], Value::Null);
+    assert_eq!(old_measurement["gear"], Value::Null);
+    // The same reading in the file without a gear.
+    let old_sample = &old["recalculated"]["measurements"][0]["samples"][1];
+    for field in ["torque_nm", "pump_torque_nm", "power_km"] {
+        assert_eq!(sample[field], old_sample[field], "{field}");
     }
 }

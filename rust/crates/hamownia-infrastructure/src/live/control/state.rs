@@ -4,8 +4,8 @@ use super::super::tare::RequestedTare;
 use crate::arduino_protocol::Message;
 use crate::recording::ReceivedLine;
 use hamownia_core::{
-    DeviceCommand, DisconnectReason, FrameDecision, LoadStatus, MAX_READING_AGE, Measurement,
-    MeasurementStatus, Meters, Sample,
+    DeviceCommand, DisconnectReason, Drivetrain, FrameDecision, LoadStatus, MAX_READING_AGE,
+    Measurement, MeasurementStatus, Meters, Sample,
 };
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -23,7 +23,8 @@ pub struct SessionState {
     /// Time of this state since the connection.
     pub at: Duration,
     pub phase: Phase,
-    /// Whether a Start would be accepted. The arm length is not checked here.
+    /// Whether a Start would be accepted. The arm length and the gear are not
+    /// checked here.
     pub readiness: Result<(), NotReady>,
     /// Whether a Start has been possible since the last measurement ended. Later
     /// that end no longer explains why there is no readiness.
@@ -34,6 +35,7 @@ pub struct SessionState {
     /// The last Start or tare, if it failed.
     pub failed_request: Option<FailedRequest>,
     pub arm: Option<Meters>,
+    pub drivetrain: Option<Drivetrain>,
     /// When any bytes other than raw sensor data came last. `None` before the
     /// first ones.
     pub last_data: Option<Duration>,
@@ -46,7 +48,7 @@ pub struct SessionState {
     /// The last reading came in the RPM/G format, which never allows a Start.
     pub old_firmware: bool,
     pub rpm: Indication,
-    /// In N·m.
+    /// On the engine shaft, in N·m.
     pub torque: Indication,
     /// In metric horsepower.
     pub power: Indication,
@@ -89,6 +91,8 @@ pub struct MeasurementSummary {
     /// Counted from 1 in every session.
     pub number: usize,
     pub arm: Meters,
+    /// Always known in a live session.
+    pub drivetrain: Option<Drivetrain>,
     pub status: MeasurementStatus,
     pub samples: usize,
     /// `None` without samples. In N·m.
@@ -170,6 +174,7 @@ impl Default for SessionState {
             requested_tare: None,
             failed_request: None,
             arm: None,
+            drivetrain: None,
             last_data: None,
             silent: false,
             load_missing: false,
@@ -242,6 +247,7 @@ impl MeasurementSummary {
         Self {
             number: measurement.number(),
             arm: measurement.arm(),
+            drivetrain: measurement.drivetrain(),
             status: measurement.status(),
             samples: measurement.samples().len(),
             max_torque: peak(measurement.max_torque(), |point| point.torque),
@@ -329,7 +335,7 @@ impl Indicators {
             return;
         }
         self.rpm.set(at, frame.rpm.value());
-        // The preview needs also the arm length, which may come later.
+        // The preview needs also the settings, which may come later.
         if matches!(frame.load, LoadStatus::Fresh(_)) {
             self.load_at = Some(at);
         }
@@ -343,7 +349,7 @@ impl Indicators {
         }
     }
 
-    /// Values calculated with the previous arm length or zero must not be shown
+    /// Values calculated with the previous settings or zero must not be shown
     /// any more.
     pub fn forget_load(&mut self) {
         self.torque = Reading::default();

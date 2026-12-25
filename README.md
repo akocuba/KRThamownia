@@ -36,7 +36,7 @@ cd rust
 cargo run --locked -p hamownia-desktop --example test_window
 ```
 
-Wybierz port `PRÓBNY`, kliknij „Połącz”, wpisz ramię, np. `0,5`, i po komunikacie „Gotowy” naciśnij Start. Pozostałe porty na liście symulują awarie.
+Wybierz port `PRÓBNY`, kliknij „Połącz”, wpisz ramię, np. `0,5`, wybierz bieg i po komunikacie „Gotowy” naciśnij Start. Pozostałe porty na liście symulują awarie.
 
 Uruchomienie z prawdziwą płytką, wersję w Pythonie, wgrywanie szkicu i polecenia CLI opisuje [README.txt](README.txt).
 

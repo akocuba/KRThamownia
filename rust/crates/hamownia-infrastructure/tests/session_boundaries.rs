@@ -1,6 +1,8 @@
 //! Start and Stop placed around the LF of one frame, from raw bytes to samples.
 
-use hamownia_core::{Command, MeasurementStatus, Meters, Rejection, Session};
+use hamownia_core::{
+    Command, Drivetrain, GearRatio, MeasurementStatus, Meters, Rejection, Session,
+};
 use hamownia_infrastructure::arduino_protocol::FrameDecoder;
 use std::time::Duration;
 
@@ -19,6 +21,9 @@ use Input::{Bytes, Command as Order};
 #[cfg(test)]
 fn replay(inputs: &[Input]) -> Session {
     let mut session = Session::new();
+    let gear = Drivetrain::from_ratio(GearRatio::new(1.0).unwrap());
+    let gear = Command::SetDrivetrain(gear);
+    session.execute(Duration::ZERO, gear).unwrap();
     let mut decoder = FrameDecoder::default();
     for (index, input) in inputs.iter().enumerate() {
         let at = Duration::from_millis(10 * index as u64);

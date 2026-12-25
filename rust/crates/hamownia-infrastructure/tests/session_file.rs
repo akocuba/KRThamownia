@@ -5,7 +5,8 @@ mod common;
 
 use common::TestDirectory;
 use hamownia_core::{
-    Command, DeviceCommand, DisconnectReason, MeasurementStatus, Meters, Rejection,
+    Chain, Command, DeviceCommand, DisconnectReason, Drivetrain, Gear, GearRatio, MIN_SAMPLE_RPM,
+    MeasurementStatus, Meters, Rejection,
 };
 use hamownia_infrastructure::recording::{MemoryStore, Recording};
 use hamownia_infrastructure::replay::replay_session;
@@ -48,8 +49,22 @@ fn arm(value: f64) -> Meters {
     Meters::new(value).unwrap()
 }
 
+/// A Start with the ratio 1 for every known arm.
 fn start(arm: Option<Meters>) -> Request {
-    Request::Start(StartSettings::current(arm))
+    Request::Start(StartSettings {
+        arm,
+        drivetrain: arm.map(|_| direct()),
+        min_sample_rpm: MIN_SAMPLE_RPM,
+    })
+}
+
+/// The ratio 1, with which the torque on the engine is the one on the pump.
+fn direct() -> Drivetrain {
+    Drivetrain::from_ratio(GearRatio::new(1.0).unwrap())
+}
+
+fn sixth_gear() -> Drivetrain {
+    Drivetrain::from_gear(Gear::new(6).unwrap(), Chain::default())
 }
 
 fn disconnected(at_ms: u64) -> Entry {
@@ -72,6 +87,7 @@ fn closed_file_keeps_bytes_settings_and_results() {
         bytes(100, b"RPM:\xff\x00;G\r\n"),
         requested(150, start(None), Some(Rejection::ArmNotSet)),
         requested(200, Request::SetArm(arm(0.5)), None),
+        requested(200, Request::SetDrivetrain(direct()), None),
         bytes(300, READY),
         requested(400, start(Some(arm(0.5))), None),
         requested(
@@ -139,13 +155,18 @@ fn every_kind_of_entry_survives_reopening() {
         Some(Rejection::MeasurementActive),
         Some(Rejection::NoActiveMeasurement),
         Some(Rejection::ArmNotSet),
+        Some(Rejection::DrivetrainNotSet),
         Some(Rejection::AwaitingConfirmation),
         Some(Rejection::NoFreshReading),
         Some(Rejection::ReadingTooOld),
     ] {
+        // Without a gear only a rejected Start can be written.
+        if rejection.is_some() {
+            entries.push(requested(2000, start(None), rejection));
+        }
         for request in [
-            start(None),
             start(Some(arm(0.5))),
+            Request::SetDrivetrain(sixth_gear()),
             Request::Stop,
             Request::Tare,
             Request::ResetRpm,
@@ -447,11 +468,11 @@ fn unreadable_files_are_told_apart() {
 
     let newer = directory.file("newer.krt");
     write(&newer, &[]);
-    change(&newer, "PRAGMA user_version = 3");
+    change(&newer, "PRAGMA user_version = 4");
     let before = fs::read(&newer).unwrap();
     assert!(matches!(
         read_session(&newer),
-        Err(SessionFileError::UnsupportedSchema { found: 3 })
+        Err(SessionFileError::UnsupportedSchema { found: 4 })
     ));
     assert_eq!(fs::read(&newer).unwrap(), before);
 }
@@ -493,6 +514,8 @@ fn two_results() -> [MeasurementResult; 2] {
     let at = Duration::from_millis;
     let set_arm = Request::SetArm(arm(0.5));
     recording.request(at(0), set_arm).unwrap().unwrap();
+    let set_gear = Request::SetDrivetrain(direct());
+    recording.request(at(0), set_gear).unwrap().unwrap();
     for (time, sequence) in [(100, 1), (400, 2)] {
         let frame = format!("RPM:3000.0;G:-1000.0;MS:{time};SEQ:{sequence};STATE:OK\r\n");
         recording.receive(at(time), frame.as_bytes()).unwrap();
@@ -676,6 +699,167 @@ fn damaged_entries_are_reported_with_their_number() {
     }
 }
 
+/// A session in which every accepted Start has the given gear.
+fn with_gears(gears: &[Drivetrain]) -> MemoryStore {
+    let mut recording = Recording::new(MemoryStore::default());
+    let at = Duration::from_millis;
+    let set_arm = Request::SetArm(arm(0.6));
+    recording.request(at(0), set_arm).unwrap().unwrap();
+    for (gear, sequence) in gears.iter().zip([1, 3, 5]) {
+        let frame = |sequence: u64| {
+            let ms = 200 * sequence;
+            format!("RPM:9000.0;G:-5000.0;MS:{ms};SEQ:{sequence};STATE:OK\r\n")
+        };
+        let time = 200 * sequence;
+        let request = Request::SetDrivetrain(*gear);
+        recording.request(at(time), request).unwrap().unwrap();
+        recording
+            .receive(at(time), frame(sequence).as_bytes())
+            .unwrap();
+        recording.start(at(time + 10)).unwrap().unwrap();
+        recording
+            .receive(at(time + 200), frame(sequence + 1).as_bytes())
+            .unwrap();
+        let stop = Request::Stop;
+        recording.request(at(time + 210), stop).unwrap().unwrap();
+    }
+    recording.into_store()
+}
+
+/// The recorded ratio decides also when it is not the one of the recorded teeth,
+/// as after a correction of the teeth known to the program.
+#[test]
+fn every_measurement_keeps_its_gear_chain_and_ratio() {
+    let directory = TestDirectory::new();
+    let path = directory.file("session.krt");
+    let gear = Gear::new(5).unwrap();
+    let chain = Chain::new(15, 50).unwrap();
+    let old_ratio = GearRatio::new(11.5).unwrap();
+    let gears = [
+        sixth_gear(),
+        Drivetrain::recorded(gear, chain, old_ratio),
+        Drivetrain::from_ratio(GearRatio::new(13.2).unwrap()),
+    ];
+    let store = with_gears(&gears);
+    let mut writer = SessionWriter::create(&path, &info()).unwrap();
+    writer.append(&store.entries, &store.results).unwrap();
+    drop(writer);
+
+    let recorded = read_session(&path).unwrap();
+    assert_eq!(recorded.info.algorithm_version, 2);
+    assert_eq!(recorded.entries[1..], store.entries);
+    let replay = replay_session(&recorded);
+    assert_eq!((replay.algorithm(), replay.mismatches()), (2, &[][..]));
+    let replayed: Vec<_> = replay.results().map(|(_, result)| result).collect();
+    assert_eq!(replayed, recorded.results);
+    let kept = replay.session().measurements().iter();
+    let kept: Vec<_> = kept.map(|one| one.drivetrain().unwrap()).collect();
+    assert_eq!(kept, gears);
+    for (result, gear) in recorded.results.iter().zip(gears) {
+        assert_eq!(recorded.drivetrain_of(result), Some(gear));
+        let torque = 0.6 * 5.0 * 9.80665 / gear.ratio().value();
+        let power = torque * 9000.0 / 7023.5;
+        let sample = result.samples[0];
+        assert!((sample.torque - torque).abs() <= 1e-9, "{sample:?}");
+        assert!((sample.power - power).abs() <= 1e-3, "{sample:?}");
+    }
+
+    let columns: (i64, i64, i64, f64) = Connection::open(&path)
+        .unwrap()
+        .query_row(
+            "SELECT gear, chain_engine_teeth, chain_pump_teeth, gear_ratio FROM events
+             WHERE kind = 'start' ORDER BY number LIMIT 1 OFFSET 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(columns, (5, 15, 50, 11.5));
+}
+
+/// Such a file must never give the power without the gear, 37.70 KM.
+#[test]
+fn accepted_start_without_a_ratio_is_an_error() {
+    let missing = |error| match error {
+        SessionFileError::InvalidEntry {
+            number,
+            problem: EntryProblem::MissingRatio,
+        } => number,
+        other => panic!("{other:?}"),
+    };
+    let directory = TestDirectory::new();
+    let path = directory.file("session.krt");
+    let store = with_gears(&[sixth_gear()]);
+    let mut writer = SessionWriter::create(&path, &info()).unwrap();
+    writer.append(&store.entries, &store.results).unwrap();
+    drop(writer);
+    let start = "WHERE kind = 'start'";
+    let nothing = "gear = NULL, chain_engine_teeth = NULL, chain_pump_teeth = NULL";
+    change(
+        &path,
+        &format!("UPDATE events SET {nothing}, gear_ratio = NULL {start}"),
+    );
+    assert_eq!(missing(read_session(&path).unwrap_err()), 5);
+    // Not even when the file claims to follow the rules without a gear.
+    change(&path, "UPDATE session SET algorithm_version = 1");
+    let result = read_session(&path);
+    assert!(matches!(result, Err(SessionFileError::InvalidMetadata)));
+
+    let path = directory.file("written.krt");
+    let mut writer = SessionWriter::create(&path, &info()).unwrap();
+    let entries = [
+        bytes(1, b"a"),
+        requested(
+            2,
+            Request::Start(StartSettings {
+                arm: Some(arm(0.5)),
+                drivetrain: None,
+                min_sample_rpm: MIN_SAMPLE_RPM,
+            }),
+            None,
+        ),
+    ];
+    assert_eq!(missing(writer.append(&entries, &[]).unwrap_err()), 3);
+}
+
+#[test]
+fn damaged_gear_is_reported() {
+    let directory = TestDirectory::new();
+    let entries = [requested(1, Request::SetDrivetrain(sixth_gear()), None)];
+    for (index, change_to) in [
+        "gear = 0",
+        "gear = 7",
+        "gear = 262",
+        "gear = NULL",
+        "chain_engine_teeth = 4",
+        "chain_pump_teeth = NULL",
+        "gear_ratio = 0",
+        "gear_ratio = -13.6",
+        "gear_ratio = NULL",
+        "arm_m = 0.5",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = directory.file(&format!("{index}.krt"));
+        write(&path, &entries);
+        change(
+            &path,
+            &format!("UPDATE events SET {change_to} WHERE number = 2"),
+        );
+        let result = read_session(&path);
+        assert!(
+            matches!(
+                result,
+                Err(SessionFileError::InvalidEntry {
+                    number: 2,
+                    problem: EntryProblem::InvalidValues
+                })
+            ),
+            "{change_to}: {result:?}"
+        );
+    }
+}
+
 #[test]
 fn damaged_metadata_is_reported() {
     let directory = TestDirectory::new();
@@ -709,6 +893,10 @@ fn replayed_command_matches_the_recorded_request() {
     assert_eq!(
         Request::SetArm(arm(0.5)).command(),
         Command::SetArm(arm(0.5))
+    );
+    assert_eq!(
+        Request::SetDrivetrain(sixth_gear()).command(),
+        Command::SetDrivetrain(sixth_gear())
     );
     assert_eq!(Request::Stop.command(), Command::Stop);
     assert_eq!(Request::Tare.command(), Command::Tare);

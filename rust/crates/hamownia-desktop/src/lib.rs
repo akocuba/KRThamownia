@@ -10,6 +10,7 @@ mod chart;
 mod comparison;
 mod cursor;
 mod files;
+mod gear;
 mod link;
 mod paint;
 mod screen;

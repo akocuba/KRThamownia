@@ -460,8 +460,9 @@ const MEASUREMENT: &str = r"100 data RPM:0.0;G:0.0;MS:1000;SEQ:10;STATE:OK\r\n
 const LAST_SAMPLE: &[u8] = b"SEQ:13;STATE:OK\r\n";
 const RESULT: &str =
     "  Próbki: 2 (pominięte: poniżej progu 0, bez świeżego obciążenia 0, błąd obliczeń 0)
-  Maks. moment: 24,52 N·m przy 300 RPM
-  Maks. moc: 2,09 KM przy 3000 RPM
+  Maks. moment na silniku: 1,81 N·m przy 300 RPM, na pompie 24,52 N·m
+  Maks. moc: 0,15 KM przy 3000 RPM
+  Bez uwzględnienia strat w napędzie
 ";
 
 fn assert_replayed(file: &str, status: &str, original: &str) {
@@ -469,38 +470,36 @@ fn assert_replayed(file: &str, status: &str, original: &str) {
     assert_eq!(replayed.code, Some(0), "{}", replayed.stderr);
     let text = replayed.stdout;
     assert!(text.contains(&format!("Pomiar 1: {status}\n")), "{text}");
-    let saved = match original {
-        "zgodny" => ", zapisano 2,09 KM przy 3000 RPM",
-        _ => "",
-    };
-    let expected = format!(
-        "  Próbki: 2 (pominięte: poniżej progu 0, bez świeżego obciążenia 0, błąd obliczeń 0)
-  Maks. moment na pompie: 24,52 N·m przy 300 RPM
-  Moc: nieznana bez biegu{saved}
-  Wynik pierwotny: {original}
-"
-    );
+    let expected = format!("{RESULT}  Wynik pierwotny: {original}\n");
     assert!(text.ends_with(&expected), "{text}");
 }
 
 #[test]
 fn measurement_ended_with_enter_agrees_with_its_replay() {
     let bench = Bench::new(MEASUREMENT);
-    let outcome = bench.record_until_saved(LAST_SAMPLE, &["--arm", "0.5"]);
+    let outcome = bench.record_until_saved(LAST_SAMPLE, &["--arm", "0.5", "--gear", "6"]);
     assert_eq!(outcome.code, Some(0), "{}", outcome.stderr);
     let allowed = outcome.stderr.find("Można obciążyć").unwrap();
     assert!(outcome.stderr.find("Pomiar rozpoczęty").unwrap() > allowed);
     let text = outcome.stdout;
     assert!(text.contains("Pomiar: zakończony\n"), "{text}");
     assert!(text.contains("ramię 0,5 m"), "{text}");
+    let gear = "  Napęd: 6. bieg, łańcuch 14/52, przełożenie 13,576\n";
+    assert!(text.contains(gear), "{text}");
     assert!(text.ends_with(RESULT), "{text}");
     assert_replayed(&bench.file, "zakończony", "zgodny");
 
     fs::remove_file(&bench.file).unwrap();
-    let outcome = bench.record_until_saved(LAST_SAMPLE, &["--arm", "0.5", "--json"]);
+    let outcome = bench.record_until_saved(LAST_SAMPLE, &["--arm", "0.5", "--gear", "6", "--json"]);
     let measurement = &json(&outcome)["recording"]["measurement"];
     assert_eq!(measurement["status"], "stopped");
     assert_eq!(measurement["sample_count"], 2);
+    assert_eq!(measurement["gear"], 6);
+    assert_eq!(measurement["chain"]["pump_teeth"], 52);
+    let ratio = measurement["gear_ratio"].as_f64().unwrap();
+    assert!((ratio - 13.575606).abs() < 1e-6, "{ratio}");
+    let power = measurement["max_power"]["power_km"].as_f64().unwrap();
+    assert!((power - 0.154276).abs() < 1e-6, "{power}");
     assert_eq!(measurement["max_torque"]["rpm"], 300.0);
     assert_eq!(measurement["max_power"]["rpm"], 3000.0);
     assert_eq!(measurement["result_saved"], true);
@@ -513,7 +512,7 @@ fn time_of_a_measurement_counts_from_its_start() {
         .replace("100 data", "1500 data")
         .replace("300 data RPM:0", "1700 data RPM:0");
     let bench = Bench::new(&script);
-    let outcome = bench.record(&["--duration", "1", "--arm", "0.5", "--json"]);
+    let outcome = bench.record(&["--duration", "1", "--arm", "0.5", "--gear", "6", "--json"]);
     assert_eq!(outcome.code, Some(0), "{}", outcome.stderr);
     let recording = &json(&outcome)["recording"];
     assert_eq!(recording["end"], "duration_reached");
@@ -540,7 +539,7 @@ fn interrupted_measurement_ends_with_code_4_and_a_saved_result() {
         ),
     ] {
         let bench = Bench::new(&[MEASUREMENT, last].concat());
-        let options = [&LONGEST[..], &["--arm", "0.5"]].concat();
+        let options = [&LONGEST[..], &["--arm", "0.5", "--gear", "6"]].concat();
         let outcome = bench.record(&options);
         assert_eq!(outcome.code, Some(4));
         assert!(outcome.stderr.contains(message), "{}", outcome.stderr);
@@ -559,7 +558,15 @@ fn interrupted_measurement_ends_with_code_4_and_a_saved_result() {
 #[test]
 fn write_failure_ends_the_measurement_and_shows_its_unsaved_result() {
     let bench = Bench::new(&[MEASUREMENT, &lines(900, 120_000, r"RPM:0.0;G:0.0\r\n")].concat());
-    let arguments = ["record", &bench.port, &bench.file, "--arm", "0.5"];
+    let arguments = [
+        "record",
+        &bench.port,
+        &bench.file,
+        "--arm",
+        "0.5",
+        "--gear",
+        "6",
+    ];
     let program = start(&[&arguments[..], &LONGEST].concat());
     bench.wait_until_saved(LAST_SAMPLE);
     // The database cannot create its journal in place of a directory.
@@ -582,7 +589,15 @@ fn write_failure_ends_the_measurement_and_shows_its_unsaved_result() {
 #[test]
 fn killed_measurement_keeps_its_bytes_without_a_result() {
     let bench = Bench::new(MEASUREMENT);
-    let arguments = ["record", &bench.port, &bench.file, "--arm", "0.5"];
+    let arguments = [
+        "record",
+        &bench.port,
+        &bench.file,
+        "--arm",
+        "0.5",
+        "--gear",
+        "6",
+    ];
     let program = start(&[&arguments[..], &LONGEST].concat());
     bench.wait_until_saved(LAST_SAMPLE);
     drop(program);
@@ -603,6 +618,50 @@ fn wrong_arm_is_reported_before_connecting() {
         assert_eq!(error["code"], "invalid_arguments");
         assert_eq!(error["context"]["argument"], "--arm <METRY>");
         assert!(!bench.was_connected() && !Path::new(&bench.file).exists());
+    }
+}
+
+/// A power without a gear would be about 13 times too high.
+#[test]
+fn measurement_needs_both_the_arm_and_the_gear_before_connecting() {
+    let bench = Bench::new(MEASUREMENT);
+    for (options, argument) in [
+        (&["--arm", "0.60"][..], "--gear"),
+        (&["--gear", "6"], "--arm"),
+        (&["--ratio", "13.2"], "--arm"),
+        (&["--gear", "6", "--chain", "15/52"], "--arm"),
+        (&["--arm", "0.60", "--gear", "7"], "--gear <BIEG>"),
+        (
+            &["--arm", "0.60", "--gear", "6", "--chain", "4/52"],
+            "--chain <ZĘBY>",
+        ),
+    ] {
+        let outcome = bench.record(&[&["--duration", "1", "--json"], options].concat());
+        assert_eq!(outcome.code, Some(2), "{options:?}");
+        let error = &json(&outcome)["error"];
+        assert_eq!(error["code"], "invalid_arguments");
+        assert_eq!(error["context"]["argument"], argument, "{options:?}");
+        assert!(!bench.was_connected() && !Path::new(&bench.file).exists());
+    }
+}
+
+#[test]
+fn chain_and_ratio_of_the_measurement_are_recorded() {
+    for (options, title) in [
+        (
+            &["--gear", "6", "--chain", "15/52"][..],
+            "6. bieg, łańcuch 15/52, przełożenie 12,671",
+        ),
+        (&["--ratio", "13.2"], "przełożenie 13,2"),
+    ] {
+        let bench = Bench::new(MEASUREMENT);
+        let options = [&["--arm", "0.5"], options].concat();
+        let outcome = bench.record_until_saved(LAST_SAMPLE, &options);
+        let expected = format!("  Napęd: {title}\n");
+        assert!(outcome.stdout.contains(&expected), "{}", outcome.stdout);
+        let replayed = run(&["replay", &bench.file]).stdout;
+        assert!(replayed.contains(&expected), "{replayed}");
+        assert!(replayed.contains("Wynik pierwotny: zgodny"), "{replayed}");
     }
 }
 
@@ -656,7 +715,10 @@ fn check_raw_data(saved: &str) {
     });
     let bench = Bench::new(&script);
     let last_line = stream.lines().last().unwrap().split_once(' ').unwrap().1;
-    let outcome = bench.record_until_saved(last_line.as_bytes(), &["--arm", "0.60", "--json"]);
+    let outcome = bench.record_until_saved(
+        last_line.as_bytes(),
+        &["--arm", "0.60", "--gear", "6", "--json"],
+    );
     assert_eq!(outcome.code, Some(0), "{}", outcome.stderr);
     let expected = serde_json::json!({
         "edges": edges,

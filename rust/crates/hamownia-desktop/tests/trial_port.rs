@@ -11,9 +11,11 @@ use eframe::egui::{Ui, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use faults::Fault;
-use hamownia_core::{MeasurementStatus, Meters};
+use hamownia_core::{Chain, Drivetrain, Gear, GearRatio, MeasurementStatus, Meters};
 use hamownia_desktop::{App, NewFile, Setup, windows_font};
-use hamownia_infrastructure::live::OperatorRequest::{Disconnect, SetArm, Start, Stop, Tare};
+use hamownia_infrastructure::live::OperatorRequest::{
+    Disconnect, SetArm, SetDrivetrain, Start, Stop, Tare,
+};
 use hamownia_infrastructure::live::{
     BatchWriter, FailedRequest, OperatorRequest, QUEUE_CAPACITY, RequestedTare, SessionState,
     SharedState, Storage, control,
@@ -69,11 +71,16 @@ impl DevicePort for FastPort<'_> {
     }
 }
 
+fn sixth_gear() -> Drivetrain {
+    Drivetrain::from_gear(Gear::new(6).unwrap(), Chain::default())
+}
+
 /// Two measurements as announced for the trial window. Calls `see` with every
 /// state and returns the last one.
 fn measure(fault: Fault, see: impl FnMut(&SessionState)) -> SessionState {
     let requests = [
         (4, SetArm(Meters::new(0.5).unwrap())),
+        (4, SetDrivetrain(sixth_gear())),
         (4, Start),
         (23, Stop),
         (24, Start),
@@ -124,12 +131,12 @@ fn weaker_and_stronger_run_have_the_announced_maxima() {
     });
     let ready_at = ready_at.unwrap();
     assert!((3..=4).contains(&ready_at.as_secs()), "{ready_at:?}");
-    // The second one contains 0.17 N·m of the drift.
+    // The second one contains 0.17 N·m of the drift on the pump.
     assert_eq!(
         maxima(&state),
         [
-            "19.61 N·m, 6000 RPM, 24.43 KM, 10000 RPM",
-            "21.75 N·m, 6000 RPM, 27.12 KM, 10000 RPM",
+            "1.44 N·m, 6000 RPM, 1.80 KM, 10000 RPM",
+            "1.60 N·m, 6000 RPM, 2.00 KM, 10000 RPM",
         ]
     );
 }
@@ -148,8 +155,11 @@ fn maxima(state: &SessionState) -> Vec<String> {
 
 #[test]
 fn tare_removes_the_drift_from_the_next_measurement() {
+    // The ratio 1 keeps the small drift visible.
+    let direct = Drivetrain::from_ratio(GearRatio::new(1.0).unwrap());
     let requests = [
         (4, SetArm(Meters::new(0.5).unwrap())),
+        (4, SetDrivetrain(direct)),
         (4, Start),
         (19, Stop),
         (20, Tare),

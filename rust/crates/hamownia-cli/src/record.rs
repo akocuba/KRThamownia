@@ -3,12 +3,15 @@
 use crate::device::{announce_connection, describe_format, format_code, microseconds};
 use crate::failure::Failure;
 use crate::json::{self, SCHEMA_VERSION};
-use crate::text::{decimal, describe_raw_data, describe_status, seconds, write_result};
+use crate::text::{
+    decimal, describe_raw_data, describe_status, seconds, write_drivetrain, write_result,
+};
 use crate::{build, tell};
-use hamownia_core::{Grams, Measurement, MeasurementStatus, Meters, StreamCounts};
+use hamownia_core::{Grams, Measurement, MeasurementStatus, StreamCounts};
 use hamownia_infrastructure::live::{
-    self, LineFormat, Notice, Progress, QUEUE_CAPACITY, READINESS_LIMIT, RecordingEnd,
-    RecordingOptions, RecordingReport, Saved, Storage, StorageFailure, StorageOutcome, TareRequest,
+    self, LineFormat, MeasurementSettings, Notice, Progress, QUEUE_CAPACITY, READINESS_LIMIT,
+    RecordingEnd, RecordingOptions, RecordingReport, Saved, Storage, StorageFailure,
+    StorageOutcome, TareRequest,
 };
 use hamownia_infrastructure::recording::Recording;
 use hamownia_infrastructure::serial::Ports;
@@ -31,7 +34,7 @@ pub struct Request {
     pub file: PathBuf,
     pub duration: Option<Duration>,
     /// Makes one measurement.
-    pub arm: Option<Meters>,
+    pub measurement: Option<MeasurementSettings>,
     pub tare: bool,
 }
 
@@ -55,7 +58,7 @@ pub fn record(ports: &impl Ports, request: &Request, json: bool) -> Result<Strin
     let mut recording = Recording::new(Storage::start(writer, QUEUE_CAPACITY));
     let options = RecordingOptions {
         duration: request.duration,
-        arm: request.arm,
+        measurement: request.measurement,
         tare: request.tare,
     };
     if interactive {
@@ -88,7 +91,7 @@ pub fn record(ports: &impl Ports, request: &Request, json: bool) -> Result<Strin
         info: &info,
         report,
         counts,
-        measurement: request.arm.map(|_| measurement),
+        measurement: request.measurement.map(|_| measurement),
         result_saved,
         saved: outcome.saved,
     };
@@ -453,6 +456,7 @@ impl Outcome<'_> {
             seconds(measurement.started_at()),
             decimal(measurement.arm().value())
         )?;
+        write_drivetrain(out, measurement)?;
         write_result(out, measurement)?;
         match self.result_saved {
             Some(true) => {}
@@ -490,6 +494,7 @@ impl Outcome<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hamownia_core::{Drivetrain, GearRatio, Meters};
     use hamownia_infrastructure::live::{Progress, TareRequest};
     use hamownia_infrastructure::recording::MemoryStore;
     use hamownia_infrastructure::session_file::Request as Command;
@@ -568,6 +573,9 @@ mod tests {
         };
         let arm = Command::SetArm(Meters::new(0.5).unwrap());
         recording.request(at(0), arm).unwrap().unwrap();
+        let gear = Drivetrain::from_ratio(GearRatio::new(10.0).unwrap());
+        let gear = Command::SetDrivetrain(gear);
+        recording.request(at(0), gear).unwrap().unwrap();
         recording
             .receive(at(100), frame(1000, 1).as_bytes())
             .unwrap();

@@ -92,6 +92,47 @@ impl Default for Chain {
     }
 }
 
+/// What connects the engine with the pump during a measurement.
+///
+/// The ratio alone decides about the results. A recorded one stays in force also
+/// when the teeth known to the program are corrected later.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Drivetrain {
+    selection: Option<(Gear, Chain)>,
+    ratio: GearRatio,
+}
+
+impl Drivetrain {
+    pub fn from_gear(gear: Gear, chain: Chain) -> Self {
+        Self::recorded(gear, chain, gear.ratio(chain))
+    }
+
+    /// For a ratio measured on the stand.
+    pub fn from_ratio(ratio: GearRatio) -> Self {
+        Self {
+            selection: None,
+            ratio,
+        }
+    }
+
+    /// Keeps the ratio used at that time.
+    pub fn recorded(gear: Gear, chain: Chain, ratio: GearRatio) -> Self {
+        Self {
+            selection: Some((gear, chain)),
+            ratio,
+        }
+    }
+
+    /// `None` when only the ratio is known.
+    pub fn selection(self) -> Option<(Gear, Chain)> {
+        self.selection
+    }
+
+    pub fn ratio(self) -> GearRatio {
+        self.ratio
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

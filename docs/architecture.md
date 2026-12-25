@@ -266,14 +266,14 @@ Operacje na plikach domyślnie pozostawiają źródło i konfigurację bez zmian
 
 CLI działa bez pytań interaktywnych. Przy błędnym wywołaniu wskazuje problem, którego argumentu lub wartości dotyczy i jak poprawić wywołanie. Wynik jest dostępny jako tekst lub JSON. W trybie JSON `stdout` zawiera wyłącznie odpowiedź w JSON. Logi, postęp i dodatkowe komunikaty diagnostyczne trafiają do `stderr`. Odpowiedź o błędzie zawiera stabilny kod tekstowy w `error.code`, zrozumiały opis w `error.message` i kontekst zależny od operacji. Skrypty podejmują decyzje na podstawie kodów. Zmiana treści komunikatu nie zmienia znaczenia kodu.
 
-Wszystkie odpowiedzi JSON mają wspólne pole `schema_version`. Wartość początkowa wynosiła 1, a od usunięcia `probe.line_ending` wynosi 2. Numer zwiększamy przy zmianie niezgodnej ze starszymi odbiorcami, np. usunięciu pola lub zmianie jednostki. Dodanie opcjonalnego pola zachowuje numer. Odbiorcy pomijają nieznane pola. Wersja dotyczy struktury i znaczenia odpowiedzi CLI niezależnie od wersji aplikacji, algorytmu i pliku sesji. W pilocie CLI emituje jeden aktualny format.
+Wszystkie odpowiedzi JSON mają wspólne pole `schema_version`. Wartość początkowa wynosiła 1, od usunięcia `probe.line_ending` 2, a od pomiarów z biegiem 3, bo `torque_nm` przestał oznaczać zawsze pompę. Numer zwiększamy przy zmianie niezgodnej ze starszymi odbiorcami, np. usunięciu pola lub zmianie jednostki. Dodanie opcjonalnego pola zachowuje numer. Odbiorcy pomijają nieznane pola. Wersja dotyczy struktury i znaczenia odpowiedzi CLI niezależnie od wersji aplikacji, algorytmu i pliku sesji. W pilocie CLI emituje jeden aktualny format.
 
 ### Nagrywanie i sprawdzanie urządzenia
 
 ```text
 hamownia-cli devices [--json]
 hamownia-cli probe PORT [--json]
-hamownia-cli record PORT PLIK [--duration SEKUNDY] [--arm METRY] [--tare] [--json]
+hamownia-cli record PORT PLIK [--duration SEKUNDY] [--arm METRY --gear BIEG] [--chain ZĘBY] [--tare] [--json]
 ```
 
 `devices` podaje nazwy portów i identyfikatory USB bez otwierania portów. Pusta lista to kod 0.
@@ -303,7 +303,7 @@ Połączenie włącza DTR, co zwykle restartuje Uno i zaczyna tarę. Ciężar po
 
 Po komunikacie sekunda ciszy, cofnięcie SEQ lub ramka TARING może oznaczać restart. Program prosi wtedy o odciążenie i liczy warunek od nowa, dla RPM/G razem z 10 s od powrotu danych. `--tare` wysyła `t` raz po spełnieniu warunku ze startu. Komunikat pojawia się wtedy po `TARE_OK` i dwóch kolejnych ramkach OK, a w RPM/G po co najmniej 5 s i dwóch kolejnych liniach. Komunikaty nie zmieniają pliku ani kodu zakończenia. Limity są wartościami początkowymi do sprawdzenia na stanowisku.
 
-`--arm` dodaje do nagrania jeden pomiar z podaną długością ramienia. Start i Stop wykonuje program, bo w CLI nie ma przycisków. Bez `--arm` w nagraniu nie ma pomiaru.
+`--arm` z `--gear` dodaje do nagrania jeden pomiar z podanym ramieniem i biegiem. `--chain` i `--ratio` działają jak w [`replay`](#odpowiedź-replay). Start i Stop wykonuje program, bo w CLI nie ma przycisków. Bez tych opcji w nagraniu nie ma pomiaru.
 
 | Sytuacja z `--arm` | Zachowanie |
 |---|---|
@@ -313,7 +313,7 @@ Po komunikacie sekunda ciszy, cofnięcie SEQ lub ramka TARING może oznaczać re
 | Upływ czasu lub Enter | Stop, zapis wyniku, rozłączenie, kod 0. Enter przed Startem kończy nagranie bez pomiaru, także z kodem 0, chyba że nie przyszedł żaden bajt (`no_data`, kod 4) |
 | Utrata połączenia lub restart płytki | Pomiar kończy się z wynikiem do tej chwili, a z nim nagranie. Kod 4 |
 | Błąd zapisu | Koniec od razu, kod 3. Podsumowanie pokazuje wynik policzony do tej chwili z dopiskiem „wynik niezapisany”. Gdy błąd dotyczy tylko końca sesji, wynik jest w pliku i dopisku nie ma. Gdy zapis nie skończył się w 10 s, dopisek mówi, że nie wiadomo, i każe sprawdzić plik przez `replay`. Po utracie połączenia może zabraknąć samego wyniku, a plik jest wtedy zamknięty |
-| Zero, liczba ujemna lub tekst zamiast ramienia | `invalid_arguments` i kod 2, przed otwarciem portu i utworzeniem pliku |
+| Samo `--arm` bez biegu, sam bieg bez `--arm` albo nieprawidłowa wartość | `invalid_arguments` i kod 2, przed otwarciem portu i utworzeniem pliku |
 
 Pomiar w CLI można powtórzyć, dlatego błąd zapisu i restart płytki kończą od razu całe nagranie. W GUI pomiar i podgląd trwają mimo błędu zapisu ([Zakres i trwałość zapisu](#zakres-i-trwałość-zapisu)), a po restarcie rejestracja trwa dalej ([Cykl życia pomiaru](#cykl-życia-pomiaru)).
 
@@ -329,7 +329,7 @@ W JSON odpowiedź `devices` ma pole `ports`, `probe` pole `probe`, a `record` po
 | `recording.tare` | `not_requested`, `not_reached` (nie wysłano), `sending_failed`, `sent` (bez potwierdzenia), `confirmed` |
 | `recording.raw_data`, `probe.raw_data`, `session.raw_data` w `replay` | `edges`, `lost_edges`, `load_readings`, `lost_load_readings`, `zeros`, `damaged_lines`. `null`, gdy płytka nie przysłała surowych danych. `recognized_lines` ich nie obejmuje |
 | `recording.load_allowed` | Czy na końcu był spełniony warunek „można obciążyć”. Po Starcie liczony tak samo, choć komunikatów nie widać |
-| `recording.measurement` | Tylko z `--arm`. `null`, gdy pomiar się nie rozpoczął. `status`, `arm_m`, `started_at_us`, `ended_at_us`, `sample_count`, `skipped`, `max_torque` i `max_power` mają nazwy i jednostki jak w `replay`. `result_saved` mówi, czy wynik jest w pliku. `null` oznacza, że zapis nie skończył się w 10 s i nie wiadomo |
+| `recording.measurement` | Tylko z `--arm`. `null`, gdy pomiar się nie rozpoczął. `status`, `arm_m`, `gear`, `chain`, `gear_ratio`, `started_at_us`, `ended_at_us`, `sample_count`, `skipped`, `max_torque` i `max_power` mają nazwy i jednostki jak w `replay`. `result_saved` mówi, czy wynik jest w pliku. `null` oznacza, że zapis nie skończył się w 10 s i nie wiadomo |
 
 Testy procesu używają programu `examples/test_port.rs`. To te same polecenia, ale z portami opisanymi w plikach tekstowych. Wydawany program nie zawiera portu testowego. O wyniku testu z prawdziwym programem lub wątkiem decyduje stan albo kolejność, np. dane zatwierdzone w pliku, a nie szybkość komputera. Reguły czasu, np. zatwierdzanie co sekundę, sprawdzamy na symulowanym zegarze. Limit czasu służy w takim teście tylko do przerwania zawieszonego programu.
 
@@ -350,14 +350,14 @@ Domyślnie `replay` podaje podsumowanie. `--details` dodaje próbki i ocenę ka�
 | Pole | Treść |
 |---|---|
 | `session` | Pochodzenie i kompletność zapisu. `started_at_unix_ms` to zegar komputera w UTC, a `port` ma `null` dla sesji spoza portu szeregowego. `closed: false` oznacza brak zapisanego końca. `rejected_requests` podaje zapisane odmowy z powodem, `stream` liczniki linii, a `unfinished_line` zakres bajtów po ostatnim LF |
-| `replay` | Bieżąca wersja algorytmu, próg i lista `mismatches`. Każda niezgodność ma `kind`, numer zdarzenia `event`, wartość `recorded` i `replayed` |
-| `measurements` | Status, ramię, granice, powody pominięcia ramek, `stream` pomiaru oraz pełne próbki `max_torque` i `max_power`. Bez próbek oba maksima mają `null` |
+| `replay` | Wersja algorytmu użyta do odtworzenia, próg i lista `mismatches`. Każda niezgodność ma `kind`, numer zdarzenia `event`, wartość `recorded` i `replayed` |
+| `measurements` | Status, ramię, `gear`, `chain`, `gear_ratio`, granice, powody pominięcia ramek, `stream` pomiaru oraz pełne próbki `max_torque` i `max_power`. Bez próbek oba maksima mają `null` |
 | `measurements[].original` | Wynik pierwotny: `start_event`, `matches`, `status`, `ended_at_us`, `sample_count`, `differing_samples`, `skipped`, `stream`, `max_torque`, `max_power`. `null`, gdy nie ma go w pliku |
 | `unmatched_results` | Zapisane wyniki pomiarów, których Start bieżące reguły odrzucają. Te same pola, a `matches` i `differing_samples` mają `null` |
 | `recalculated` | Tylko z `--gear` lub `--ratio`. `gear`, `chain` (`engine_teeth`, `pump_teeth`), `gear_ratio` i `measurements` z `number`, `max_torque`, `max_power`, a z `--details` także `samples`. Tu `torque_nm` dotyczy wału silnika, a `pump_torque_nm` pompy. `gear` i `chain` mają `null` przy `--ratio` |
 | `measurements[].samples`, `lines` | Tylko z `--details`. Linia ma `kind` równe `frame`, `legacy_reading`, `confirmation`, `raw_edges`, `raw_load`, `raw_zero` albo `invalid`. Ramka ma `decision`, a błędna linia `error`. Pole `error` ma też ramka z decyzją `calculation_failed`, dlatego błędne linie rozpoznajemy po `kind` |
 
-Plik nie zawiera biegu, więc pola `torque_nm` poza `recalculated` dotyczą pompy, a `power_km` jest zawyżone o przełożenie. Tekst pisze wtedy „Maks. moment na pompie” i „Moc: nieznana bez biegu, zapisano 37,70 KM”. Moc na silniku podaje przeliczenie, które nie zmienia pliku ani sprawdzenia zgodności:
+W pomiarze z biegiem `torque_nm` i `power_km` dotyczą wału silnika, a `pump_torque_nm` pompy. Pliki ze schematem 1 i 2 nie zawierają biegu. Wtedy `gear`, `chain` i `gear_ratio` mają `null`, `torque_nm` dotyczy pompy, a `power_km` jest zawyżone o przełożenie. Tekst pisze „Maks. moment na pompie” i „Moc: nieznana bez biegu, zapisano 37,70 KM”. Moc na silniku podaje przeliczenie, które nie zmienia pliku ani sprawdzenia zgodności. Tak samo można poprawić bieg podany przez pomyłkę, a tekst wymienia wtedy także bieg z pliku:
 
 ```text
 hamownia-cli replay silnik.krt --gear 6
@@ -373,9 +373,9 @@ Wartości, na których mogą polegać skrypty:
 |---|---|
 | `measurements[].status` | `stopped`, `connection_lost`, `device_restarted`, `interrupted` |
 | `session.disconnect_reason` | `requested`, `connection_lost` albo `null` bez zapisanego końca |
-| `session.rejected_requests[].request` | `set_arm`, `start`, `stop`, `tare`, `reset_rpm` |
-| `session.rejected_requests[].reason` | `not_connected`, `measurement_active`, `no_active_measurement`, `arm_not_set`, `awaiting_confirmation`, `no_fresh_reading`, `reading_too_old` |
-| `replay.mismatches[].kind` | `algorithm_version`, `decision`, `start_arm_m`, `start_threshold_rpm`, `unexpected_send`, `missing_send_result`. Dla `decision` pola `recorded` i `replayed` mają `accepted` albo powód odmowy z listy wyżej |
+| `session.rejected_requests[].request` | `set_arm`, `set_drivetrain`, `start`, `stop`, `tare`, `reset_rpm` |
+| `session.rejected_requests[].reason` | `not_connected`, `measurement_active`, `no_active_measurement`, `arm_not_set`, `drivetrain_not_set`, `awaiting_confirmation`, `no_fresh_reading`, `reading_too_old` |
+| `replay.mismatches[].kind` | `algorithm_version`, `decision`, `start_arm_m`, `start_drivetrain`, `start_threshold_rpm`, `unexpected_send`, `missing_send_result`. Dla `decision` pola `recorded` i `replayed` mają `accepted` albo powód odmowy z listy wyżej |
 | `lines[].decision` | `sampled`, `outside_measurement`, `below_threshold`, `load_unavailable`, `calculation_failed`, `repeated`, `conflicting`, `device_restarted` |
 | `lines[].error` błędnej linii | `line_too_long`, `invalid_encoding`, `missing_carriage_return`, `missing_field`, `unexpected_field`, `invalid_number`, `extra_field`, `unsupported_state`, `damaged_raw_data`, `invalid_rpm`, `invalid_load` |
 | `lines[].error` ramki | `overflow`, tylko przy `calculation_failed` |
@@ -434,30 +434,31 @@ Pole `PRAGMA application_id` zawiera stały znacznik pliku sesji `0x484B5254` (H
 
 Pole `PRAGMA user_version` zawiera rosnący numer całkowity wersji schematu pliku sesji. Obsługiwaną starszą wersję czytamy bez zmiany zawartości. Jeśli potrzeba migracji, wykonujemy ją na kopii. Dla nieobsługiwanej wersji zgłaszamy jej numer i kończymy odczyt bez zgadywania struktury. Testy obejmują zachowanie oryginału po odczycie, udanej i nieudanej migracji oraz odmowie otwarcia nowszego schematu.
 
-#### Schemat v2
+#### Schemat v3
 
-Każda zmiana schematu oznacza nowy numer. Schemat 1 powstał przed pierwszą wizytą na stanowisku i zawiera tylko tabele `session` i `events`. Schemat 2 dodaje do nich tabele `measurements` i `samples`. Czytnik obsługuje oba, a nowe pliki mają schemat 2. Program, który zna tylko schemat 1, odmawia otwarcia nowszego pliku. Odczytu schematu 1 pilnuje test na pliku `crates/hamownia-infrastructure/tests/files/schema-1.krt`, nagranym raz przez program z commita f9f9fb0 na porcie testowym. Pliku nie tworzymy ponownie. Tak samo `schema-2.krt`, nagrany przez commit 2373c90, pilnuje dokładnych wartości pomiaru zapisanego bez biegu.
+Każda zmiana schematu oznacza nowy numer. Schemat 1 powstał przed pierwszą wizytą na stanowisku i zawiera tylko tabele `session` i `events`. Schemat 2 dodaje do nich tabele `measurements` i `samples`. Schemat 3 dodaje w `events` bieg, zęby łańcucha i przełożenie. Czytnik obsługuje wszystkie trzy, a nowe pliki mają schemat 3. Program, który zna tylko wcześniejsze schematy, odmawia otwarcia nowszego pliku. Przyjęty Start bez przełożenia w schemacie 3 jest błędem pliku, bo inaczej moc byłaby po cichu zawyżona. Odczytu schematu 1 pilnuje test na pliku `crates/hamownia-infrastructure/tests/files/schema-1.krt`, nagranym raz przez program z commita f9f9fb0 na porcie testowym. Pliku nie tworzymy ponownie. Tak samo `schema-2.krt`, nagrany przez commit 2373c90, pilnuje dokładnych wartości pomiaru zapisanego bez biegu.
 
 | Tabela | Zawartość |
 |---|---|
 | `session` | Jeden wiersz: `session_id` (UUID jako tekst), `started_at_unix_ms` (zegar komputera na początku sesji, UTC, bez wpływu na wyniki), `application_version`, `application_commit` i `application_dirty` (NULL, gdy nieznane), `application_profile` (`debug` lub `release`), `algorithm_version`, `port_name`, `baud_rate`, `dtr` (ustawienie żądane przy otwarciu), `usb_id` (np. `1A86:7523` dla układu CH340 lub `2341:0043` dla oryginalnego Uno, NULL poza USB). Sesja spoza portu ma NULL we wszystkich czterech polach portu |
 | `events` | Wejścia sesji w kolejności `number` od 1 bez luk, z czasem `at_us` w mikrosekundach od początku sesji i rodzajem `kind` |
 | `measurements` | Jeden wiersz na zakończony pomiar. Klucz `start_event` to numer zdarzenia z przyjętym Startem. Dalej `status` (`stopped`, `connection_lost`, `device_restarted`), `ended_at_us`, liczniki linii (`frames`, `repeated`, `conflicting`, `missing`, `invalid_lines`, `legacy_readings`), liczniki pominiętych ramek (`below_threshold`, `load_unavailable`, `calculation_failed`) oraz numery próbek z maksimami `max_torque_sample` i `max_power_sample` (NULL bez próbek) |
-| `samples` | Próbki pomiaru `start_event` z numerem `number` od 1: `elapsed_us` od Startu, `rpm`, `load_g` ze znakiem, `torque_nm`, `power_km` oraz zakres bajtów ramki od `stream_start` do `stream_end` (bez ostatniej pozycji) |
+| `samples` | Próbki pomiaru `start_event` z numerem `number` od 1: `elapsed_us` od Startu, `rpm`, `load_g` ze znakiem, `torque_nm` i `power_km` (na silniku, a w schemacie 2 moment na pompie i moc zawyżona) oraz zakres bajtów ramki od `stream_start` do `stream_end` (bez ostatniej pozycji) |
 
 | `kind` | Dodatkowe kolumny |
 |---|---|
 | `connected` | Brak. Zawsze pierwsze zdarzenie, w czasie 0 |
 | `bytes_received` | `stream_position`, `bytes` |
 | `set_arm` | `arm_m`, `rejection` |
-| `start` | `arm_m` (NULL, gdy ramienia nie ustawiono), `min_sample_rpm`, `rejection` |
+| `set_drivetrain` | `gear`, `chain_engine_teeth`, `chain_pump_teeth` (wszystkie trzy NULL, gdy podano samo przełożenie), `gear_ratio`, `rejection` |
+| `start` | `arm_m` (NULL, gdy ramienia nie ustawiono), kolumny jak w `set_drivetrain` (NULL, gdy biegu nie podano), `min_sample_rpm`, `rejection` |
 | `stop`, `tare`, `reset_rpm` | `rejection` |
 | `command_sent` | `device_command`, `succeeded` |
 | `disconnected` | `disconnect_reason`. Zawsze ostatnie zdarzenie i znacznik zamknięcia sesji |
 
 `rejection` zawiera powód odmowy, a NULL oznacza przyjęcie. Kolumny nieużywane przez dany rodzaj mają NULL. Czytnik odrzuca plik z luką w numerach, malejącym czasem, nieciągłą pozycją bajtów albo wartością w niewłaściwej kolumnie i podaje numer zdarzenia. Plik nie ma sum kontrolnych, więc zmiana dowolnego pola na inną poprawną wartość może pozostać niewykryta.
 
-[Wynik pierwotny](adr/0005-wynik-pierwotny.md) zapisujemy raz, po zdarzeniu, które zakończyło pomiar: Stopie, utracie połączenia lub restarcie urządzenia. Trafia do pliku w całości albo wcale. Gdy program zostanie zabity podczas pomiaru lub zapis się nie powiedzie, w pliku zostają bajty do ostatniej zatwierdzonej porcji, bez wyniku. Ramię i próg są w zdarzeniu Start, a wersja algorytmu w tabeli `session`, więc ich nie powtarzamy. Wynik wiążemy z numerem zdarzenia Start, bo kolejność pomiarów zależy od reguł. Jeśli nowe reguły odrzucą pierwszy Start, drugi pomiar stanie się pierwszym, ale jego Start zachowa numer.
+[Wynik pierwotny](adr/0005-wynik-pierwotny.md) zapisujemy raz, po zdarzeniu, które zakończyło pomiar: Stopie, utracie połączenia lub restarcie urządzenia. Trafia do pliku w całości albo wcale. Gdy program zostanie zabity podczas pomiaru lub zapis się nie powiedzie, w pliku zostają bajty do ostatniej zatwierdzonej porcji, bez wyniku. Ramię, bieg, przełożenie i próg są w zdarzeniu Start, a wersja algorytmu w tabeli `session`, więc ich nie powtarzamy. Wynik wiążemy z numerem zdarzenia Start, bo kolejność pomiarów zależy od reguł. Jeśli nowe reguły odrzucą pierwszy Start, drugi pomiar stanie się pierwszym, ale jego Start zachowa numer.
 
 Plik otwieramy tylko do odczytu, bez trybu `immutable`, który pomija dziennik i może pokazać niezatwierdzone zmiany. Jeśli dziennik wymaga wycofania transakcji, zgłaszamy potrzebę odzyskania i nie zmieniamy żadnego z obu plików. Kopię tworzy [`recover`](#odzyskiwanie-przerwanego-nagrania).
 
@@ -484,11 +485,11 @@ CLI udostępni wyjaśnienie pochodzenia wybranej próbki (polecenie `explain`). 
 
 Odtwarzanie korzysta z zapisanej kolejności i czasu zdarzeń. Przy tych samych ustawieniach i wersji algorytmu wynik ma być powtarzalny niezależnie od tempa odtwarzania. W porównaniach stosujemy [początkowe tolerancje numeryczne](#tolerancje-numeryczne). Przypadek testowy obejmuje Start między dwiema częściami jednej ramki oraz analogiczny przypadek ze Stop.
 
-Moduł `replay` w `hamownia-infrastructure` podaje zapisane wejścia tym samym regułom co sesja na żywo. Wyniki zawsze pochodzą z bieżących reguł i odtworzonego stanu. Zapisane ustawienia i decyzje służą do porównania, a każda niezgodność trafia na listę:
+Moduł `replay` w `hamownia-infrastructure` podaje zapisane wejścia tym samym regułom co sesja na żywo. Wyniki pochodzą z odtworzonego stanu i z reguł algorytmu zapisanego w pliku. Algorytm 1 nie zna biegu. Algorytm 2 odrzuca Start bez biegu i liczy moc na wał silnika. Plik z nieznanym, nowszym algorytmem odtwarzamy bieżącymi regułami i zgłaszamy różnicę. Zapisane ustawienia i decyzje służą do porównania, a każda niezgodność trafia na listę:
 
 - inna wersja algorytmu,
 - inna decyzja dla polecenia operatora, czyli przyjęcie zamiast odmowy, odmowa zamiast przyjęcia lub inny powód,
-- ramię zapisane przy Starcie różne od ustawionego wcześniej w sesji,
+- ramię albo bieg z przełożeniem zapisane przy Starcie różne od ustawionych wcześniej w sesji,
 - próg RPM zapisany przy Starcie różny od bieżącego,
 - wynik wysyłki bez pasującego żądania albo, w zamkniętej sesji, żądanie tary lub resetu bez wyniku wysyłki.
 
@@ -518,10 +519,10 @@ stateDiagram-v2
 
 Diagram przedstawia aktywność pomiaru. Historia zachowuje każdy zakończony lub przerwany pomiar, także bez próbek. Sposób zakończenia i liczba przyjętych próbek to odrębne informacje.
 
-- **Przed Startem.** W protokole z repozytorium wymagamy połączenia, ramki ze stanem OK odebranej mniej niż 1000 ms przed Startem (wartość do weryfikacji na stanowisku) bez późniejszej STALE, TARING, tary ani resetu RPM oraz poprawnej konfiguracji, w tym dodatniej, skończonej długości ramienia. Po żądaniu tary lub resetu RPM potrzebna jest nowa ramka OK, odebrana po potwierdzeniu z urządzenia. Przy obu żądaniach czekamy na oba potwierdzenia. Po błędzie wysyłki wystarcza nowa ramka OK po zgłoszeniu błędu, o ile nie czekamy na potwierdzenie wcześniejszego, wysłanego żądania. Wynik wysyłki trafia do rdzenia przed bajtami odebranymi po niej. Potwierdzenie podane wcześniej traktujemy jako niezamówione. Gdy potwierdzenie zaginie, operator ponawia żądanie. Znane ograniczenie: po dwóch żądaniach tary wystarcza jedno `TARE_OK`, bo szkic po szybkim ponowieniu potwierdza raz. Jeśli drugie żądanie dotrze do urządzenia dopiero po Starcie, tara zmieni zero w trakcie pomiaru. Ramka ujawniająca restart i powtórzony SEQ nie odnawiają gotowości. Próg RPM nie blokuje Startu. Odbiór starszej ramki RPM/G potwierdza komunikację, ale nie wystarcza do potwierdzenia gotowości.
+- **Przed Startem.** W protokole z repozytorium wymagamy połączenia, ramki ze stanem OK odebranej mniej niż 1000 ms przed Startem (wartość do weryfikacji na stanowisku) bez późniejszej STALE, TARING, tary ani resetu RPM oraz poprawnej konfiguracji, w tym dodatniej, skończonej długości ramienia i wybranego biegu. Bez biegu nie liczymy też bieżącego momentu ani mocy. Po żądaniu tary lub resetu RPM potrzebna jest nowa ramka OK, odebrana po potwierdzeniu z urządzenia. Przy obu żądaniach czekamy na oba potwierdzenia. Po błędzie wysyłki wystarcza nowa ramka OK po zgłoszeniu błędu, o ile nie czekamy na potwierdzenie wcześniejszego, wysłanego żądania. Wynik wysyłki trafia do rdzenia przed bajtami odebranymi po niej. Potwierdzenie podane wcześniej traktujemy jako niezamówione. Gdy potwierdzenie zaginie, operator ponawia żądanie. Znane ograniczenie: po dwóch żądaniach tary wystarcza jedno `TARE_OK`, bo szkic po szybkim ponowieniu potwierdza raz. Jeśli drugie żądanie dotrze do urządzenia dopiero po Starcie, tara zmieni zero w trakcie pomiaru. Ramka ujawniająca restart i powtórzony SEQ nie odnawiają gotowości. Próg RPM nie blokuje Startu. Odbiór starszej ramki RPM/G potwierdza komunikację, ale nie wystarcza do potwierdzenia gotowości.
 - **Przycisk Start.** Rdzeń przyjąłby też ramkę OK wysłaną tuż przed restartem, który następuje po połączeniu. Dlatego program z przyciskiem pyta o gotowość `StartGate` z `live/gate.rs`. Bramka wymaga końca tary, czyli dwóch kolejnych ramek OK, tak jak `record --arm`, oraz świeżego odczytu w rdzeniu. Ten sam wynik zmienia tekst na ekranie i przycisk. Po 1000 ms bez danych znów potrzebne są dwie ramki OK, bo cisza może ukrywać restart. Reguły rdzenia, odtwarzanie i wersja algorytmu się nie zmieniają. Pierwsza gotowość kończy też tolerancję 10 s ciszy po połączeniu. Gotowość po restarcie sprawia, że okno nie podaje go już jako przyczyny późniejszego braku gotowości.
-- **Przycisk Tara.** Jest dostępny wtedy co Start, ale bez ramienia. Po kliknięciu `StartGate` czeka na `TARE_OK` i dwie kolejne ramki OK. Pętla wysyła jedną tarę naraz i pomija drugi klik. Po 5 s bez `TARE_OK` (`CONFIRMATION_LIMIT`, ten sam limit co w `record --tare`, do sprawdzenia na stanowisku) operator może ponowić tarę, dopóki płytka przysyła dane. Spóźnione potwierdzenie nadal się liczy. Po błędzie wysyłki wystarczą dwie kolejne ramki OK, chyba że czekamy na wcześniej wysłaną tarę. W `record --tare` końca tary po błędzie wysyłki nie zgłaszamy, bo nikt jej nie ponowi. `TARE_OK` usuwa z ekranu ostatni moment i moc, bo liczono je z innym zerem. Tara odrzucona przez rdzeń w trakcie pomiaru trafia do pliku, a zatrzymana przez bramkę nie. Resetu RPM okno nie ma.
-- **Start.** Operator rozpoczyna nowy pomiar. Ustalamy na jego czas długość ramienia, próg RPM, regułę znaku, parametry filtrów, współczynniki i wersję algorytmu. Do zakończenia pomiaru odrzucamy z podaniem powodu tarowanie, reset RPM i zmianę ramienia. Przykładowo pomiar rozpoczęty z ramieniem 0,5 m zachowuje je po żądaniu 0,6 m.
+- **Przycisk Tara.** Jest dostępny wtedy co Start, ale bez ramienia i biegu. Po kliknięciu `StartGate` czeka na `TARE_OK` i dwie kolejne ramki OK. Pętla wysyła jedną tarę naraz i pomija drugi klik. Po 5 s bez `TARE_OK` (`CONFIRMATION_LIMIT`, ten sam limit co w `record --tare`, do sprawdzenia na stanowisku) operator może ponowić tarę, dopóki płytka przysyła dane. Spóźnione potwierdzenie nadal się liczy. Po błędzie wysyłki wystarczą dwie kolejne ramki OK, chyba że czekamy na wcześniej wysłaną tarę. W `record --tare` końca tary po błędzie wysyłki nie zgłaszamy, bo nikt jej nie ponowi. `TARE_OK` usuwa z ekranu ostatni moment i moc, bo liczono je z innym zerem. Tara odrzucona przez rdzeń w trakcie pomiaru trafia do pliku, a zatrzymana przez bramkę nie. Resetu RPM okno nie ma.
+- **Start.** Operator rozpoczyna nowy pomiar. Ustalamy na jego czas długość ramienia, bieg z przełożeniem, próg RPM, regułę znaku, parametry filtrów, współczynniki i wersję algorytmu. Do zakończenia pomiaru odrzucamy z podaniem powodu tarowanie, reset RPM oraz zmianę ramienia i biegu. Przykładowo pomiar rozpoczęty z ramieniem 0,5 m zachowuje je po żądaniu 0,6 m.
 - **Dobór próbek.** Wariant zgodny z Pythonem przyjmuje poprawne odczyty od 300 RPM włącznie. Spadek poniżej progu nie kończy pomiaru. Zachowujemy także odczyty poniżej progu, aby porównać wpływ różnych progów na tych samych danych. Docelową wartość zweryfikujemy na stanowisku.
 - **Przerwa w danych.** Przy braku świeżego odczytu HX711 lub sekundzie bez zwykłych danych (surowe linie się nie liczą, wartość do weryfikacji na stanowisku) ostrzegamy operatora i oznaczamy nieaktualne wskazania. W oknie moment i moc tracą wartość od razu, a po 1000 ms bez świeżego odczytu wagi pasek jest żółty: „Pomiar 1 trwa, brak odczytu wagi”. Pomiar trwa. Sama cisza nie kończy pomiaru. Nie dodajemy zastępczych próbek ani nie łączymy wykresu przez lukę. Po powrocie poprawnych danych wznawiamy przyjmowanie próbek.
 - **Stop.** Zachowujemy pomiar bez ręcznego eksportu. Kolejny Start nie usuwa poprzedniego pomiaru. Przy zerowej liczbie próbek zachowujemy granice pomiaru i dostępne odczyty bez wyznaczania fikcyjnych maksimów.
@@ -539,6 +540,7 @@ W bibliotece `hamownia-core` kluczowe wielkości fizyczne reprezentujemy własny
 |---|---|---|
 | Prędkość obrotowa | obr./min (RPM) | Co najmniej zero |
 | Długość ramienia | m | Większa od zera |
+| Przełożenie | brak | Obroty silnika na obrót pompy, większe od zera |
 | Wskazanie obciążenia | g | Zachowujemy znak |
 | Siła | N | Znak zależy od reguły obliczeń |
 | Moment obrotowy | N·m | Znak zależy od reguły obliczeń |
@@ -546,7 +548,7 @@ W bibliotece `hamownia-core` kluczowe wielkości fizyczne reprezentujemy własny
 
 W pilocie zachowujemy wzór i kolejność działań z [measurement.py](../measurement.py). Moc w KM obliczamy jako `rpm * torque_nm / 7023.5`. Dla 3000 RPM, −1000 g, ramienia 0,5 m i reguły wartości bezwzględnej otrzymujemy 9,80665 N, 4,903325 N·m i około 2,09439382 KM. Prezentacja 2,09 KM nie zmienia wartości w obliczeniach.
 
-Ten wzór zawyża moc o przełożenie, bo obroty mierzymy na wale silnika, a moment na pompie. Z podanym biegiem najpierw liczymy moment na silniku, zgodnie z [ADR-0012](adr/0012-moc-na-wale-silnika.md):
+Ten wzór (algorytm 1) zawyża moc o przełożenie, bo obroty mierzymy na wale silnika, a moment na pompie. Nowe pomiary liczymy algorytmem 2, czyli najpierw wyznaczamy moment na silniku, zgodnie z [ADR-0012](adr/0012-moc-na-wale-silnika.md):
 
 ```text
 przełożenie = (zęby pompy / zęby silnika) * (75 / 19) * (zębatka wtórna / pierwotna biegu)
@@ -554,7 +556,7 @@ moment_silnika = moment_pompy / przełożenie
 moc = rpm * moment_silnika / 7023.5
 ```
 
-Dla 9000 RPM, −5000 g, ramienia 0,6 m, 6. biegu i łańcucha 14/52 przełożenie wynosi 13,576. Moment 29,42 N·m na pompie daje 2,17 N·m na silniku i 2,78 KM zamiast 37,70 KM. Strat w napędzie nie uwzględniamy. Na razie robi to tylko [`replay --gear`](#odpowiedź-replay). Okno i `record` pokazują jeszcze moment na pompie i moc zawyżoną.
+Dla 9000 RPM, −5000 g, ramienia 0,6 m, 6. biegu i łańcucha 14/52 przełożenie wynosi 13,576. Moment 29,42 N·m na pompie daje 2,17 N·m na silniku i 2,78 KM zamiast 37,70 KM. Strat w napędzie nie uwzględniamy. Tak samo liczą okno, `record` i [`replay --gear`](#odpowiedź-replay). Przełożenie zapisujemy razem z biegiem, więc późniejsza poprawka tabeli zębów nie zmieni wyników w dawnych plikach.
 
 Oddzielamy interpretację komunikatu, poprawność liczbową odczytu, ocenę jego wiarygodności i decyzję o przyjęciu próbki. Plik sesji zachowuje wejście niezależnie od wyniku tych kroków.
 
@@ -627,11 +629,11 @@ Każdy pomiar otrzymuje nazwę domyślną z numerem i godziną rozpoczęcia, np.
 
 `hamownia-desktop` buduje widok na podstawie ostatniego potwierdzonego `Snapshot`. Po wysłaniu Start może wyświetlić oczekiwanie. Aktywny pomiar pokazuje dopiero po potwierdzeniu przez logikę aplikacji. Test obejmuje odmowę Startu oraz przerwanie pomiaru bez kliknięcia Stop.
 
-Dziś pakiet ma jeden prosty widok pomiaru z portem, ramieniem, liczbami, maksimami, listą pomiarów, wykresem i stanem zapisu. `link` uruchamia wątek, który otwiera port, tworzy plik i prowadzi pętlę `control`. `screen` zamienia `SessionState` na gotowe teksty i dostępność przycisków, dlatego stany ekranu sprawdzamy bez okna. `app` rysuje pola i przyciski, które wysyłają polecenia lub wybierają porównanie. `view` rysuje resztę opisu oraz przyciski samego widoku wykresu: „Moment”, „Moc”, „Całość” i „Duży wykres”, a `chart` wykres. `viewport` pamięta widoczny zakres, ukrytą krzywą i duży wykres, a `cursor` wybiera próbkę przy kursorze. Oba nie znają okna, więc ich reguły sprawdzamy osobno. Pole ramienia obsługujemy w każdej klatce przed przyciskiem i klawiszem Start, więc Start używa tekstu, który widać. Rozłącz i Połącz mają wspólne miejsce, dlatego kolejny klik w ciągu 0,5 s nic tam nie robi.
+Dziś pakiet ma jeden prosty widok pomiaru z portem, ramieniem, biegiem, liczbami, maksimami, listą pomiarów, wykresem i stanem zapisu. `link` uruchamia wątek, który otwiera port, tworzy plik i prowadzi pętlę `control`. `screen` zamienia `SessionState` na gotowe teksty i dostępność przycisków, dlatego stany ekranu sprawdzamy bez okna. `app` rysuje pola i przyciski, które wysyłają polecenia lub wybierają porównanie. `view` rysuje resztę opisu oraz przyciski samego widoku wykresu: „Moment”, „Moc”, „Całość” i „Duży wykres”, a `chart` wykres. `viewport` pamięta widoczny zakres, ukrytą krzywą i duży wykres, a `cursor` wybiera próbkę przy kursorze. Oba nie znają okna, więc ich reguły sprawdzamy osobno. `gear` ma listę biegów z zębami łańcucha. Przy liczbach stoi bieg i ramię, z którymi je policzono, np. „6. bieg, ramię 0,6 m”. Pola ramienia i biegu obsługujemy w każdej klatce przed przyciskiem i klawiszem Start, więc Start używa wartości, które widać. Rozłącz i Połącz mają wspólne miejsce, dlatego kolejny klik w ciągu 0,5 s nic tam nie robi.
 
 Kolory, czcionki i położenia są w `theme`. Rozmiary liczymy w jednostkach, których okno 1600×900 ma 100×56,25, więc mniejsze okno pokazuje ten sam układ. Tekst rysowany w ustalonym miejscu nie odsuwa sąsiadów, dlatego `paint` daje mu dozwoloną szerokość: za długi najpierw się zmniejsza, potem traci koniec, a całość widać po najechaniu myszą. Test w `view` sprawdza najdłuższe teksty z obiema czcionkami w siedmiu rozmiarach, od najmniejszego okna 780×440 do 1920×800, także przy innych proporcjach. Niebieska ramka wokół przycisku oznacza fokus klawiatury. W pytaniach wypełniony jest tylko „Anuluj”, który niczego nie usuwa. Bahnschrift czytamy z katalogu Windows i nie dołączamy pliku. Logo `assets/logo-krt.png` to biały kształt przygotowany raz z `docs/prototyp-gui/makiety/zasoby/krt.svg`, a kolor nadaje program.
 
-Osie wykresu obejmują co najmniej 14 000 RPM i 35 N·m lub KM. Rosną do okrągłej wartości dopiero wtedy, gdy przebieg je przekroczy. Kreskowanie obejmuje RPM między końcem jednej części linii a początkiem następnej.
+Osie wykresu obejmują co najmniej 14 000 RPM i 5 N·m lub KM. Rosną do okrągłej wartości dopiero wtedy, gdy przebieg je przekroczy. Kreskowanie obejmuje RPM między końcem jednej części linii a początkiem następnej.
 
 `hamownia-desktop.exe` używa portów COM i zapisuje sesje w `Dokumenty\Hamownia\Sesje`, np. `2026-12-23 14-41-12.krt`. Godzina jest lokalnym początkiem sesji. Zajęta nazwa dostaje dopisek ` (2)`. Program szuka katalogu `Documents` w profilu użytkownika, więc nie uwzględnia Dokumentów przeniesionych w inne miejsce, np. do OneDrive. Bez pliku łączy się i mierzy, ale od początku pokazuje „BEZ ZAPISU” z przyczyną.
 
@@ -657,15 +659,15 @@ Moduły `views` grupują ekrany pomiaru, historii i diagnostyki. Współdzielone
 
 ### Ustawienia między uruchomieniami
 
-Zapamiętujemy port ostatniego udanego połączenia, ramię ostatniego przyjętego Startu, rozmiar okna i jego maksymalizację, ukrytą krzywą oraz duży wykres. Po uruchomieniu wykres zawsze pokazuje cały zakres, a porównanie wraca do poprzedniego pomiaru. Katalog sesji i położenie okna odkładamy. Uruchomienie programu nie otwiera automatycznie portu i nie wznawia pomiaru. Zmiana preferencji nie modyfikuje ustawień zapisanych w historii pomiarów.
+Zapamiętujemy port ostatniego udanego połączenia, ramię, bieg i zęby łańcucha ostatniego przyjętego Startu, rozmiar okna i jego maksymalizację, ukrytą krzywą oraz duży wykres. Po uruchomieniu wykres zawsze pokazuje cały zakres, a porównanie wraca do poprzedniego pomiaru. Katalog sesji i położenie okna odkładamy. Uruchomienie programu nie otwiera automatycznie portu i nie wznawia pomiaru. Zmiana preferencji nie modyfikuje ustawień zapisanych w historii pomiarów.
 
 Na Windows ustawienia użytkownika przechowujemy w `%LOCALAPPDATA%\Hamownia\settings.toml`, a logi w podkatalogu `logs`. Domyślny katalog sesji to `Hamownia\Sesje` w systemowym folderze Dokumenty. Docelowo operator może wskazać inny katalog w GUI, a aplikacja zapamięta wybór dla kolejnych sesji.
 
-Przy pierwszym uruchomieniu operator ustawia długość ramienia w metrach. Przed Startem widzi obowiązującą wartość. Jeżeli nie da się wczytać poprawnych ustawień, aplikacja ostrzega i stosuje zastępcze preferencje wyglądu. Parametry wpływające na wynik, których nie udało się odczytać, wymagają ponownego potwierdzenia przed Startem. Sprawdzamy to również przy uszkodzonym pliku TOML.
+Przy pierwszym uruchomieniu operator ustawia długość ramienia w metrach i wybiera bieg. Zęby łańcucha to na początku 14/52. Przed Startem widzi obowiązujące wartości. Jeżeli nie da się wczytać poprawnych ustawień, aplikacja ostrzega i stosuje zastępcze preferencje wyglądu. Parametry wpływające na wynik, których nie udało się odczytać, wymagają ponownego potwierdzenia przed Startem. Sprawdzamy to również przy uszkodzonym pliku TOML.
 
-Ramię z poprzedniego uruchomienia wpisujemy do pola z dopiskiem „Wartość z poprzedniego razu”. Start działa bez ponownego wpisywania. Dopisek znika po zmianie pola albo po przyjętym Starcie, a tara, rozłączenie i odrzucony Start go nie usuwają. Przykład: po Starcie z 0,60 m operator wpisuje 0,70 m i zamyka program bez Startu. Następnym razem zobaczy 0,6. Ramię 0, ujemne lub nieczytelne daje puste pole i ostrzeżenie.
+Ramię z poprzedniego uruchomienia wpisujemy do pola z dopiskiem „Wartość z poprzedniego razu”. Start działa bez ponownego wpisywania. Dopisek znika po zmianie pola albo po przyjętym Starcie, a tara, rozłączenie i odrzucony Start go nie usuwają. Przykład: po Starcie z 0,60 m operator wpisuje 0,70 m i zamyka program bez Startu. Następnym razem zobaczy 0,6. Ramię 0, ujemne lub nieczytelne daje puste pole i ostrzeżenie. Bieg działa tak samo i ma osobny dopisek. Bieg spoza 1–6 lub zęby spoza 5–99 dają brak wyboru. Ustawienia zapisane przed wprowadzeniem biegu przywracają ramię, a bieg trzeba wybrać.
 
-Odczyt i zapis są w `settings` w `hamownia-infrastructure`. Każdą wartość sprawdzamy osobno, więc zły port nie usuwa ramienia. Zapisuje osobny wątek: najpierw nowy plik obok, potem zamiana nazwy. Dlatego wolny dysk nie wstrzymuje okna ani pomiaru, a przerwany zapis nie psuje poprzednich ustawień. Zamykane okno najpierw kończy sesję, a potem czeka na ustawienia najwyżej 1 s. Nieudany zapis zgłasza czerwony tekst pod listą portów, bo następnym razem pole może mieć starsze ramię. Przykład `test_window` ma własne ustawienia obok plików próbnych.
+Odczyt i zapis są w `settings` w `hamownia-infrastructure`. Każdą wartość sprawdzamy osobno, więc zły port nie usuwa ramienia. Zapisuje osobny wątek: najpierw nowy plik obok, potem zamiana nazwy. Dlatego wolny dysk nie wstrzymuje okna ani pomiaru, a przerwany zapis nie psuje poprzednich ustawień. Zamykane okno najpierw kończy sesję, a potem czeka na ustawienia najwyżej 1 s. Nieudany zapis zgłasza czerwony tekst pod listą portów, bo następnym razem okno może mieć starsze ramię lub bieg. Przykład `test_window` ma własne ustawienia obok plików próbnych.
 
 Jeżeli zapamiętany port jest dostępny, GUI zaznacza go i czeka na polecenie Połącz. Gdy portu brakuje, informuje o tym i umożliwia wybór dostępnego portu. Nie wybiera samodzielnie innego urządzenia. Tak samo działa Odśwież, gdy zniknie port wybrany w trakcie pracy. Jedyny port na liście zaznaczamy sam tylko wtedy, gdy żadnego jeszcze nie wybrano.
 

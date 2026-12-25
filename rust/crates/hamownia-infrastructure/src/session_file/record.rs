@@ -1,7 +1,7 @@
 use super::SessionFileError;
 use hamownia_core::{
-    ALGORITHM_VERSION, Command, DeviceCommand, DisconnectReason, MIN_SAMPLE_RPM, Meters, Rejection,
-    Rpm,
+    ALGORITHM_VERSION, Command, DeviceCommand, DisconnectReason, Drivetrain, MIN_SAMPLE_RPM,
+    Meters, Rejection, Rpm, Session,
 };
 use rusqlite::Connection;
 use std::fmt;
@@ -142,6 +142,7 @@ pub enum Record {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Request {
     SetArm(Meters),
+    SetDrivetrain(Drivetrain),
     Start(StartSettings),
     Stop,
     Tare,
@@ -152,6 +153,7 @@ impl Request {
     pub fn command(&self) -> Command {
         match *self {
             Self::SetArm(arm) => Command::SetArm(arm),
+            Self::SetDrivetrain(drivetrain) => Command::SetDrivetrain(drivetrain),
             Self::Start(_) => Command::Start,
             Self::Stop => Command::Stop,
             Self::Tare => Command::Tare,
@@ -165,14 +167,17 @@ impl Request {
 pub struct StartSettings {
     /// `None` only for a Start rejected because no arm length was set.
     pub arm: Option<Meters>,
+    /// `None` for a rejected Start and in files of schemas 1 and 2.
+    pub drivetrain: Option<Drivetrain>,
     pub min_sample_rpm: Rpm,
 }
 
 impl StartSettings {
-    /// Combines the given arm length with the current sampling rules.
-    pub fn current(arm: Option<Meters>) -> Self {
+    /// Combines the settings of the session with the current sampling rules.
+    pub fn current(session: &Session) -> Self {
         Self {
-            arm,
+            arm: session.arm(),
+            drivetrain: session.drivetrain(),
             min_sample_rpm: MIN_SAMPLE_RPM,
         }
     }
@@ -191,6 +196,8 @@ pub enum EntryProblem {
     NumberGap,
     /// Unknown, missing, superfluous or out of range values.
     InvalidValues,
+    /// An accepted Start without a gear ratio, so the power is unknown.
+    MissingRatio,
 }
 
 /// Checks the order of entries in the same way for writing and reading.

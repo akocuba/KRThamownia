@@ -2,9 +2,9 @@
 #![cfg(test)]
 
 use hamownia_core::{
-    ByteRange, Command, DeviceCommand, DeviceFrame, DisconnectReason, Effect, Event, FrameDecision,
-    FrameReport, GearRatio, Grams, LoadStatus, MeasurementError, MeasurementStatus, Meters,
-    Rejection, Rpm, Session,
+    ByteRange, Chain, Command, DeviceCommand, DeviceFrame, DisconnectReason, Drivetrain, Effect,
+    Event, FrameDecision, FrameReport, Gear, GearRatio, Grams, LoadStatus, MeasurementError,
+    MeasurementStatus, Meters, Rejection, Rpm, Session,
 };
 use std::time::Duration;
 
@@ -46,11 +46,19 @@ fn receive_ok(session: &mut Session, at: u64, rpm: f64, device_ms: u32, seq: u32
     receive(session, at, frame(rpm, fresh(LOAD), device_ms, seq)).decision
 }
 
+/// The ratio 1, with which the torque on the engine is the one on the pump.
+fn direct() -> Drivetrain {
+    Drivetrain::from_ratio(GearRatio::new(1.0).unwrap())
+}
+
 /// Connected session with an arm of 0.5 m and a fresh reading: MS 1000, SEQ 4, at 0 ms.
 fn ready_session() -> Session {
     let mut session = Session::new();
     session
         .execute(ms(0), Command::SetArm(meters(0.5)))
+        .unwrap();
+    session
+        .execute(ms(0), Command::SetDrivetrain(direct()))
         .unwrap();
     receive_ok(&mut session, 0, 0.0, 1000, 4);
     session
@@ -97,11 +105,15 @@ fn start_needs_a_reading_younger_than_one_second() {
 }
 
 #[test]
-fn start_needs_an_arm_and_a_reading() {
+fn start_needs_an_arm_a_gear_and_a_reading() {
     let mut session = Session::new();
     assert_eq!(start(&mut session, 0), Err(Rejection::ArmNotSet));
     session
         .execute(ms(0), Command::SetArm(meters(0.5)))
+        .unwrap();
+    assert_eq!(start(&mut session, 0), Err(Rejection::DrivetrainNotSet));
+    session
+        .execute(ms(0), Command::SetDrivetrain(direct()))
         .unwrap();
     assert_eq!(start(&mut session, 0), Err(Rejection::NoFreshReading));
 }
@@ -272,10 +284,12 @@ fn unsolicited_confirmation_requires_a_new_reading() {
 }
 
 #[test]
-fn active_measurement_rejects_changes_and_keeps_its_arm() {
+fn active_measurement_rejects_changes_and_keeps_its_settings() {
     let mut session = active_session();
+    let fifth_gear = Drivetrain::from_gear(Gear::new(5).unwrap(), Chain::default());
     for command in [
         Command::SetArm(meters(0.6)),
+        Command::SetDrivetrain(fifth_gear),
         Command::Tare,
         Command::ResetRpm,
         Command::Start,
@@ -298,6 +312,7 @@ fn active_measurement_rejects_changes_and_keeps_its_arm() {
     session.execute(ms(210), Command::Stop).unwrap();
     start(&mut session, 220).unwrap();
     assert_eq!(session.measurements()[1].arm(), meters(0.5));
+    assert_eq!(session.measurements()[1].drivetrain(), Some(direct()));
 }
 
 // Sampling
@@ -415,6 +430,9 @@ fn device_counters_wrap_without_a_restart() {
     let mut session = Session::new();
     session
         .execute(ms(0), Command::SetArm(meters(0.5)))
+        .unwrap();
+    session
+        .execute(ms(0), Command::SetDrivetrain(direct()))
         .unwrap();
     receive_ok(&mut session, 0, 0.0, 4_294_967_096, u32::MAX - 1);
     start(&mut session, 0).unwrap();
@@ -604,8 +622,9 @@ fn recalculation_changes_only_the_torque_and_power() {
     session.execute(ms(900), Command::Stop).unwrap();
 
     let live = &session.measurements()[0];
-    let ratio = GearRatio::new(10.0).unwrap();
+    let ratio = Drivetrain::from_ratio(GearRatio::new(10.0).unwrap());
     let engine = live.recalculate(ratio).unwrap();
+    assert_eq!(engine.drivetrain(), Some(ratio));
     assert_eq!(engine.samples().len(), 3);
     for (engine, live) in engine.samples().iter().zip(live.samples()) {
         let (new, old) = (engine.reading.calculation, live.reading.calculation);
@@ -624,4 +643,56 @@ fn recalculation_changes_only_the_torque_and_power() {
         (engine.counts(), engine.skipped()),
         (live.counts(), live.skipped())
     );
+}
+
+/// 5 kg, 0.6 m and 9000 RPM, with values calculated independently.
+#[test]
+fn every_measurement_gives_the_power_of_its_own_gear() {
+    let mut session = ready_session();
+    let settings = [
+        Command::SetArm(meters(0.6)),
+        Command::SetDrivetrain(Drivetrain::from_gear(
+            Gear::new(6).unwrap(),
+            Chain::default(),
+        )),
+    ];
+    for command in settings {
+        session.execute(ms(0), command).unwrap();
+    }
+    let load = || fresh(-5000.0);
+    start(&mut session, 10).unwrap();
+    receive(&mut session, 200, frame(9000.0, load(), 1200, 5));
+    session.execute(ms(210), Command::Stop).unwrap();
+    let fifth_gear = Drivetrain::from_gear(Gear::new(5).unwrap(), Chain::default());
+    session
+        .execute(ms(220), Command::SetDrivetrain(fifth_gear))
+        .unwrap();
+    // The finished measurement keeps its gear, and the current numbers do not.
+    let preview = receive(&mut session, 400, frame(9000.0, load(), 1400, 6));
+    start(&mut session, 410).unwrap();
+    receive(&mut session, 600, frame(9000.0, load(), 1600, 7));
+    let power = |index: usize| {
+        let sample = &session.measurements()[index].samples()[0];
+        sample.reading.calculation.power.metric_horsepower()
+    };
+    assert!((power(0) - 2.776973).abs() <= 1e-6, "{}", power(0));
+    assert!((power(1) - 2.459477).abs() <= 1e-6, "{}", power(1));
+    let preview = preview.preview.unwrap().calculation.power;
+    assert_eq!(preview.metric_horsepower(), power(1));
+}
+
+/// Otherwise a missing gear would silently give a power about 13 times too high.
+#[test]
+fn reading_without_a_gear_has_no_torque_and_power() {
+    for (mut session, is_calculated) in [
+        (Session::new(), false),
+        (Session::under_algorithm_1(), true),
+    ] {
+        session
+            .execute(ms(0), Command::SetArm(meters(0.5)))
+            .unwrap();
+        let report = receive(&mut session, 0, frame(3000.0, fresh(LOAD), 1000, 4));
+        assert_eq!(report.preview.is_some(), is_calculated);
+        assert_eq!(start(&mut session, 10).is_ok(), is_calculated);
+    }
 }

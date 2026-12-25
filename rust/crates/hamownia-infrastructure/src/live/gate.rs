@@ -78,7 +78,7 @@ impl StartGate {
 mod tests {
     use super::*;
     use crate::arduino_protocol::FrameDecoder;
-    use hamownia_core::{Command, DeviceCommand, Event, Meters};
+    use hamownia_core::{Command, DeviceCommand, Drivetrain, Event, GearRatio, Meters};
 
     const READY: Result<(), NotReady> = Ok(());
     const TARING: Result<(), NotReady> = Err(NotReady::Taring);
@@ -99,6 +99,9 @@ mod tests {
             let mut session = Session::new();
             let arm = Command::SetArm(Meters::new(0.5).unwrap());
             session.execute(Duration::ZERO, arm).unwrap();
+            let gear = Drivetrain::from_ratio(GearRatio::new(1.0).unwrap());
+            let gear = Command::SetDrivetrain(gear);
+            session.execute(Duration::ZERO, gear).unwrap();
             Self {
                 gate: StartGate::default(),
                 session,

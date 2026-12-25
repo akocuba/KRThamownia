@@ -6,8 +6,9 @@ mod scenarios;
 
 use common::TestDirectory;
 use hamownia_core::{
-    ALGORITHM_VERSION, ByteRange, DeviceCommand, DisconnectReason, FrameDecision, MIN_SAMPLE_RPM,
-    MeasurementStatus, Meters, Rejection, Rpm, SkippedCounts, StreamCounts,
+    ALGORITHM_VERSION, ByteRange, Chain, DeviceCommand, DisconnectReason, Drivetrain,
+    FrameDecision, Gear, MIN_SAMPLE_RPM, MeasurementStatus, Meters, Rejection, Rpm, SkippedCounts,
+    StreamCounts,
 };
 use hamownia_infrastructure::arduino_protocol::{FrameDecoder, Message};
 use hamownia_infrastructure::replay::{Mismatch, Replay, replay_session};
@@ -248,7 +249,7 @@ fn reading_age_limit_uses_recorded_time() {
         let recorded = reopen(&scenario);
         let Record::Requested {
             rejection: saved, ..
-        } = recorded.entries[3].record
+        } = recorded.entries[4].record
         else {
             panic!("expected the Start request");
         };
@@ -264,15 +265,17 @@ fn reading_age_limit_uses_recorded_time() {
 fn recorded_settings_and_versions_are_compared_with_current_ones() {
     let recorded = reopen(&scenarios::typical().unwrap());
     let expected = replay_session(&recorded);
-    // The connection, the arm length and the ready frame come before Start.
-    let entry = 4;
+    // The connection, both settings and the ready frame come before Start.
+    let entry = 5;
 
     let mut changed = recorded.clone();
     changed.info.algorithm_version = 9;
     let low = Rpm::new(250.0).unwrap();
+    let wrong_gear = Drivetrain::from_gear(Gear::new(5).unwrap(), Chain::default());
     change_start(&mut changed, |settings| {
         *settings = StartSettings {
             arm: Some(meters(0.7)),
+            drivetrain: Some(wrong_gear),
             min_sample_rpm: low,
         };
     });
@@ -288,6 +291,11 @@ fn recorded_settings_and_versions_are_compared_with_current_ones() {
                 entry,
                 recorded: Some(meters(0.7)),
                 replayed: Some(meters(0.5)),
+            },
+            Mismatch::StartDrivetrain {
+                entry,
+                recorded: Some(wrong_gear),
+                replayed: scenarios::direct().ok(),
             },
             Mismatch::StartThreshold {
                 entry,
@@ -317,7 +325,7 @@ fn result_keeps_the_values_and_the_place_of_every_sample() {
     let [result] = recorded.results.as_slice() else {
         panic!("expected one result");
     };
-    assert_eq!((result.start_event, result.samples.len()), (4, 2));
+    assert_eq!((result.start_event, result.samples.len()), (5, 2));
     assert_eq!(result.status, MeasurementStatus::Stopped);
     assert_eq!(result.ended_at, Some(Duration::from_millis(900)));
     assert_eq!(
@@ -355,7 +363,7 @@ fn measurement_without_samples_has_a_result() {
     let [result] = recorded.results.as_slice() else {
         panic!("expected one result");
     };
-    assert_eq!((result.start_event, result.samples.len()), (4, 0));
+    assert_eq!((result.start_event, result.samples.len()), (5, 0));
     assert_eq!((result.max_torque, result.max_power), (None, None));
     let replay = replay_session(&recorded);
     assert!(result.matches(&replay.results().next().unwrap().1));
@@ -377,13 +385,13 @@ fn results_are_paired_by_start_when_the_first_one_is_now_rejected() {
     assert_eq!(both.unmatched_results(&recorded).count(), 0);
 
     // Without the ready frame the current rules reject the first Start.
-    recorded.entries[2].record = Record::BytesReceived(vec![b'\n'; READY.len()]);
+    recorded.entries[3].record = Record::BytesReceived(vec![b'\n'; READY.len()]);
     let replay = replay_session(&recorded);
     let results: Vec<_> = replay.results().collect();
     let [(measurement, replayed)] = results.as_slice() else {
         panic!("expected one measurement");
     };
-    assert_eq!((measurement.number(), replayed.start_event), (1, 7));
+    assert_eq!((measurement.number(), replayed.start_event), (1, 8));
     assert!(recorded.result_of(replayed).unwrap().matches(replayed));
     let unmatched: Vec<_> = replay.unmatched_results(&recorded).collect();
     assert_eq!(unmatched, [&recorded.results[0]]);
@@ -425,7 +433,7 @@ fn every_part_of_a_result_is_compared() {
 fn different_decisions_are_reported_in_both_directions() {
     let mut recorded = reopen(&scenarios::typical().unwrap());
     let set_decision = |recorded: &mut RecordedSession, value| {
-        let Record::Requested { rejection, .. } = &mut recorded.entries[3].record else {
+        let Record::Requested { rejection, .. } = &mut recorded.entries[4].record else {
             panic!("expected the Start request");
         };
         *rejection = value;
@@ -435,7 +443,7 @@ fn different_decisions_are_reported_in_both_directions() {
     assert_eq!(
         accepted_now.mismatches(),
         [Mismatch::Decision {
-            entry: 4,
+            entry: 5,
             recorded: Some(Rejection::ReadingTooOld),
             replayed: None,
         }]
@@ -444,12 +452,12 @@ fn different_decisions_are_reported_in_both_directions() {
 
     set_decision(&mut recorded, None);
     // Without the ready frame the current rules reject the same Start.
-    recorded.entries[2].record = Record::BytesReceived(b"\n".to_vec());
+    recorded.entries[3].record = Record::BytesReceived(b"\n".to_vec());
     let rejected_now = replay_session(&recorded);
     assert_eq!(
         rejected_now.mismatches()[0],
         Mismatch::Decision {
-            entry: 4,
+            entry: 5,
             recorded: None,
             replayed: Some(Rejection::NoFreshReading),
         }
@@ -464,7 +472,7 @@ fn send_results_must_match_ordered_commands() {
     scenario.sent(30, DeviceCommand::ResetRpm, true);
     let unclosed = reopen(&scenario);
     let unexpected = Mismatch::UnexpectedSend {
-        entry: 4,
+        entry: 5,
         command: DeviceCommand::ResetRpm,
     };
     // An unclosed record may end before the result of the last send.
@@ -476,7 +484,7 @@ fn send_results_must_match_ordered_commands() {
         [
             unexpected,
             Mismatch::MissingSendResult {
-                entry: 3,
+                entry: 4,
                 command: DeviceCommand::Tare,
             },
         ]
@@ -489,7 +497,7 @@ fn replayed_lines_point_to_their_entry_and_bytes() {
     let replay = replay_session(&recorded);
     // The third frame came in two chunks and belongs to the second one.
     let line = replay.lines()[2];
-    assert_eq!((line.entry, line.at), (7, Duration::from_millis(500)));
+    assert_eq!((line.entry, line.at), (8, Duration::from_millis(500)));
     let stream: Vec<u8> = recorded
         .entries
         .iter()

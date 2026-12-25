@@ -18,7 +18,7 @@ use crate::recording::Recording;
 use crate::serial::DevicePort;
 use crate::session_file::{Request, SessionFileError};
 use hamownia_core::{
-    DisconnectReason, Effect, FrameDecision, MeasurementStatus, Meters, Rejection,
+    DisconnectReason, Drivetrain, Effect, FrameDecision, MeasurementStatus, Meters, Rejection,
 };
 use state::{CurveBreaks, Indicators};
 use std::convert::Infallible;
@@ -30,6 +30,8 @@ pub enum OperatorRequest {
     /// Applies to the next measurements. A different length is rejected during
     /// a measurement. The length already in force is not recorded again.
     SetArm(Meters),
+    /// Like [`Self::SetArm`].
+    SetDrivetrain(Drivetrain),
     Start,
     Stop,
     /// Sends one tare. The operator repeats it when the device does not confirm.
@@ -101,6 +103,9 @@ impl Control<'_> {
             while let Some(request) = next_request() {
                 match request {
                     OperatorRequest::SetArm(arm) => self.set_arm(now(), arm),
+                    OperatorRequest::SetDrivetrain(drivetrain) => {
+                        self.set_drivetrain(now(), drivetrain);
+                    }
                     OperatorRequest::Start => self.start(now()),
                     OperatorRequest::Stop => self.stop(now()),
                     OperatorRequest::Tare => self.tare(port, now),
@@ -132,6 +137,17 @@ impl Control<'_> {
             return;
         }
         if stored(self.recording.request(at, Request::SetArm(arm))).is_ok() {
+            self.indicators.forget_load();
+        }
+    }
+
+    /// Follows the rules of [`Self::set_arm`].
+    fn set_drivetrain(&mut self, at: Duration, drivetrain: Drivetrain) {
+        if self.recording.session().drivetrain() == Some(drivetrain) {
+            return;
+        }
+        let request = Request::SetDrivetrain(drivetrain);
+        if stored(self.recording.request(at, request)).is_ok() {
             self.indicators.forget_load();
         }
     }
@@ -247,6 +263,7 @@ impl Control<'_> {
             state.requested_tare = self.gate.requested_tare();
             state.failed_request = self.failed_request;
             state.arm = session.arm();
+            state.drivetrain = session.drivetrain();
             state.last_data = self.last_data;
             state.silent = phase == Phase::Connected && self.silence.is_silent();
             state.load_missing = measuring && self.indicators.is_load_missing(at);

@@ -8,7 +8,7 @@ use crate::theme::{
     TEXT_DIM, TEXT_OFF, TORQUE, YELLOW, bold, narrow, narrow_bold, regular,
 };
 use crate::viewport::{Series, Viewport};
-use eframe::egui::text::{LayoutJob, TextWrapping};
+use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
 use eframe::egui::{
     Align2, Color32, FontId, Galley, Painter, Rect, ScrollArea, Shape, Stroke, Ui, UiBuilder, pos2,
     vec2,
@@ -92,27 +92,27 @@ pub fn draw_numbers(ui: &mut Ui, places: &Places, screen: &Screen) {
             .filter(|text| *text != NO_VALUE)
             .map(|text| format!("maks. {text}"))
     };
-    let arm = screen.arm.as_deref();
+    let settings = screen.settings.as_deref();
     let plates = [
         ("RPM teraz", &screen.rpm, None, None),
         (
             "Moment teraz, N·m",
             &screen.torque,
-            arm,
+            settings,
             maximum(|maxima| &maxima.torque),
         ),
         (
             "Moc teraz, KM",
             &screen.power,
-            arm,
+            settings,
             maximum(|maxima| &maxima.power),
         ),
     ];
-    for (place, (title, number, arm, maximum)) in places.plates.into_iter().zip(plates) {
+    for (place, (title, number, settings, maximum)) in places.plates.into_iter().zip(plates) {
         let plate = Plate {
             title,
             number,
-            arm,
+            settings,
             maximum,
             measuring: screen.can_stop,
         };
@@ -123,8 +123,8 @@ pub fn draw_numbers(ui: &mut Ui, places: &Places, screen: &Screen) {
 struct Plate<'a> {
     title: &'a str,
     number: &'a Number,
-    /// The length with which the number was calculated.
-    arm: Option<&'a str>,
+    /// The gear and the arm with which the number was calculated.
+    settings: Option<&'a str>,
     maximum: Option<String>,
     measuring: bool,
 }
@@ -148,11 +148,18 @@ impl Plate<'_> {
             inside.width(),
         );
         let title = put(ui, inside.left_top(), Align2::LEFT_TOP, self.title, title);
-        if let Some(arm) = self.arm {
-            let width = inside.right() - title.right() - 0.6 * u;
-            let galley = fit(ui.painter(), arm, &narrow(1.35 * u), color, width);
-            let at = pos2(inside.right(), title.center().y);
-            put(ui, at, Align2::RIGHT_CENTER, arm, galley);
+        let mut left = inside.left();
+        if let Some(settings) = self.settings {
+            let font = narrow(1.35 * u);
+            let galley = if missing {
+                fit(ui.painter(), settings, &font, color, inside.width())
+            } else {
+                // Two short lines leave more room for the number beside them.
+                let lines = settings.replace(", ", ",\n");
+                ui.painter().layout_no_wrap(lines, font, color)
+            };
+            let at = pos2(inside.left(), title.bottom());
+            left = put(ui, at, Align2::LEFT_TOP, settings, galley).right() + 0.4 * u;
         }
 
         if missing {
@@ -173,13 +180,12 @@ impl Plate<'_> {
             let now = &self.number.now;
             // A comma reaches low, almost to the maximum.
             let at = inside.right_center() - vec2(0.0, 0.2 * u);
-            let galley = fit(
-                ui.painter(),
-                now,
-                &narrow_bold(7.8 * u),
-                color,
-                inside.width(),
-            );
+            // A number is never cut, only smaller.
+            let lay_out =
+                |size: f32| (ui.painter()).layout_no_wrap(now.clone(), narrow_bold(size), color);
+            let natural = lay_out(7.8 * u);
+            let scale = (0.98 * (inside.right() - left) / natural.size().x).min(1.0);
+            let galley = lay_out(7.8 * u * scale);
             put(ui, at, Align2::RIGHT_CENTER, now, galley);
         }
 
@@ -348,7 +354,7 @@ pub fn draw_rows(ui: &mut Ui, places: &Places, rows: &[Row]) {
     let (place, u) = (places.rows, places.unit);
     let above = place.top() - 0.4 * u;
     (ui.painter()).hline(place.x_range(), above, Stroke::new(0.08 * u, GRID));
-    let columns = [0.0, 7.5, 17.0, 26.0, 40.5, 55.0, place.width() / u - 1.0];
+    let columns = [0.0, 6.2, 20.4, 28.0, 41.9, 55.4, place.width() / u - 1.0];
     ui.scope_builder(UiBuilder::new().max_rect(place), |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         let area = ScrollArea::vertical()
@@ -358,14 +364,23 @@ pub fn draw_rows(ui: &mut Ui, places: &Places, rows: &[Row]) {
             for row in rows {
                 let size = vec2(ui.available_width(), place.height() / 3.0);
                 let (_, line) = ui.allocate_space(size);
-                let texts = [&row.title, &row.arm, &row.samples, &row.torque, &row.power];
+                let texts = [
+                    &row.title,
+                    &row.settings,
+                    &row.samples,
+                    &row.torque,
+                    &row.power,
+                ];
                 let texts = texts.map(|text| (text, TEXT));
                 let saved = (&row.saved.text, color_on_dark(row.saved.tone));
                 for ((text, color), edges) in
                     texts.into_iter().chain([saved]).zip(columns.windows(2))
                 {
-                    let width = (edges[1] - edges[0] - 0.8) * u;
-                    let galley = fit(ui.painter(), text, &regular(1.2 * u), color, width);
+                    let width = (edges[1] - edges[0] - 0.6) * u;
+                    let mut galley = fit(ui.painter(), text, &regular(1.2 * u), color, width);
+                    if galley.size().y < 1.2 * u {
+                        galley = fit(ui.painter(), text, &narrow(1.2 * u), color, width);
+                    }
                     let at = line.left_center() + vec2(edges[0] * u, 0.0);
                     put(ui, at, Align2::LEFT_CENTER, text, galley);
                 }
@@ -398,7 +413,10 @@ pub fn draw_storage(
     }
     let text = &storage.text;
     let parts = split_storage(text, u, storage.tone == Tone::Error);
-    let galley = fit_parts(ui.painter(), &parts, color, inside.width());
+    let mut galley = fit_parts(ui.painter(), &parts, color, inside.width());
+    if galley.elided {
+        galley = fit_two_rows(ui.painter(), &parts, color, inside.width());
+    }
     let Some(file) = file else {
         put(ui, inside.left_center(), Align2::LEFT_CENTER, text, galley);
         return;
@@ -410,6 +428,27 @@ pub fn draw_storage(
     };
     let bottom = inside.bottom().max(first.bottom());
     draw_file(ui, inside, u, bottom, color, file);
+}
+
+/// A failure with its reason needs more room than there is in one row.
+fn fit_two_rows(
+    painter: &Painter,
+    parts: &[(&str, FontId)],
+    color: Color32,
+    width: f32,
+) -> Arc<Galley> {
+    let mut job = LayoutJob {
+        wrap: TextWrapping {
+            max_rows: 2,
+            ..TextWrapping::wrap_at_width(width)
+        },
+        ..LayoutJob::default()
+    };
+    for (text, font) in parts {
+        let font = FontId::new(0.75 * font.size, font.family.clone());
+        job.append(text, 0.0, TextFormat::simple(font, color));
+    }
+    painter.layout_job(job)
 }
 
 fn draw_file(ui: &mut Ui, inside: Rect, u: f32, bottom: f32, color: Color32, file: &Path) {
@@ -463,7 +502,7 @@ mod tests {
         };
         let row = |number| Row {
             title: format!("Pomiar {number}"),
-            arm: "ramię 0,525 m".to_owned(),
+            settings: "6. bieg, 14/52, ramię 0,525 m".to_owned(),
             samples: "próbki: 1234".to_owned(),
             torque: "101,25 N·m przy 10000 RPM".to_owned(),
             power: "101,25 KM przy 10000 RPM".to_owned(),
@@ -485,14 +524,14 @@ mod tests {
             },
             torque: missing(),
             power: missing(),
-            arm: Some("ramię 0,525 m".to_owned()),
+            settings: Some("6. bieg, ramię 0,525 m".to_owned()),
             maxima: Some(Maxima {
                 title: "Pomiar 12, przerwany: restart płytki albo uszkodzona linia".to_owned(),
                 torque: "101,25 N·m przy 10000 RPM".to_owned(),
                 power: "101,25 KM przy 10000 RPM".to_owned(),
             }),
             measurements: vec![row(10), row(11), row(12)],
-            ..describe(Connection::None, None)
+            ..describe(Connection::None, false)
         }
     }
 
@@ -529,7 +568,7 @@ mod tests {
                         let view = &mut Viewport::default();
                         view.is_large = is_large;
                         draw_chart_buttons(ui, &places, view, true);
-                        let left = places.footer.left() + 52.0 * places.unit;
+                        let left = places.footer.left() + 67.0 * places.unit;
                         let place = places.footer.with_min_x(left);
                         let file = Path::new("C:/Sesje/2026-12-23 14-44-12 (2).krt");
                         if let Some(storage) = &screen.storage {
@@ -563,6 +602,42 @@ mod tests {
         }
     }
 
+    #[test]
+    fn number_does_not_cover_its_gear_and_arm() {
+        let mut screen = longest();
+        for now in ["0,75", "12,34", "-12,34"] {
+            for number in [&mut screen.torque, &mut screen.power] {
+                number.now = now.to_owned();
+                number.last = None;
+            }
+            for font in [windows_font(), None] {
+                for size in [SMALLEST_WINDOW, [1280.0, 720.0]] {
+                    let window = Rect::from_min_size(Pos2::ZERO, size.into());
+                    let places = Places::arrange(window, false);
+                    let shapes = draw_shapes(size, font.clone(), |ui, _| {
+                        draw_numbers(ui, &places, &screen);
+                    });
+                    let find = |part: &str| -> Vec<(Rect, bool)> {
+                        let texts = shapes.iter().filter_map(|shape| match shape {
+                            Shape::Text(text) if text.galley.text().starts_with(part) => {
+                                Some((text.visual_bounding_rect(), text.galley.elided))
+                            }
+                            _ => None,
+                        });
+                        texts.collect()
+                    };
+                    let (numbers, settings) = (find(now), find("6. bieg"));
+                    assert_eq!((numbers.len(), settings.len()), (2, 2));
+                    for ((number, is_cut), (settings, _)) in numbers.into_iter().zip(settings) {
+                        assert!(!is_cut, "{font:?} {size:?}: {now}");
+                        assert!(!number.intersects(settings), "{font:?} {size:?}: {now}");
+                        assert!(number.height() > 2.0 * places.unit, "{number:?}");
+                    }
+                }
+            }
+        }
+    }
+
     /// The letters that are really drawn.
     fn read(galley: &Galley) -> String {
         let glyphs = galley.rows.iter().flat_map(|row| &row.glyphs);
@@ -584,7 +659,7 @@ mod tests {
                     (&without, "BEZ ZAPISU (Proces nie może"),
                 ] {
                     let places = Places::new(Rect::from_min_size(Pos2::ZERO, size.into()));
-                    let left = places.footer.left() + 52.0 * places.unit;
+                    let left = places.footer.left() + 67.0 * places.unit;
                     let storage_place = places.footer.with_min_x(left);
                     screen.storage = Some(Message {
                         tone: Tone::Error,

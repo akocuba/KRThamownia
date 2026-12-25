@@ -2,7 +2,8 @@
 #![cfg(test)]
 
 use hamownia_core::{
-    ByteRange, Command, DeviceCommand, FrameDecision, MeasurementStatus, Meters, Rejection, Session,
+    ByteRange, Command, DeviceCommand, Drivetrain, FrameDecision, GearRatio, MeasurementStatus,
+    Meters, Rejection, Session,
 };
 use hamownia_infrastructure::arduino_protocol::{DecodedLine, FrameDecoder};
 use std::time::Duration;
@@ -25,7 +26,10 @@ impl Stream {
     fn with_arm() -> Self {
         let mut stream = Self::default();
         let arm = Meters::new(0.5).unwrap();
-        stream.session.execute(ms(0), Command::SetArm(arm)).unwrap();
+        let gear = Drivetrain::from_ratio(GearRatio::new(1.0).unwrap());
+        for command in [Command::SetArm(arm), Command::SetDrivetrain(gear)] {
+            stream.session.execute(ms(0), command).unwrap();
+        }
         stream
     }
 

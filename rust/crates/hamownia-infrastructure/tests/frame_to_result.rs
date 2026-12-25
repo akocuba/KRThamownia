@@ -17,7 +17,7 @@ fn evaluate(frame: &DeviceFrame, arm: Meters) -> EvaluatedReading {
     let LoadStatus::Fresh(load) = frame.load else {
         panic!("expected a fresh load, got {:?}", frame.load);
     };
-    evaluate_reading(frame.rpm, load, arm).unwrap()
+    evaluate_reading(frame.rpm, load, arm, None).unwrap()
 }
 
 #[test]

@@ -1,4 +1,4 @@
-//! Repeats a recorded session with the current rules, without a device.
+//! Repeats a recorded session with the rules of its algorithm, without a device.
 
 use crate::arduino_protocol::{DecodedLine, FrameDecoder};
 use crate::raw_stream::{RawCounts, RawMonitor};
@@ -6,19 +6,21 @@ use crate::session_file::{
     Entry, MeasurementResult, Record, RecordedSession, Request, StartSettings,
 };
 use hamownia_core::{
-    ALGORITHM_VERSION, ByteRange, DeviceCommand, Effect, Event, FrameReport, Measurement, Meters,
-    Rejection, Rpm, Session,
+    ALGORITHM_VERSION, ByteRange, DeviceCommand, Drivetrain, Effect, Event, FrameReport,
+    Measurement, Meters, Rejection, Rpm, Session,
 };
 use std::collections::VecDeque;
 use std::time::Duration;
 
-/// Results of the current rules and their differences from the record.
+/// Results of the rules and their differences from the record. The rules are those
+/// of the recorded algorithm, or the current ones when it is newer.
 ///
 /// Entries are applied one by one, so the caller may pause between them. The
 /// results depend only on recorded times. Device work ordered by the session is
 /// compared with the record and never carried out.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct Replay {
+    algorithm: u32,
     session: Session,
     decoder: FrameDecoder,
     raw: RawMonitor,
@@ -59,6 +61,11 @@ pub enum Mismatch {
         recorded: Option<Meters>,
         replayed: Option<Meters>,
     },
+    StartDrivetrain {
+        entry: u64,
+        recorded: Option<Drivetrain>,
+        replayed: Option<Drivetrain>,
+    },
     StartThreshold {
         entry: u64,
         recorded: Rpm,
@@ -87,14 +94,30 @@ pub fn replay_session(recorded: &RecordedSession) -> Replay {
 
 impl Replay {
     pub fn new(recorded_algorithm: u32) -> Self {
-        let mut replay = Self::default();
-        if recorded_algorithm != ALGORITHM_VERSION {
-            replay.mismatches.push(Mismatch::AlgorithmVersion {
-                recorded: recorded_algorithm,
-                current: ALGORITHM_VERSION,
-            });
+        let (algorithm, session) = match recorded_algorithm {
+            1 => (1, Session::under_algorithm_1()),
+            _ => (ALGORITHM_VERSION, Session::new()),
+        };
+        let mismatch = (algorithm != recorded_algorithm).then_some(Mismatch::AlgorithmVersion {
+            recorded: recorded_algorithm,
+            current: algorithm,
+        });
+        Self {
+            algorithm,
+            session,
+            decoder: FrameDecoder::default(),
+            raw: RawMonitor::default(),
+            lines: Vec::new(),
+            mismatches: mismatch.into_iter().collect(),
+            applied: 0,
+            unsent: VecDeque::new(),
+            starts: Vec::new(),
         }
-        replay
+    }
+
+    /// The version of the rules that gave the results.
+    pub fn algorithm(&self) -> u32 {
+        self.algorithm
     }
 
     /// Applies the next entry of the record.
@@ -205,12 +228,19 @@ impl Replay {
 
     fn compare_settings(&mut self, recorded: &StartSettings) {
         let entry = self.applied;
-        let current = StartSettings::current(self.session.arm());
+        let current = StartSettings::current(&self.session);
         if recorded.arm != current.arm {
             self.mismatches.push(Mismatch::StartArm {
                 entry,
                 recorded: recorded.arm,
                 replayed: current.arm,
+            });
+        }
+        if recorded.drivetrain != current.drivetrain {
+            self.mismatches.push(Mismatch::StartDrivetrain {
+                entry,
+                recorded: recorded.drivetrain,
+                replayed: current.drivetrain,
             });
         }
         if recorded.min_sample_rpm != current.min_sample_rpm {

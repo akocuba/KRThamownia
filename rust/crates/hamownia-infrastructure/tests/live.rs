@@ -4,10 +4,10 @@
 mod common;
 
 use common::TestDirectory;
-use hamownia_core::{DisconnectReason, Grams, MeasurementStatus, Meters};
+use hamownia_core::{DisconnectReason, Drivetrain, GearRatio, Grams, MeasurementStatus, Meters};
 use hamownia_infrastructure::live::{
-    BatchWriter, LineFormat, Notice, ProbeResult, RecordingEnd, RecordingOptions, RecordingReport,
-    Storage, StorageFailure, TareRequest, probe, record,
+    BatchWriter, LineFormat, MeasurementSettings, Notice, ProbeResult, RecordingEnd,
+    RecordingOptions, RecordingReport, Storage, StorageFailure, TareRequest, probe, record,
 };
 use hamownia_infrastructure::recording::{MemoryStore, Recording};
 use hamownia_infrastructure::replay::replay_session;
@@ -178,17 +178,22 @@ fn run(port: &mut TestPort<'_>, options: RecordingOptions) -> Recorded {
     }
 }
 
+/// The ratio 1, with which the torque on the engine is the one on the pump.
+fn direct() -> Drivetrain {
+    Drivetrain::from_ratio(GearRatio::new(1.0).unwrap())
+}
+
 fn for_seconds(seconds: u64) -> RecordingOptions {
     RecordingOptions {
         duration: Some(Duration::from_secs(seconds)),
-        arm: None,
+        measurement: None,
         tare: false,
     }
 }
 
 fn with_tare(seconds: u64) -> RecordingOptions {
     RecordingOptions {
-        arm: None,
+        measurement: None,
         tare: true,
         ..for_seconds(seconds)
     }
@@ -221,7 +226,10 @@ fn read_waiting_at_the_deadline_is_kept_and_no_other_begins() {
 
 fn measuring(seconds: u64) -> RecordingOptions {
     RecordingOptions {
-        arm: Some(Meters::new(0.5).unwrap()),
+        measurement: Some(MeasurementSettings {
+            arm: Meters::new(0.5).unwrap(),
+            drivetrain: direct(),
+        }),
         ..for_seconds(seconds)
     }
 }
@@ -242,6 +250,7 @@ fn requests(entries: &[Entry]) -> Vec<(u64, &'static str)> {
             } => "rejected",
             Record::Requested { request, .. } => match request {
                 Request::SetArm(_) => "arm",
+                Request::SetDrivetrain(_) => "gear",
                 Request::Start(_) => "start",
                 Request::Stop => "stop",
                 Request::Tare => "tare",
@@ -274,7 +283,13 @@ fn measurement_starts_with_the_permission_and_lasts_the_given_time() {
             (1400, Notice::MeasurementStarted),
         ]
     );
-    let expected = [(0, "arm"), (1400, "start"), (3400, "stop"), (3400, "end")];
+    let expected = [
+        (0, "arm"),
+        (0, "gear"),
+        (1400, "start"),
+        (3400, "stop"),
+        (3400, "end"),
+    ];
     assert_eq!(requests(&recorded.entries), expected);
     assert_eq!(recorded.report.end, RecordingEnd::DurationReached);
     let [result] = recorded.results.as_slice() else {
@@ -335,7 +350,7 @@ fn measurement_waits_for_its_start_at_most_thirty_seconds() {
     let mut port = ready_from(29_780);
     let recorded = run(&mut port, measuring(1));
     assert_eq!(recorded.report.end, RecordingEnd::DurationReached);
-    assert_eq!(requests(&recorded.entries)[1], (29_980, "start"));
+    assert_eq!(requests(&recorded.entries)[2], (29_980, "start"));
 
     for mut port in [
         ready_from(29_820),
@@ -346,7 +361,7 @@ fn measurement_waits_for_its_start_at_most_thirty_seconds() {
         let recorded = run(&mut port, measuring(1));
         assert_eq!(recorded.report.end, RecordingEnd::NotReady);
         assert_eq!(recorded.report.ended_at, ms(30_000));
-        let expected = [(0, "arm"), (30_000, "end")];
+        let expected = [(0, "arm"), (0, "gear"), (30_000, "end")];
         assert_eq!(requests(&recorded.entries), expected);
         assert_eq!(recorded.results, []);
     }
@@ -361,7 +376,13 @@ fn start_waits_for_a_fresh_reading_after_the_permission() {
         .chunk(1200, frame(4, "STALE"))
         .chunk(1400, frame(5, "OK"));
     let recorded = run(&mut port, measuring(1));
-    let expected = [(0, "arm"), (1400, "start"), (2400, "stop"), (2400, "end")];
+    let expected = [
+        (0, "arm"),
+        (0, "gear"),
+        (1400, "start"),
+        (2400, "stop"),
+        (2400, "end"),
+    ];
     assert_eq!(requests(&recorded.entries), expected);
 }
 
@@ -385,6 +406,7 @@ fn rejected_start_is_repeated_only_after_another_line() {
     let recorded = run(&mut port, measuring(1));
     let expected = [
         (0, "arm"),
+        (0, "gear"),
         (300, "rejected"),
         (500, "start"),
         (1500, "stop"),
@@ -397,7 +419,7 @@ fn rejected_start_is_repeated_only_after_another_line() {
     // Silence after the damaged frame.
     clock.set(Duration::ZERO);
     let recorded = run(&mut damaged(), measuring(1));
-    let expected = [(0, "arm"), (300, "rejected"), (30_000, "end")];
+    let expected = [(0, "arm"), (0, "gear"), (300, "rejected"), (30_000, "end")];
     assert_eq!(requests(&recorded.entries), expected);
     assert_eq!(recorded.report.end, RecordingEnd::NotReady);
 }
@@ -425,6 +447,7 @@ fn measurement_with_a_tare_starts_after_its_confirmation() {
     assert_eq!(recorded.report.tare, TareRequest::Confirmed);
     let expected = [
         (0, "arm"),
+        (0, "gear"),
         (1200, "tare"),
         (3600, "start"),
         (4600, "stop"),
@@ -453,7 +476,7 @@ fn measurement_does_not_start_without_the_requested_tare() {
         let recorded = run(&mut port, options);
         assert_eq!(recorded.report.tare, tare);
         assert_eq!(recorded.report.end, RecordingEnd::NotReady);
-        let expected = [(0, "arm"), (1200, "tare"), (30_000, "end")];
+        let expected = [(0, "arm"), (0, "gear"), (1200, "tare"), (30_000, "end")];
         assert_eq!(requests(&recorded.entries), expected);
     }
 }
@@ -493,7 +516,7 @@ fn interrupted_measurement_ends_the_recording_with_its_result() {
         clock.set(Duration::ZERO);
         let recorded = run(&mut port, measuring(60));
         assert_eq!(recorded.report.end, end);
-        let expected = [(0, "arm"), (1200, "start"), (ended_at, "end")];
+        let expected = [(0, "arm"), (0, "gear"), (1200, "start"), (ended_at, "end")];
         assert_eq!(requests(&recorded.entries), expected);
         let [result] = recorded.results.as_slice() else {
             panic!("expected one result");
@@ -915,16 +938,18 @@ fn result_is_stored_with_the_entries_and_is_not_one_of_them() {
     let mut recording = Recording::new(Storage::start(create(&path), 100));
     let arm = Request::SetArm(Meters::new(0.5).unwrap());
     recording.request(ms(0), arm).unwrap().unwrap();
+    let gear = Request::SetDrivetrain(direct());
+    recording.request(ms(0), gear).unwrap().unwrap();
     recording.receive(ms(100), &frame(1, "OK")).unwrap();
     recording.start(ms(200)).unwrap().unwrap();
     recording.request(ms(300), Request::Stop).unwrap().unwrap();
     let outcome = recording.into_store().finish();
     assert!(outcome.failure.is_none());
     let recorded = read_session(&path).unwrap();
-    assert_eq!((outcome.saved.number, recorded.entries.len()), (5, 5));
+    assert_eq!((outcome.saved.number, recorded.entries.len()), (6, 6));
     assert_eq!(outcome.saved.at, ms(300));
     let results = recorded.results.iter().map(|result| result.start_event);
-    assert_eq!(results.collect::<Vec<_>>(), [4]);
+    assert_eq!(results.collect::<Vec<_>>(), [5]);
 }
 
 #[test]
@@ -941,13 +966,15 @@ fn failed_batch_with_a_result_keeps_the_earlier_bytes() {
     let mut recording = Recording::new(Storage::start(writer, 100));
     let arm = Request::SetArm(Meters::new(0.5).unwrap());
     recording.request(ms(0), arm).unwrap().unwrap();
+    let gear = Request::SetDrivetrain(direct());
+    recording.request(ms(0), gear).unwrap().unwrap();
     recording.receive(ms(100), &frame(1, "OK")).unwrap();
     recording.start(ms(200)).unwrap().unwrap();
     let sampled = b"RPM:3000.0;G:-1000.0;MS:400;SEQ:2;STATE:OK\r\n";
     recording.receive(ms(300), sampled).unwrap();
     // A busy computer may divide the entries into more batches.
     let mut committed = 0;
-    while committed < 4 {
+    while committed < 5 {
         allow.send(true).unwrap();
         committed += taken.recv().unwrap();
     }
@@ -958,10 +985,10 @@ fn failed_batch_with_a_result_keeps_the_earlier_bytes() {
     assert_eq!(recording.session().measurements()[0].samples().len(), 1);
     let outcome = recording.into_store().finish();
     assert!(matches!(outcome.failure, Some(StorageFailure::Write(_))));
-    assert_eq!(outcome.saved.number, 5);
+    assert_eq!(outcome.saved.number, 6);
 
     let recorded = read_session(&path).unwrap();
-    assert_eq!((recorded.entries.len(), recorded.is_closed()), (5, false));
+    assert_eq!((recorded.entries.len(), recorded.is_closed()), (6, false));
     assert_eq!(recorded.results, []);
     let replay = replay_session(&recorded);
     let (measurement, replayed) = replay.results().next().unwrap();
@@ -983,11 +1010,13 @@ fn result_and_end_of_the_session_are_reported_as_saved_separately() {
             batches,
             permissions,
         };
-        let mut recording = Recording::new(Storage::start(writer, 3 + last_items));
+        let mut recording = Recording::new(Storage::start(writer, 4 + last_items));
         let arm = Request::SetArm(Meters::new(0.5).unwrap());
         recording.request(ms(0), arm).unwrap().unwrap();
         // The first batch is taken from the queue and waits for the permission.
         assert_eq!(taken.recv(), Ok(1));
+        let gear = Request::SetDrivetrain(direct());
+        recording.request(ms(0), gear).unwrap().unwrap();
         recording.receive(ms(100), &frame(1, "OK")).unwrap();
         recording.start(ms(200)).unwrap().unwrap();
         recording.receive(ms(300), &loaded_frame(2)).unwrap();

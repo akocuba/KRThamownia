@@ -1,7 +1,7 @@
 //! What the program remembers between its runs, in one TOML file. Nothing here
 //! changes a session or its file.
 
-use hamownia_core::Meters;
+use hamownia_core::{Chain, Gear, Meters};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -18,6 +18,8 @@ pub struct Settings {
     pub port: Option<String>,
     /// Of the last accepted Start.
     pub arm: Option<Meters>,
+    /// Of the last accepted Start.
+    pub gear: Option<(Gear, Chain)>,
     pub window: Option<WindowSettings>,
     pub chart: ChartSettings,
 }
@@ -55,6 +57,9 @@ pub enum Unread {
     Everything,
     /// The arm length, and maybe also something else.
     Arm,
+    /// The gear with its chain, and maybe also something else.
+    Gear,
+    ArmAndGear,
     /// Something that does not influence the results.
     Other,
 }
@@ -70,7 +75,7 @@ pub struct SettingsFile {
 
 impl SettingsFile {
     /// Never fails. What cannot be read is replaced by the defaults, except the
-    /// arm length, which has none. A missing file is only the first run.
+    /// arm length and the gear, which have none. A missing file is only the first run.
     pub fn open(path: PathBuf) -> Self {
         let (settings, unread) = match fs::read_to_string(&path) {
             Ok(text) => read(&text),
@@ -147,14 +152,19 @@ fn read(text: &str) -> (Settings, Option<Unread>) {
     };
     // `Err` means a value that is there, but is wrong.
     let arm = optional(&table, "arm_m", |value| Meters::new(number(value)?).ok());
+    let gear = optional(&table, "drivetrain", |value| read_gear(value.as_table()?));
     let port = optional(&table, "port", |value| {
         let port = value.as_str().filter(|port| !port.is_empty());
         port.map(str::to_owned)
     });
     let window = optional(&table, "window", |value| read_window(value.as_table()?));
     let chart = optional(&table, "chart", |value| read_chart(value.as_table()?));
-    let unread = if arm.is_err() {
+    let unread = if arm.is_err() && gear.is_err() {
+        Some(Unread::ArmAndGear)
+    } else if arm.is_err() {
         Some(Unread::Arm)
+    } else if gear.is_err() {
+        Some(Unread::Gear)
     } else if port.is_err() || window.is_err() || chart.is_err() {
         Some(Unread::Other)
     } else {
@@ -163,6 +173,7 @@ fn read(text: &str) -> (Settings, Option<Unread>) {
     let settings = Settings {
         port: port.unwrap_or_default(),
         arm: arm.unwrap_or_default(),
+        gear: gear.unwrap_or_default(),
         window: window.unwrap_or_default(),
         chart: chart.unwrap_or_default().unwrap_or_default(),
     };
@@ -184,6 +195,12 @@ fn optional<T>(
 fn number(value: &Value) -> Option<f64> {
     let integer = value.as_integer().map(|integer| integer as f64);
     value.as_float().or(integer)
+}
+
+fn read_gear(table: &Table) -> Option<(Gear, Chain)> {
+    let number = |key| u8::try_from(table.get(key)?.as_integer()?).ok();
+    let chain = Chain::new(number("engine_teeth")?, number("pump_teeth")?).ok()?;
+    Some((Gear::new(number("gear")?).ok()?, chain))
 }
 
 fn read_window(table: &Table) -> Option<WindowSettings> {
@@ -214,6 +231,13 @@ fn describe(settings: &Settings) -> String {
     }
     if let Some(arm) = settings.arm {
         table.insert("arm_m".to_owned(), arm.value().into());
+    }
+    if let Some((gear, chain)) = settings.gear {
+        let mut part = Table::new();
+        part.insert("gear".to_owned(), i64::from(gear.number()).into());
+        part.insert("engine_teeth".to_owned(), i64::from(chain.engine()).into());
+        part.insert("pump_teeth".to_owned(), i64::from(chain.pump()).into());
+        table.insert("drivetrain".to_owned(), part.into());
     }
     if let Some(window) = settings.window {
         let [width, height] = window.size;
@@ -254,6 +278,7 @@ mod tests {
         Settings {
             port: Some("PRÓBNY, \"A\" \\ 'B'".to_owned()),
             arm: Some(Meters::new(0.1 + 0.2).unwrap()),
+            gear: Some((Gear::new(5).unwrap(), Chain::new(15, 50).unwrap())),
             window: Some(WindowSettings {
                 size: [1280.5, 720.0],
                 is_maximized: true,
@@ -304,6 +329,30 @@ mod tests {
         }
         let (settings, unread) = read("arm_m = 1");
         assert_eq!((settings.arm, unread), (Meters::new(1.0).ok(), None));
+    }
+
+    #[test]
+    fn wrong_gear_or_chain_is_never_replaced() {
+        for wrong in [
+            "{ gear = 0, engine_teeth = 14, pump_teeth = 52 }",
+            "{ gear = 7, engine_teeth = 14, pump_teeth = 52 }",
+            "{ gear = 6.0, engine_teeth = 14, pump_teeth = 52 }",
+            "{ gear = 262, engine_teeth = 14, pump_teeth = 52 }",
+            "{ gear = 6, engine_teeth = 4, pump_teeth = 52 }",
+            "{ gear = 6, engine_teeth = 14, pump_teeth = 100 }",
+            "{ gear = 6, engine_teeth = 14 }",
+            "{ gear = 6 }",
+            "6",
+        ] {
+            let (settings, unread) = read(&format!("arm_m = 0.6\ndrivetrain = {wrong}"));
+            assert_eq!((settings.gear, unread), (None, Some(Unread::Gear)));
+            assert_eq!(settings.arm, Meters::new(0.6).ok(), "{wrong}");
+            let (settings, unread) = read(&format!("arm_m = 0\ndrivetrain = {wrong}"));
+            assert_eq!((settings.gear, unread), (None, Some(Unread::ArmAndGear)));
+        }
+        // Saved by a version that knew no gear.
+        let (settings, unread) = read("arm_m = 0.6\nport = \"COM4\"");
+        assert_eq!((settings.gear, unread), (None, None));
     }
 
     #[test]

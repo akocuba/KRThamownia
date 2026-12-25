@@ -1,6 +1,7 @@
+use crate::drivetrain;
 use crate::recalculation::Recalculation;
 use hamownia_core::{
-    ALGORITHM_VERSION, DeviceCommand, DisconnectReason, FrameDecision, LoadStatus, Measurement,
+    DeviceCommand, DisconnectReason, Drivetrain, FrameDecision, LoadStatus, Measurement,
     MeasurementError, MeasurementStatus, Rejection, Sample, StreamCounts,
 };
 use hamownia_infrastructure::arduino_protocol::{Field, FrameError, Message};
@@ -26,7 +27,7 @@ pub fn render(
         write_comparison(&mut out, original, &replayed)?;
     }
     for original in replay.unmatched_results(recorded) {
-        write_unmatched(&mut out, original)?;
+        write_unmatched(&mut out, recorded, original)?;
     }
     if let Some(recalculation) = recalculation {
         recalculation.write_text(&mut out, details)?;
@@ -108,7 +109,8 @@ fn write_session(out: &mut String, recorded: &RecordedSession, replay: &Replay) 
     } else {
         writeln!(
             out,
-            "  Ustawienia i decyzje: NIEZGODNE z zapisem. Wyniki według algorytmu {ALGORITHM_VERSION} i odtworzonych ustawień"
+            "  Ustawienia i decyzje: NIEZGODNE z zapisem. Wyniki według algorytmu {} i odtworzonych ustawień",
+            replay.algorithm()
         )?;
         for mismatch in replay.mismatches() {
             write_mismatch(out, mismatch)?;
@@ -130,6 +132,7 @@ fn write_rejected_requests(out: &mut String, recorded: &RecordedSession) -> fmt:
         };
         let request = match request {
             Request::SetArm(arm) => format!("ramię {} m", decimal(arm.value())),
+            Request::SetDrivetrain(new) => drivetrain::describe(*new),
             Request::Start(_) => "Start".to_owned(),
             Request::Stop => "Stop".to_owned(),
             Request::Tare => "tara".to_owned(),
@@ -184,6 +187,21 @@ fn write_mismatch(out: &mut String, mismatch: &Mismatch) -> fmt::Result {
                 label(replayed)
             )
         }
+        Mismatch::StartDrivetrain {
+            entry,
+            recorded,
+            replayed,
+        } => {
+            let label = |drivetrain: Option<Drivetrain>| {
+                drivetrain.map_or("brak".to_owned(), drivetrain::describe)
+            };
+            writeln!(
+                out,
+                "    Zdarzenie {entry}, napęd przy Starcie: zapisano {}, odtworzono {}",
+                label(recorded),
+                label(replayed)
+            )
+        }
         Mismatch::StartThreshold {
             entry,
             recorded,
@@ -226,9 +244,12 @@ fn write_measurement(
         seconds(measurement.started_at()),
         decimal(measurement.arm().value())
     )?;
+    write_drivetrain(out, measurement)?;
     write_counts(out, measurement.counts(), replay)?;
     write_sample_counts(out, measurement)?;
-    if let Some(torque) = measurement.max_torque() {
+    if measurement.drivetrain().is_some() {
+        write_maxima(out, measurement)?;
+    } else if let Some(torque) = measurement.max_torque() {
         let calculation = &torque.reading.calculation;
         let value = rounded(calculation.pump_torque.newton_meters(), 2);
         let rpm = decimal(torque.reading.rpm.value());
@@ -239,7 +260,7 @@ fn write_measurement(
     }
     if details {
         for sample in measurement.samples() {
-            write_sample(out, sample, replay)?;
+            write_sample(out, measurement, sample, replay)?;
         }
     }
     Ok(())
@@ -256,21 +277,35 @@ fn write_unknown_power(out: &mut String, original: Option<&MeasurementResult>) -
     writeln!(out)
 }
 
+pub fn write_drivetrain(out: &mut String, measurement: &Measurement) -> fmt::Result {
+    match measurement.drivetrain() {
+        Some(drivetrain) => writeln!(out, "  Napęd: {}", drivetrain::describe(drivetrain)),
+        None => Ok(()),
+    }
+}
+
 pub fn write_result(out: &mut String, measurement: &Measurement) -> fmt::Result {
     write_sample_counts(out, measurement)?;
+    write_maxima(out, measurement)
+}
+
+/// Only for a known gear.
+fn write_maxima(out: &mut String, measurement: &Measurement) -> fmt::Result {
     if let (Some(torque), Some(power)) = (measurement.max_torque(), measurement.max_power()) {
         writeln!(
             out,
-            "  Maks. moment: {} N·m przy {} RPM",
+            "  Maks. moment na silniku: {} N·m przy {} RPM, na pompie {} N·m",
             rounded(torque.reading.calculation.torque.newton_meters(), 2),
-            decimal(torque.reading.rpm.value())
+            decimal(torque.reading.rpm.value()),
+            rounded(torque.reading.calculation.pump_torque.newton_meters(), 2)
         )?;
         writeln!(
             out,
             "  Maks. moc: {} KM przy {} RPM",
             rounded(power.reading.calculation.power.metric_horsepower(), 2),
             decimal(power.reading.rpm.value())
-        )
+        )?;
+        writeln!(out, "  Bez uwzględnienia strat w napędzie")
     } else {
         write_no_samples(out)
     }
@@ -347,7 +382,11 @@ fn write_comparison(
 }
 
 /// The current rules reject the Start of this measurement.
-fn write_unmatched(out: &mut String, original: &MeasurementResult) -> fmt::Result {
+fn write_unmatched(
+    out: &mut String,
+    recorded: &RecordedSession,
+    original: &MeasurementResult,
+) -> fmt::Result {
     writeln!(
         out,
         "\nZapisany wynik bez odpowiednika w odtworzeniu, Start w zdarzeniu {}: {}",
@@ -357,8 +396,18 @@ fn write_unmatched(out: &mut String, original: &MeasurementResult) -> fmt::Resul
     writeln!(out, "  Próbki: {}", original.samples.len())?;
     if let Some(torque) = original.max_torque {
         let torque = describe_maximum(rounded(torque.torque, 2), "N·m", torque);
-        writeln!(out, "  Maks. moment na pompie: {torque}")?;
-        write_unknown_power(out, Some(original))?;
+        match (recorded.drivetrain_of(original), original.max_power) {
+            (Some(drivetrain), Some(power)) => {
+                let power = describe_maximum(rounded(power.power, 2), "KM", power);
+                writeln!(out, "  Napęd: {}", drivetrain::describe(drivetrain))?;
+                writeln!(out, "  Maks. moment na silniku: {torque}")?;
+                writeln!(out, "  Maks. moc: {power}")?;
+            }
+            _ => {
+                writeln!(out, "  Maks. moment na pompie: {torque}")?;
+                write_unknown_power(out, Some(original))?;
+            }
+        }
     }
     Ok(())
 }
@@ -455,18 +504,31 @@ fn write_counts(out: &mut String, counts: &StreamCounts, replay: &Replay) -> fmt
     writeln!(out)
 }
 
-fn write_sample(out: &mut String, sample: &Sample, replay: &Replay) -> fmt::Result {
+fn write_sample(
+    out: &mut String,
+    measurement: &Measurement,
+    sample: &Sample,
+    replay: &Replay,
+) -> fmt::Result {
     let calculation = &sample.reading.calculation;
     write!(
         out,
-        "    {} s: {} RPM, {} g, {} N, na pompie {} N·m, SEQ {}",
+        "    {} s: {} RPM, {} g, {} N, na pompie {} N·m",
         seconds(sample.elapsed),
         decimal(sample.reading.rpm.value()),
         decimal(calculation.load.value()),
         rounded(calculation.force.newtons(), 2),
-        rounded(calculation.pump_torque.newton_meters(), 2),
-        sample.sequence
+        rounded(calculation.pump_torque.newton_meters(), 2)
     )?;
+    if measurement.drivetrain().is_some() {
+        write!(
+            out,
+            ", na silniku {} N·m, {} KM",
+            rounded(calculation.torque.newton_meters(), 2),
+            rounded(calculation.power.metric_horsepower(), 2)
+        )?;
+    }
+    write!(out, ", SEQ {}", sample.sequence)?;
     match replay.entry_of(sample.source) {
         Some(entry) => writeln!(out, ", zdarzenie {entry}"),
         None => writeln!(out),
@@ -566,6 +628,7 @@ fn describe_rejection(rejection: Rejection) -> &'static str {
         Rejection::MeasurementActive => "trwa pomiar",
         Rejection::NoActiveMeasurement => "brak trwającego pomiaru",
         Rejection::ArmNotSet => "nieustawione ramię",
+        Rejection::DrivetrainNotSet => "nie podano biegu",
         Rejection::AwaitingConfirmation => "oczekiwanie na potwierdzenie tary lub resetu",
         Rejection::NoFreshReading => "brak świeżego odczytu",
         Rejection::ReadingTooOld => "odczyt zbyt stary",

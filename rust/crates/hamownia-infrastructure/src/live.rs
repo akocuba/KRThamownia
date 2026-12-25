@@ -23,7 +23,8 @@ use crate::recording::{EntryStore, ReceivedLine, Recording};
 use crate::serial::DevicePort;
 use crate::session_file::Request;
 use hamownia_core::{
-    DeviceCommand, DisconnectReason, Effect, Grams, Measurement, MeasurementStatus, Meters,
+    DeviceCommand, DisconnectReason, Drivetrain, Effect, Grams, Measurement, MeasurementStatus,
+    Meters,
 };
 use silence::{SilenceChange, SilenceMonitor};
 use std::io;
@@ -45,11 +46,17 @@ pub struct RecordingOptions {
     /// slightly later, and its bytes are kept. Counts from the connection, or
     /// from the Start of a measurement.
     pub duration: Option<Duration>,
-    /// Make one measurement with this arm length. It starts on its own when the
+    /// Make one measurement with these settings. It starts on its own when the
     /// load is allowed, and its end is the end of the recording.
-    pub arm: Option<Meters>,
+    pub measurement: Option<MeasurementSettings>,
     /// Send one tare after the one made by the sketch at startup.
     pub tare: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MeasurementSettings {
+    pub arm: Meters,
+    pub drivetrain: Drivetrain,
 }
 
 /// What the operator should see during the recording.
@@ -153,10 +160,11 @@ pub fn record<P: DevicePort, S: EntryStore>(
     };
     let mut next_progress = PROGRESS_INTERVAL;
     let mut buffer = [0; READ_BUFFER];
-    if let Some(arm) = options.arm {
-        let request = live.recording.request(now(), Request::SetArm(arm));
-        if request.is_err() {
-            return live.finish(RecordingEnd::StorageStopped, now());
+    if let Some(MeasurementSettings { arm, drivetrain }) = options.measurement {
+        for request in [Request::SetArm(arm), Request::SetDrivetrain(drivetrain)] {
+            if live.recording.request(now(), request).is_err() {
+                return live.finish(RecordingEnd::StorageStopped, now());
+            }
         }
     }
     let end = loop {
@@ -168,7 +176,7 @@ pub fn record<P: DevicePort, S: EntryStore>(
             break RecordingEnd::Requested;
         }
         let started_at = live.measurement().map(Measurement::started_at);
-        if options.arm.is_some() && started_at.is_none() {
+        if options.measurement.is_some() && started_at.is_none() {
             if at >= READINESS_LIMIT {
                 break RecordingEnd::NotReady;
             }
@@ -184,7 +192,9 @@ pub fn record<P: DevicePort, S: EntryStore>(
             next_progress = at + PROGRESS_INTERVAL;
         }
         let followed = match live.step(&mut buffer, &mut now, &mut notify) {
-            Ok(true) if options.arm.is_some() => live.follow_measurement(&mut now, &mut notify),
+            Ok(true) if options.measurement.is_some() => {
+                live.follow_measurement(&mut now, &mut notify)
+            }
             other => other.map(|_| ()),
         };
         if let Err(end) = followed {

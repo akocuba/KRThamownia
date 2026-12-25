@@ -1,5 +1,5 @@
 use crate::session::{ByteRange, FrameDecision};
-use crate::{CalculatedReading, EvaluatedReading, GearRatio, MeasurementError, Meters, calculate};
+use crate::{CalculatedReading, Drivetrain, EvaluatedReading, MeasurementError, Meters, calculate};
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,11 +57,12 @@ pub struct SkippedCounts {
     pub calculation_failed: u64,
 }
 
-/// A numbered part of a session with a fixed arm length.
+/// A numbered part of a session with a fixed arm length and gear ratio.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Measurement {
     number: usize,
     arm: Meters,
+    drivetrain: Option<Drivetrain>,
     started_at: Duration,
     ended_at: Option<Duration>,
     status: MeasurementStatus,
@@ -74,10 +75,16 @@ pub struct Measurement {
 }
 
 impl Measurement {
-    pub(crate) fn start(number: usize, arm: Meters, at: Duration) -> Self {
+    pub(crate) fn start(
+        number: usize,
+        arm: Meters,
+        drivetrain: Option<Drivetrain>,
+        at: Duration,
+    ) -> Self {
         Self {
             number,
             arm,
+            drivetrain,
             started_at: at,
             ended_at: None,
             status: MeasurementStatus::Active,
@@ -157,8 +164,9 @@ impl Measurement {
     /// An exact tie keeps the earlier sample as the maximum.
     /// The same accepted samples with the torque and power on the engine shaft.
     /// The maxima are chosen again by the rule of a live measurement.
-    pub fn recalculate(&self, ratio: GearRatio) -> Result<Self, MeasurementError> {
+    pub fn recalculate(&self, drivetrain: Drivetrain) -> Result<Self, MeasurementError> {
         let mut recalculated = Self {
+            drivetrain: Some(drivetrain),
             samples: Vec::with_capacity(self.samples.len()),
             max_torque: None,
             max_power: None,
@@ -166,7 +174,7 @@ impl Measurement {
         };
         for sample in &self.samples {
             let CalculatedReading { rpm, calculation } = sample.reading;
-            let calculation = calculate(rpm, calculation.load, self.arm, Some(ratio))?;
+            let calculation = calculate(rpm, calculation.load, self.arm, Some(drivetrain.ratio()))?;
             recalculated.add_sample(Sample {
                 reading: CalculatedReading { rpm, calculation },
                 ..*sample
@@ -194,6 +202,11 @@ impl Measurement {
 
     pub fn arm(&self) -> Meters {
         self.arm
+    }
+
+    /// `None` only under algorithm 1. The torque is then the one on the pump.
+    pub fn drivetrain(&self) -> Option<Drivetrain> {
+        self.drivetrain
     }
 
     /// Time since the beginning of the session.

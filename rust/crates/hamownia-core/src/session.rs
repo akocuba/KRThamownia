@@ -1,7 +1,8 @@
 use crate::measurement::{Measurement, MeasurementStatus, Sample, StreamCounts};
 use crate::readiness::Readiness;
 use crate::{
-    CalculatedReading, EvaluatedReading, Grams, MeasurementError, Meters, Rpm, evaluate_reading,
+    CalculatedReading, Drivetrain, EvaluatedReading, Grams, MeasurementError, Meters, Rpm,
+    evaluate_reading,
 };
 use std::time::Duration;
 
@@ -13,6 +14,7 @@ pub const RESTART_STEP: u32 = 1 << 31;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Command {
     SetArm(Meters),
+    SetDrivetrain(Drivetrain),
     Start,
     Stop,
     Tare,
@@ -69,6 +71,7 @@ pub enum Rejection {
     MeasurementActive,
     NoActiveMeasurement,
     ArmNotSet,
+    DrivetrainNotSet,
     /// A tare or an RPM reset has not been confirmed by the device.
     AwaitingConfirmation,
     NoFreshReading,
@@ -103,7 +106,7 @@ pub struct ByteRange {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FrameReport {
     pub decision: FrameDecision,
-    /// Calculated whenever the load is fresh and the arm length is known.
+    /// Calculated whenever the load is fresh and the settings are known.
     pub preview: Option<CalculatedReading>,
 }
 
@@ -134,9 +137,12 @@ pub enum FrameDecision {
 /// let effect = Session::new().execute(Duration::ZERO, Command::Tare);
 /// assert_eq!(effect, Ok(Some(Effect::Send(DeviceCommand::Tare))));
 /// ```
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct Session {
+    /// Not under algorithm 1.
+    needs_drivetrain: bool,
     arm: Option<Meters>,
+    drivetrain: Option<Drivetrain>,
     readiness: Readiness,
     previous_frame: Option<DeviceFrame>,
     measurements: Vec<Measurement>,
@@ -152,9 +158,34 @@ enum Continuity {
     Restarted,
 }
 
+impl Default for Session {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Session {
+    /// A session under the current rules.
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            needs_drivetrain: true,
+            arm: None,
+            drivetrain: None,
+            readiness: Readiness::default(),
+            previous_frame: None,
+            measurements: Vec::new(),
+            counts: StreamCounts::default(),
+            disconnected: None,
+        }
+    }
+
+    /// Repeats a recording made under algorithm 1, which knew no gear ratio. Its
+    /// torque is the one on the pump, and its power is too high.
+    pub fn under_algorithm_1() -> Self {
+        Self {
+            needs_drivetrain: false,
+            ..Self::new()
+        }
     }
 
     /// Applies a request or rejects it without changing any state.
@@ -174,11 +205,19 @@ impl Session {
                 self.arm = Some(arm);
                 Ok(None)
             }
+            Command::SetDrivetrain(drivetrain) => {
+                self.drivetrain = Some(drivetrain);
+                Ok(None)
+            }
             Command::Start => {
                 let arm = self.arm.ok_or(Rejection::ArmNotSet)?;
+                if self.needs_drivetrain && self.drivetrain.is_none() {
+                    return Err(Rejection::DrivetrainNotSet);
+                }
                 self.readiness.check(at)?;
                 let number = self.measurements.len() + 1;
-                self.measurements.push(Measurement::start(number, arm, at));
+                let measurement = Measurement::start(number, arm, self.drivetrain, at);
+                self.measurements.push(measurement);
                 Ok(None)
             }
             Command::Tare => Ok(Some(self.request(DeviceCommand::Tare))),
@@ -211,8 +250,8 @@ impl Session {
         None
     }
 
-    /// Whether the latest device data allows a Start. It does not check the arm
-    /// length, the connection or an active measurement, and changes nothing.
+    /// Whether the latest device data allows a Start. It does not check the
+    /// settings, the connection or an active measurement, and changes nothing.
     pub fn readiness(&self, at: Duration) -> Result<(), Rejection> {
         self.readiness.check(at)
     }
@@ -220,6 +259,11 @@ impl Session {
     /// The arm length for the next Start, or for the active measurement.
     pub fn arm(&self) -> Option<Meters> {
         self.arm
+    }
+
+    /// Like the arm length.
+    pub fn drivetrain(&self) -> Option<Drivetrain> {
+        self.drivetrain
     }
 
     /// All measurements in order of Start, including interrupted and empty ones.
@@ -341,12 +385,17 @@ impl Session {
         }
     }
 
-    /// `None` without a fresh load or a known arm length.
+    /// `None` without a fresh load or a known setting.
     fn evaluate(&self, frame: &DeviceFrame) -> Option<Result<EvaluatedReading, MeasurementError>> {
-        match (frame.load, self.arm) {
-            (LoadStatus::Fresh(load), Some(arm)) => Some(evaluate_reading(frame.rpm, load, arm)),
-            _ => None,
+        let (LoadStatus::Fresh(load), Some(arm)) = (frame.load, self.arm) else {
+            return None;
+        };
+        let ratio = self.drivetrain.map(Drivetrain::ratio);
+        // Never a power that is silently too high.
+        if self.needs_drivetrain && ratio.is_none() {
+            return None;
         }
+        Some(evaluate_reading(frame.rpm, load, arm, ratio))
     }
 
     /// A reused number belongs to the active measurement only if the frame that

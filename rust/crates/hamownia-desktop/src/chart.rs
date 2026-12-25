@@ -18,7 +18,7 @@ use std::ops::RangeInclusive;
 
 /// The axes show at least this much. They grow only when a run goes beyond it.
 const RPM_RANGE: f64 = 14_000.0;
-const VALUE_RANGE: f64 = 35.0;
+const VALUE_RANGE: f64 = 5.0;
 /// A small negative torque is only noise and does not need its own axis.
 const NEGATIVE_NOISE: f64 = -0.5;
 const MOST_INTERVALS: f64 = 8.0;
@@ -454,7 +454,14 @@ mod tests {
     fn axes_grow_with_the_run_to_a_round_number() {
         let axis = |low, high, step| Axis { low, high, step };
         assert_eq!(chart(&[], None).rpm_axis(), axis(0.0, 14_000.0, 2000.0));
-        assert_eq!(chart(&[], None).value_axis(), axis(0.0, 35.0, 5.0));
+        assert_eq!(chart(&[], None).value_axis(), axis(0.0, 5.0, 1.0));
+        for (power, high) in [(5.0, 5.0), (5.01, 6.0)] {
+            let curve = [CurvePoint {
+                power,
+                ..point(9000.0, true)
+            }];
+            assert_eq!(chart(&curve, None).value_axis(), axis(0.0, high, 1.0));
+        }
         // The whole chart ends with a line of the grid.
         let slightly_beyond = [point(14_350.0, true)];
         let axis_beyond = chart(&slightly_beyond, None).rpm_axis();
@@ -479,14 +486,14 @@ mod tests {
             power,
             ..point(rpm, true)
         };
-        let (low, high) = ([high(9000.0, 35.0)], [high(15_000.0, 38.0)]);
+        let (low, high) = ([high(9000.0, 5.0)], [high(15_000.0, 8.0)]);
         for (curve, reference) in [(&low, &high), (&high, &low)] {
             let chart = Chart {
                 reference,
                 ..chart(curve, None)
             };
             assert!(chart.rpm_axis().high >= 15_000.0);
-            assert!(chart.value_axis().high >= 38.0);
+            assert!(chart.value_axis().high >= 8.0);
         }
     }
 

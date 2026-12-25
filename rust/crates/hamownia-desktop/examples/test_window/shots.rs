@@ -38,6 +38,8 @@ enum Step {
     /// The same for a check box.
     Toggle(&'static str),
     TypeArm(&'static str),
+    /// The next step opens the list of the gears.
+    FocusGears,
     Press(Key),
     /// The simulated pointer, in shares of the window.
     Point(f32, f32),
@@ -64,6 +66,8 @@ struct Scene {
     opening: Opening,
     lists_all_ports: bool,
     arm: &'static str,
+    /// 0 when nobody chooses it.
+    gear: usize,
     /// Multiplies RPM of the simulated engine.
     speed: f64,
     connects: bool,
@@ -124,7 +128,7 @@ pub fn run(arguments: &[String]) -> Option<eframe::Result> {
     });
     let shots = Shots {
         app,
-        steps: complete_plan(scene.arm, scene.connects, scene.plan).into(),
+        steps: complete_plan(scene.arm, scene.gear, scene.connects, scene.plan).into(),
         opened: Instant::now(),
         directory: PathBuf::from(directory),
         name: options.name(),
@@ -183,12 +187,18 @@ impl Options {
     }
 }
 
-fn complete_plan(arm: &'static str, connects: bool, rest: Plan) -> Plan {
+fn complete_plan(arm: &'static str, gear: usize, connects: bool, rest: Plan) -> Plan {
     let mut plan = Vec::new();
     if connects {
         plan.push((0.8, Step::Choose("Połącz")));
         if !arm.is_empty() {
             plan.push((1.2, Step::TypeArm(arm)));
+        }
+        if gear > 0 {
+            plan.push((1.4, Step::FocusGears));
+            plan.push((1.6, Step::Press(Key::Enter)));
+            plan.extend((0..gear).map(|_| (1.8, Step::Press(Key::Tab))));
+            plan.push((2.6, Step::Press(Key::Enter)));
         }
     }
     let last = rest.last().map_or(0.0, |(at, _)| *at);
@@ -208,6 +218,7 @@ fn choose_scene(name: &str) -> Option<Scene> {
         opening: Opening::AtOnce,
         lists_all_ports: false,
         arm: "0,5",
+        gear: 6,
         speed: 1.0,
         connects: true,
         settings: "",
@@ -425,7 +436,9 @@ fn choose_scene(name: &str) -> Option<Scene> {
         },
         "zapamietane" => Scene {
             arm: "",
-            settings: "arm_m = 0.6\nport = \"PRÓBNY\"",
+            gear: 0,
+            settings: "arm_m = 0.525\nport = \"PRÓBNY\"\n\
+                drivetrain = { gear = 6, engine_teeth = 14, pump_teeth = 52 }",
             ..usual(vec![
                 (0.5, Save("zapamietane-po-uruchomieniu")),
                 (5.0, Save("zapamietane-gotowy")),
@@ -439,6 +452,47 @@ fn choose_scene(name: &str) -> Option<Scene> {
             connects: false,
             settings: "arm_m = 0.6\nport = \"COM4\"",
             ..usual(vec![(1.0, Save("brak-portu"))])
+        },
+        // The settings of a version that knew no gear.
+        "bez-biegu" => Scene {
+            arm: "",
+            gear: 0,
+            settings: "arm_m = 0.6\nport = \"PRÓBNY\"",
+            ..usual(vec![(5.0, Save("bez-biegu"))])
+        },
+        "lista-biegow" => usual(vec![
+            (5.0, Step::FocusGears),
+            (5.5, Press(Key::Enter)),
+            (6.5, Save("lista-biegow")),
+        ]),
+        "rozny-bieg" => usual(vec![
+            (5.3, start()),
+            (14.0, stop()),
+            (14.5, Step::FocusGears),
+            (15.0, Press(Key::Enter)),
+            (15.2, Press(Key::Tab)),
+            (15.4, Press(Key::Tab)),
+            (15.6, Press(Key::Tab)),
+            (15.8, Press(Key::Tab)),
+            (16.0, Press(Key::Tab)),
+            (16.4, Press(Key::Enter)),
+            (17.5, start()),
+            (26.0, Save("rozny-bieg")),
+        ]),
+        // Every note of the bottom row at once.
+        "wszystkie-uwagi" => Scene {
+            lists_all_ports: true,
+            connects: false,
+            settings: "arm_m = 0\nport = \"COM4\"\n\
+                drivetrain = { gear = 7, engine_teeth = 14, pump_teeth = 52 }",
+            ..usual(vec![(1.0, Save("wszystkie-uwagi"))])
+        },
+        "zapamietane-bez-portu" => Scene {
+            lists_all_ports: true,
+            connects: false,
+            settings: "arm_m = 0.525\nport = \"COM4\"\n\
+                drivetrain = { gear = 6, engine_teeth = 14, pump_teeth = 52 }",
+            ..usual(vec![(1.0, Save("zapamietane-bez-portu"))])
         },
         "zle-ramie" => Scene {
             connects: false,
@@ -576,6 +630,10 @@ impl eframe::App for Shots {
                 ctx.memory_mut(|memory| memory.request_focus(Id::unique("arm")));
                 input.events.push(Event::Text(arm.to_owned()));
                 input.events.extend(press(Key::Enter));
+            }
+            Step::FocusGears => {
+                ctx.memory_mut(|memory| memory.request_focus(Id::unique("arm")));
+                input.events.extend(press(Key::Tab));
             }
             Step::CloseWindow => ctx.send_viewport_cmd(ViewportCommand::Close),
             Step::Press(key) => input.events.extend(press(key)),

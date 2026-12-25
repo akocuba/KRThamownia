@@ -196,6 +196,7 @@ mod tests {
         let summaries = summaries.map(|(number, (status, samples))| MeasurementSummary {
             number,
             arm: Meters::new(0.5).unwrap(),
+            drivetrain: None,
             status: *status,
             samples: *samples,
             max_torque: None,

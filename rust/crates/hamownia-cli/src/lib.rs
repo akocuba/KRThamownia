@@ -3,6 +3,7 @@
 
 mod build;
 mod device;
+mod drivetrain;
 mod failure;
 mod json;
 mod recalculation;
@@ -12,12 +13,14 @@ mod text;
 
 use clap::error::ErrorKind;
 use clap::{ArgAction, Parser, Subcommand};
+use drivetrain::DrivetrainArguments;
 use failure::Failure;
-use hamownia_core::{Chain, Gear, GearRatio, Meters};
+use hamownia_core::{Drivetrain, Meters};
+use hamownia_infrastructure::live::MeasurementSettings;
 use hamownia_infrastructure::replay::replay_session;
 use hamownia_infrastructure::serial::Ports;
 use hamownia_infrastructure::session_file::read_session;
-use recalculation::{Drivetrain, Recalculation};
+use recalculation::Recalculation;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -108,10 +111,12 @@ enum Operation {
             value_name = "METRY",
             value_parser = parse_arm,
             allow_hyphen_values = true,
-            help = "Wykonuje jeden pomiar z ramieniem o tej długości, np. 0.5. Start następuje sam po tarze, a --duration liczy się od Startu",
+            help = "Wykonuje jeden pomiar z ramieniem o tej długości, np. 0.5. Wymaga --gear albo --ratio. Start następuje sam po tarze, a --duration liczy się od Startu",
             help_heading = "Opcje"
         )]
         arm: Option<Meters>,
+        #[command(flatten)]
+        drivetrain: DrivetrainArguments,
         #[arg(
             long,
             help = "Wysyła jedną tarę po tarze, którą płytka robi przy starcie",
@@ -162,36 +167,8 @@ enum Operation {
             help_heading = "Opcje"
         )]
         details: bool,
-        #[arg(
-            long,
-            value_name = "BIEG",
-            value_parser = parse_gear,
-            allow_hyphen_values = true,
-            help = "Przelicza moment i moc na wał silnika dla biegu od 1 do 6",
-            help_heading = "Opcje"
-        )]
-        gear: Option<Gear>,
-        #[arg(
-            long,
-            value_name = "ZĘBY",
-            value_parser = parse_chain,
-            allow_hyphen_values = true,
-            requires = "gear",
-            conflicts_with = "ratio",
-            help = "Zęby łańcucha na silniku i pompie, od 5 do 99. Tylko z --gear, bez tej opcji 14/52",
-            help_heading = "Opcje"
-        )]
-        chain: Option<Chain>,
-        #[arg(
-            long,
-            value_name = "PRZEŁOŻENIE",
-            value_parser = parse_ratio,
-            allow_hyphen_values = true,
-            conflicts_with = "gear",
-            help = "Zamiast --gear: obroty silnika na jeden obrót pompy, np. 13.2",
-            help_heading = "Opcje"
-        )]
-        ratio: Option<GearRatio>,
+        #[command(flatten)]
+        drivetrain: DrivetrainArguments,
     },
 }
 
@@ -201,21 +178,17 @@ fn parse_arm(text: &str) -> Result<Meters, String> {
     Meters::new(value).map_err(|error| format!("{error:?}"))
 }
 
-fn parse_gear(text: &str) -> Result<Gear, String> {
-    let number = text.parse().map_err(|_| "not a number".to_owned())?;
-    Gear::new(number).map_err(|error| format!("{error:?}"))
-}
-
-/// The engine first, e.g. `14/52`.
-fn parse_chain(text: &str) -> Result<Chain, String> {
-    let teeth = |text: &str| text.parse().map_err(|_| "not a number".to_owned());
-    let (engine, pump) = text.split_once('/').ok_or("no slash")?;
-    Chain::new(teeth(engine)?, teeth(pump)?).map_err(|error| format!("{error:?}"))
-}
-
-fn parse_ratio(text: &str) -> Result<GearRatio, String> {
-    let value = text.parse().map_err(|_| "not a number".to_owned())?;
-    GearRatio::new(value).map_err(|error| format!("{error:?}"))
+/// A measurement needs both settings. Neither has a default.
+fn measurement_settings(
+    arm: Option<Meters>,
+    drivetrain: Option<Drivetrain>,
+) -> Result<Option<MeasurementSettings>, Failure> {
+    match (arm, drivetrain) {
+        (Some(arm), Some(drivetrain)) => Ok(Some(MeasurementSettings { arm, drivetrain })),
+        (None, None) => Ok(None),
+        (Some(_), None) => Err(Failure::missing_gear()),
+        (None, Some(_)) => Err(Failure::missing_arm()),
+    }
 }
 
 /// Runs the command given in the arguments of the process.
@@ -239,31 +212,29 @@ pub fn run(ports: &impl Ports) -> ExitCode {
             file,
             duration,
             arm,
+            drivetrain,
             tare,
             json,
-        } => {
-            let request = record::Request {
-                port,
-                file,
-                duration: duration.map(|seconds| Duration::from_secs(seconds.into())),
-                arm,
-                tare,
-            };
-            (record::record(ports, &request, json), json)
-        }
+        } => match measurement_settings(arm, drivetrain.drivetrain()) {
+            Err(failure) => (Err(failure), json),
+            Ok(measurement) => {
+                let request = record::Request {
+                    port,
+                    file,
+                    duration: duration.map(|seconds| Duration::from_secs(seconds.into())),
+                    measurement,
+                    tare,
+                };
+                (record::record(ports, &request, json), json)
+            }
+        },
         Operation::Recover { file, copy, json } => (recover::recover(&file, &copy, json), json),
         Operation::Replay {
             file,
             json,
             details,
-            gear,
-            chain,
-            ratio,
-        } => {
-            let gear = gear.map(|gear| Drivetrain::Gear(gear, chain.unwrap_or_default()));
-            let drivetrain = gear.or(ratio.map(Drivetrain::Ratio));
-            (replay(&file, drivetrain, json, details), json)
-        }
+            drivetrain,
+        } => (replay(&file, drivetrain.drivetrain(), json, details), json),
     };
     match result {
         Ok(output) => finish(&output),

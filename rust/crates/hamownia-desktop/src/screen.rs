@@ -1,6 +1,7 @@
 //! What the window shows, as plain texts and switches that need no window.
 
-use hamownia_core::{DisconnectReason, MeasurementStatus, Meters, Rejection};
+use crate::gear;
+use hamownia_core::{DisconnectReason, Drivetrain, MeasurementStatus, Meters, Rejection};
 use hamownia_infrastructure::live::{
     CurvePoint, FailedRequest, Indication, MeasurementSummary, NotReady, Peak, Phase,
     RequestedTare, SessionState, StorageFailure,
@@ -43,11 +44,13 @@ pub struct Screen {
     pub can_tare: bool,
     /// During a measurement the arm field is locked and shows this text.
     pub locked_arm: Option<String>,
+    /// The same for the choice of the gear.
+    pub locked_gear: Option<String>,
     pub rpm: Number,
     pub torque: Number,
     pub power: Number,
-    /// The arm length used for the shown torque and power.
-    pub arm: Option<String>,
+    /// The gear and the arm length used for the shown torque and power.
+    pub settings: Option<String>,
     /// Of the last measurement.
     pub maxima: Option<Maxima>,
     pub measurements: Vec<Row>,
@@ -84,15 +87,15 @@ pub struct Maxima {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
     pub title: String,
-    pub arm: String,
+    pub settings: String,
     pub samples: String,
     pub torque: String,
     pub power: String,
     pub saved: Message,
 }
 
-/// `arm` is what the operator has typed, if it is a correct length.
-pub fn describe(connection: Connection<'_>, arm: Option<Meters>) -> Screen {
+/// `has_settings` tells whether the operator has given a correct arm and gear.
+pub fn describe(connection: Connection<'_>, has_settings: bool) -> Screen {
     let (state, broken) = match connection {
         Connection::None => (None, false),
         Connection::Connecting { previous, broken } => (previous, broken),
@@ -125,16 +128,18 @@ pub fn describe(connection: Connection<'_>, arm: Option<Meters>) -> Screen {
             Connection::Session(state) => matches!(state.phase, Phase::Closed(_)),
         },
         can_disconnect: connected.is_some(),
-        can_start: ready && active.is_none() && arm.is_some(),
+        can_start: ready && active.is_none() && has_settings,
         can_stop: active.is_some(),
         can_tare: connected.is_some_and(|state| state.tare_allowed),
         locked_arm: active.map(|measurement| decimal(measurement.arm.value())),
+        locked_gear: (active.and_then(|measurement| measurement.drivetrain)).map(gear::describe),
         rpm: number(|state| state.rpm, 0),
         torque: number(|state| state.torque, 2),
         power: number(|state| state.power, 2),
-        arm: state
-            .and_then(|state| state.arm)
-            .map(|arm| format!("ramię {} m", decimal(arm.value()))),
+        settings: state.and_then(|state| {
+            let gear = state.drivetrain.map(gear::describe_briefly);
+            join_settings(gear, state.arm)
+        }),
         maxima: (state.and_then(|state| state.measurements.last()))
             .map(|measurement| describe_maxima(measurement, broken)),
         measurements: state.map_or_else(Vec::new, |state| {
@@ -246,6 +251,7 @@ fn describe_reason(reason: NotReady) -> &'static str {
             Rejection::MeasurementActive => "trwa pomiar",
             Rejection::NoActiveMeasurement => "nie ma pomiaru",
             Rejection::ArmNotSet => "nie podano ramienia",
+            Rejection::DrivetrainNotSet => "nie podano biegu",
             Rejection::AwaitingConfirmation => "płytka nie potwierdziła polecenia",
             Rejection::NoFreshReading => "nie ma świeżego odczytu wagi",
             Rejection::ReadingTooOld => "ostatni odczyt jest zbyt stary",
@@ -407,7 +413,7 @@ fn describe_row(state: &SessionState, measurement: &MeasurementSummary, broken: 
     };
     Row {
         title: format!("Pomiar {}", measurement.number),
-        arm: format!("ramię {} m", decimal(measurement.arm.value())),
+        settings: describe_settings(measurement.drivetrain, measurement.arm),
         samples: match measurement.samples {
             0 => "bez próbek".to_owned(),
             count => format!("próbki: {count}"),
@@ -415,6 +421,19 @@ fn describe_row(state: &SessionState, measurement: &MeasurementSummary, broken: 
         torque: describe_peak(measurement.max_torque, "N·m"),
         power: describe_peak(measurement.max_power, "KM"),
         saved,
+    }
+}
+
+fn describe_settings(drivetrain: Option<Drivetrain>, arm: Meters) -> String {
+    join_settings(drivetrain.map(gear::describe), Some(arm)).unwrap_or_default()
+}
+
+/// "6. bieg, ramię 0,6 m", or only what is known.
+fn join_settings(gear: Option<String>, arm: Option<Meters>) -> Option<String> {
+    let arm = arm.map(|arm| format!("ramię {} m", decimal(arm.value())));
+    match (gear, arm) {
+        (Some(gear), Some(arm)) => Some(format!("{gear}, {arm}")),
+        (gear, arm) => gear.or(arm),
     }
 }
 
@@ -460,7 +479,7 @@ fn tenths(time: Duration) -> String {
     format!("{},{}", tenths / 10, tenths % 10)
 }
 
-fn rounded(value: f64, decimals: usize) -> String {
+pub fn rounded(value: f64, decimals: usize) -> String {
     format!("{value:.decimals$}").replace('.', ",")
 }
 
@@ -480,6 +499,7 @@ impl Message {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hamownia_core::{Chain, Gear};
     use hamownia_infrastructure::live::StorageState;
     use std::sync::Arc;
 
@@ -487,10 +507,15 @@ mod tests {
         Meters::new(value).unwrap()
     }
 
+    fn sixth_gear() -> Drivetrain {
+        Drivetrain::from_gear(Gear::new(6).unwrap(), Chain::default())
+    }
+
     fn ready() -> SessionState {
         SessionState {
             readiness: Ok(()),
             arm: Some(meters(0.5)),
+            drivetrain: Some(sixth_gear()),
             last_data: Some(Duration::ZERO),
             storage: StorageState {
                 has_file: true,
@@ -504,6 +529,7 @@ mod tests {
         MeasurementSummary {
             number,
             arm: meters(0.5),
+            drivetrain: Some(sixth_gear()),
             status,
             samples: 2,
             max_torque: Some(Peak {
@@ -518,7 +544,7 @@ mod tests {
     }
 
     fn describe_session(state: &SessionState) -> Screen {
-        describe(Connection::Session(state), state.arm)
+        describe(Connection::Session(state), true)
     }
 
     fn message(tone: Tone, text: &str) -> Message {
@@ -555,7 +581,7 @@ mod tests {
         let mut state = ready();
         assert!(!describe_session(&state).can_tare);
         state.tare_allowed = true;
-        assert!(describe(Connection::Session(&state), None).can_tare);
+        assert!(describe(Connection::Session(&state), false).can_tare);
         for connection in [
             Connection::None,
             Connection::Connecting {
@@ -564,7 +590,7 @@ mod tests {
             },
             Connection::Broken(&state),
         ] {
-            assert!(!describe(connection, state.arm).can_tare, "{connection:?}");
+            assert!(!describe(connection, true).can_tare, "{connection:?}");
         }
         state.phase = Phase::Closing(DisconnectReason::Requested);
         assert!(!describe_session(&state).can_tare);
@@ -620,8 +646,8 @@ mod tests {
     }
 
     #[test]
-    fn start_needs_a_correct_arm_in_the_field() {
-        let screen = describe(Connection::Session(&ready()), None);
+    fn start_needs_a_correct_arm_and_gear_in_the_window() {
+        let screen = describe(Connection::Session(&ready()), false);
         assert!(!screen.can_start);
     }
 
@@ -635,6 +661,7 @@ mod tests {
         assert_eq!(screen.status, message(Tone::Good, "Pomiar 1 trwa"));
         assert!(screen.can_stop && !screen.can_start);
         assert_eq!(screen.locked_arm.as_deref(), Some("0,5"));
+        assert_eq!(screen.locked_gear.as_deref(), Some("6. bieg, 14/52"));
         assert_eq!(screen.measurements[0].saved.text, "trwa");
         assert_eq!(screen.maxima.unwrap().title, "Pomiar 1, trwa");
         // A missing reading does not take the Stop away.
@@ -661,7 +688,7 @@ mod tests {
         assert_eq!((shown.now.as_str(), shown.last), ("–", last));
         // Nobody measures any more after an error of the thread.
         state.torque = indication(Some(20.1));
-        let shown = describe(Connection::Broken(&state), state.arm).torque;
+        let shown = describe(Connection::Broken(&state), true).torque;
         assert_eq!(shown.now, "–");
     }
 
@@ -680,6 +707,8 @@ mod tests {
         state.storage.saved_measurements = 1;
         let screen = describe_session(&state);
         let first = &screen.measurements[0];
+        assert_eq!(first.settings, "6. bieg, 14/52, ramię 0,5 m");
+        assert_eq!(screen.settings.as_deref(), Some("6. bieg, ramię 0,5 m"));
         assert_eq!(first.torque, "19,61 N·m przy 6000 RPM");
         assert_eq!(first.power, "24,43 KM przy 10000,5 RPM");
         assert_eq!(first.saved, message(Tone::Good, "zapisany"));
@@ -715,7 +744,7 @@ mod tests {
             broken: true,
         };
         for connection in [Connection::Broken(&state), connecting] {
-            let screen = describe(connection, state.arm);
+            let screen = describe(connection, true);
             let title = "Pomiar 2, przerwany: błąd programu";
             assert_eq!(screen.maxima.unwrap().title, title);
             assert_eq!(screen.measurements[0].saved.text, "zapisany");
@@ -735,7 +764,7 @@ mod tests {
         assert_eq!(describe_unsaved(&state, false), None);
 
         state.storage.failed = true;
-        let shown = describe(Connection::Broken(&state), state.arm).storage;
+        let shown = describe(Connection::Broken(&state), true).storage;
         let text = "BŁĄD ZAPISU. W pliku dane do 41,0 s";
         assert_eq!(shown, Some(message(Tone::Error, text)));
         assert_eq!(
@@ -744,7 +773,7 @@ mod tests {
         );
 
         state.storage.has_file = false;
-        let shown = describe(Connection::Broken(&state), state.arm).storage;
+        let shown = describe(Connection::Broken(&state), true).storage;
         assert_eq!(shown, Some(message(Tone::Error, "BEZ ZAPISU")));
         assert_eq!(question(&state), format!("{lost} Pliku sesji nie ma."));
 
@@ -765,7 +794,7 @@ mod tests {
         state.storage.saved_measurements = 1;
         state.storage.saved_until = Duration::from_millis(40_500);
         let saved = |state: &SessionState| {
-            let rows = describe(Connection::Broken(state), state.arm).measurements;
+            let rows = describe(Connection::Broken(state), true).measurements;
             rows.into_iter().map(|row| row.saved).collect::<Vec<_>>()
         };
         let question = |state: &SessionState| describe_unsaved(state, true).unwrap();
@@ -1010,7 +1039,7 @@ mod tests {
             assert_eq!(screen.can_connect, possible, "{phase:?}");
             assert_eq!(screen.can_start, phase == Phase::Connected, "{phase:?}");
         }
-        assert!(describe(Connection::None, None).can_connect);
+        assert!(describe(Connection::None, false).can_connect);
         // The previous results stay visible during another attempt.
         state.measurements = vec![measurement(1, MeasurementStatus::Stopped)];
         let screen = describe(
@@ -1018,7 +1047,7 @@ mod tests {
                 previous: Some(&state),
                 broken: false,
             },
-            None,
+            false,
         );
         assert!(!screen.can_connect && !screen.can_disconnect);
         assert_eq!(screen.measurements.len(), 1);

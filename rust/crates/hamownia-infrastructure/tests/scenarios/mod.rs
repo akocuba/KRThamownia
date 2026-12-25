@@ -1,7 +1,9 @@
 //! Synthetic sessions. Frames are written by hand from docs/protocol.md, the
 //! division into chunks and the disturbances belong to each scenario.
 
-use hamownia_core::{DeviceCommand, DisconnectReason, MeasurementError, Meters, Session};
+use hamownia_core::{
+    DeviceCommand, DisconnectReason, Drivetrain, GearRatio, MeasurementError, Meters, Session,
+};
 use hamownia_infrastructure::recording::{MemoryStore, Recording};
 use hamownia_infrastructure::session_file::{
     ApplicationInfo, Entry, MeasurementResult, Request, SessionFileError, SessionInfo,
@@ -98,6 +100,11 @@ pub fn unclosed() -> Result<Scenario, MeasurementError> {
     Ok(run)
 }
 
+/// The ratio 1, with which the torque on the engine is the one on the pump.
+pub fn direct() -> Result<Drivetrain, MeasurementError> {
+    GearRatio::new(1.0).map(Drivetrain::from_ratio)
+}
+
 impl Scenario {
     pub fn with_arm(name: &'static str, arm: f64) -> Result<Self, MeasurementError> {
         let mut scenario = Self {
@@ -105,6 +112,7 @@ impl Scenario {
             recording: Recording::new(MemoryStore::default()),
         };
         scenario.request(10, Request::SetArm(Meters::new(arm)?));
+        scenario.request(10, Request::SetDrivetrain(direct()?));
         Ok(scenario)
     }
 

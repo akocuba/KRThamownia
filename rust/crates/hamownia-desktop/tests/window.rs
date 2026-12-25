@@ -181,6 +181,12 @@ impl Window {
         self.draw(Vec::new());
     }
 
+    fn choose_sixth_gear(&mut self) {
+        self.click("Wybierz bieg");
+        self.click("6. bieg, przełożenie 13,576");
+        assert!(self.shows("6. bieg, 14/52"));
+    }
+
     fn press(&mut self, key: Key) {
         for pressed in [true, false] {
             self.draw(vec![Event::Key {
@@ -243,9 +249,16 @@ fn two_measurements_are_made_with_buttons_and_keys() {
 
     window.type_arm("0,5");
     assert!(!window.shows("Podaj ramię"));
+    // Neither does the arm alone.
+    window.press(Key::F5);
+    window.click("Start (F5)");
+    thread::sleep(Duration::from_millis(100));
+    window.draw(Vec::new());
+    assert!(window.shows("Gotowy") && !window.shows("Pomiar 1"));
+    window.choose_sixth_gear();
     window.click("Start (F5)");
     window.wait_for("Pomiar 1 trwa");
-    window.wait_for("4,90 N·m przy 3000 RPM");
+    window.wait_for("0,36 N·m przy 3000 RPM");
     window.press(Key::F8);
     window.wait_for("Pomiar 1, zakończony");
     window.press(Key::F5);
@@ -295,6 +308,7 @@ fn start_right_after_typing_the_arm_records_no_rejected_request() {
         let mut window = Window::new(name, [1280.0, 720.0], false);
         window.click("Połącz");
         window.wait_for("Gotowy");
+        window.choose_sixth_gear();
         for (number, arm) in [(1, "0,5"), (2, "5")] {
             // The second length is 0,55 or 5,05, depending on the cursor.
             window.type_arm(arm);
@@ -321,7 +335,7 @@ fn start_right_after_typing_the_arm_records_no_rejected_request() {
             requests.iter().all(|(_, rejection)| rejection.is_none()),
             "{name}: {requests:?}"
         );
-        assert_eq!(requests.len(), 6, "{name}: {requests:?}");
+        assert_eq!(requests.len(), 7, "{name}: {requests:?}");
     }
 }
 
@@ -347,8 +361,9 @@ fn check_layout(name: &str, size: [f32; 2]) {
     window.click("Połącz");
     window.wait_for("Gotowy");
     window.type_arm("0,5");
+    window.choose_sixth_gear();
     window.press(Key::F5);
-    window.wait_for("4,90 N·m przy 3000 RPM");
+    window.wait_for("0,36 N·m przy 3000 RPM");
     // A panel takes the size of its new contents in the next pass.
     window.draw(Vec::new());
     window.draw(Vec::new());

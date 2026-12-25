@@ -8,4 +8,4 @@ Dzielenie przy wyświetlaniu byłoby mniejszą zmianą, ale każde miejsce pokaz
 
 ## Konsekwencje
 
-Wynik wymaga znajomości biegu. Stanowisko nie mierzy obrotów pompy, więc program nie wykryje złego biegu. Straty w skrzyni i łańcuchu pomijamy, bo nikt ich nie zmierzył, dlatego prawdziwa moc na wale jest większa od podanej. Zęby skrzyni pochodzą z karty homologacyjnej i wymagają potwierdzenia na stanowisku. Dawne pliki zachowują [wynik pierwotny](0005-wynik-pierwotny.md), a moc z podanym biegiem jest osobnym przeliczeniem.
+Wynik wymaga znajomości biegu, dlatego nowe pomiary nie zaczną się bez niego. Bieg, zęby łańcucha i samo przełożenie zapisujemy przy każdym pomiarze. Stanowisko nie mierzy obrotów pompy, więc program nie wykryje złego biegu. Straty w skrzyni i łańcuchu pomijamy, bo nikt ich nie zmierzył, dlatego prawdziwa moc na wale jest większa od podanej. Zęby skrzyni pochodzą z karty homologacyjnej i wymagają potwierdzenia na stanowisku. Dawne pliki zachowują [wynik pierwotny](0005-wynik-pierwotny.md), a moc z podanym biegiem jest osobnym przeliczeniem.

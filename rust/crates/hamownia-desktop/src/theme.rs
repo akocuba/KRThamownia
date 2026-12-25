@@ -250,7 +250,7 @@ impl Places {
             header.clone(),
         );
 
-        let footer = Rect::from_min_max(pos2(area.left(), area.bottom() - 4.4 * u), area.max);
+        let footer = Rect::from_min_max(pos2(area.left(), area.bottom() - 5.0 * u), area.max);
         let (top, bottom) = (header.end() + 1.2 * u, footer.top() - 1.1 * u);
         let plate = (bottom - top - 2.0 * u) / 3.0;
         let plates = [0.0, 1.0, 2.0].map(|number| {

@@ -41,21 +41,23 @@ Nagrywanie surowych danych (hamownia-cli, Rust)
     hamownia-cli devices
     hamownia-cli probe COM3
     hamownia-cli record COM3 nagranie.krt --duration 60
-    hamownia-cli record COM3 pomiar.krt --arm 0.5 --duration 60
+    hamownia-cli record COM3 pomiar.krt --arm 0.5 --gear 6 --duration 60
     hamownia-cli replay nagranie.krt
-    hamownia-cli replay pomiar.krt --gear 6
+    hamownia-cli replay dawny-pomiar.krt --gear 6
     hamownia-cli recover nagranie.krt kopia.krt
   Odciąż tensometr przed probe i record, bo połączenie zwykle uruchamia tarę.
   Obciąż dopiero po komunikacie "Można obciążyć". Enter kończy nagranie.
   Nowy szkic przysyła też surowe dane czujników. Podsumowanie podaje ich liczbę
   i straty ("Surowe dane").
-  --arm wykonuje jeden pomiar z ramieniem w metrach. Start następuje sam po
+  --arm z --gear wykonuje jeden pomiar z ramieniem w metrach i podanym biegiem.
+  Łańcuch inny niż 14/52 podaj przez --chain, np. --chain 15/52. Start następuje sam po
   tarze, a czas liczy się od Startu. Wymaga formatu z polem STATE.
   Ctrl+C przerywa je bez zamknięcia pliku. Jeśli replay zgłosi potrzebę
   odzyskania, użyj recover. Nie usuwaj wtedy pliku nagranie.krt-journal.
 
 Program z oknem (hamownia-desktop, Rust)
   Budowanie jak wyżej. Program: rust\target\release\hamownia-desktop.exe
+  Przed Startem podaj ramię i wybierz bieg, na którym pracuje silnik.
   Bez płytki, z portami próbnymi (w katalogu rust):
     cargo run --locked -p hamownia-desktop --example test_window
 

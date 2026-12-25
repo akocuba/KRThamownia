@@ -1,9 +1,10 @@
 use crate::device::microseconds;
+use crate::drivetrain::DrivetrainReport;
 use crate::recalculation::{self, Recalculation};
 use hamownia_core::{
-    ALGORITHM_VERSION, ByteRange, DeviceCommand, DisconnectReason, FrameDecision, LoadStatus,
-    MIN_SAMPLE_RPM, Measurement, MeasurementError, MeasurementStatus, Rejection, Sample,
-    SkippedCounts, StreamCounts,
+    ByteRange, DeviceCommand, DisconnectReason, FrameDecision, LoadStatus, MIN_SAMPLE_RPM,
+    Measurement, MeasurementError, MeasurementStatus, Rejection, Sample, SkippedCounts,
+    StreamCounts,
 };
 use hamownia_infrastructure::arduino_protocol::{Field, FrameError, Message};
 use hamownia_infrastructure::raw_stream::{RawCounts, RawLine};
@@ -16,7 +17,7 @@ use serde_json::{Value, json};
 use std::time::Duration;
 
 /// Increase it only for changes incompatible with existing readers.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// Units are part of field names. Times are whole microseconds.
 #[derive(Serialize)]
@@ -83,6 +84,8 @@ struct RejectedRequest {
     request: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     arm_m: Option<f64>,
+    #[serde(flatten)]
+    drivetrain: Option<DrivetrainReport>,
     reason: &'static str,
 }
 
@@ -135,6 +138,8 @@ struct MeasurementReport {
     number: usize,
     status: &'static str,
     arm_m: f64,
+    #[serde(flatten)]
+    drivetrain: DrivetrainReport,
     started_at_us: u128,
     ended_at_us: Option<u128>,
     sample_count: usize,
@@ -188,6 +193,9 @@ struct SampleReport {
     rpm: f64,
     load_g: f64,
     force_n: f64,
+    pump_torque_nm: f64,
+    /// On the engine shaft. Without a gear ratio the same as on the pump, and
+    /// the power is then too high.
     torque_nm: f64,
     power_km: f64,
     device_ms: u32,
@@ -282,7 +290,7 @@ pub fn render(
             unfinished_line: replay.unfinished_line().map(bytes),
         },
         replay: Comparison {
-            algorithm_version: ALGORITHM_VERSION,
+            algorithm_version: replay.algorithm(),
             min_sample_rpm: MIN_SAMPLE_RPM.value(),
             mismatches: replay.mismatches().iter().map(difference).collect(),
         },
@@ -318,6 +326,7 @@ fn measurement_report(
         number: measurement.number(),
         status: status_code(measurement.status()),
         arm_m: measurement.arm().value(),
+        drivetrain: measurement.drivetrain().into(),
         started_at_us: measurement.started_at().as_micros(),
         ended_at_us: measurement.ended_at().as_ref().map(Duration::as_micros),
         sample_count: measurement.samples().len(),
@@ -334,9 +343,17 @@ fn measurement_report(
 /// `saved` is `None` when the program does not know.
 pub fn recorded_measurement(measurement: &Measurement, saved: Option<bool>) -> Value {
     let sample = |sample: Option<&Sample>| sample.map(|sample| original_sample(sample.into()));
+    let DrivetrainReport {
+        gear,
+        chain,
+        gear_ratio,
+    } = measurement.drivetrain().into();
     json!({
         "status": status_code(measurement.status()),
         "arm_m": measurement.arm().value(),
+        "gear": gear,
+        "chain": chain,
+        "gear_ratio": gear_ratio,
         "started_at_us": microseconds(measurement.started_at()),
         "ended_at_us": measurement.ended_at().map(microseconds),
         "sample_count": measurement.samples().len(),
@@ -393,6 +410,7 @@ fn sample_report(sample: &Sample, replay: &Replay) -> SampleReport {
         rpm: sample.reading.rpm.value(),
         load_g: calculation.load.value(),
         force_n: calculation.force.newtons(),
+        pump_torque_nm: calculation.pump_torque.newton_meters(),
         torque_nm: calculation.torque.newton_meters(),
         power_km: calculation.power.metric_horsepower(),
         device_ms: sample.device_ms,
@@ -516,6 +534,16 @@ fn difference(mismatch: &Mismatch) -> Difference {
             json!(recorded.map(|arm| arm.value())),
             json!(replayed.map(|arm| arm.value())),
         ),
+        Mismatch::StartDrivetrain {
+            entry,
+            recorded,
+            replayed,
+        } => (
+            "start_drivetrain",
+            Some(entry),
+            json!(DrivetrainReport::from(recorded)),
+            json!(DrivetrainReport::from(replayed)),
+        ),
         Mismatch::StartThreshold {
             entry,
             recorded,
@@ -558,8 +586,13 @@ fn rejected_requests(recorded: &RecordedSession) -> Vec<RejectedRequest> {
             else {
                 return None;
             };
+            let drivetrain = match request {
+                Request::SetDrivetrain(drivetrain) => Some(Some(*drivetrain).into()),
+                _ => None,
+            };
             let (request, arm_m) = match request {
                 Request::SetArm(arm) => ("set_arm", Some(arm.value())),
+                Request::SetDrivetrain(_) => ("set_drivetrain", None),
                 Request::Start(_) => ("start", None),
                 Request::Stop => ("stop", None),
                 Request::Tare => ("tare", None),
@@ -570,6 +603,7 @@ fn rejected_requests(recorded: &RecordedSession) -> Vec<RejectedRequest> {
                 at_us: entry.at.as_micros(),
                 request,
                 arm_m,
+                drivetrain,
                 reason: rejection_code(*rejection),
             })
         })
@@ -630,6 +664,7 @@ fn rejection_code(rejection: Rejection) -> &'static str {
         Rejection::MeasurementActive => "measurement_active",
         Rejection::NoActiveMeasurement => "no_active_measurement",
         Rejection::ArmNotSet => "arm_not_set",
+        Rejection::DrivetrainNotSet => "drivetrain_not_set",
         Rejection::AwaitingConfirmation => "awaiting_confirmation",
         Rejection::NoFreshReading => "no_fresh_reading",
         Rejection::ReadingTooOld => "reading_too_old",

@@ -1,6 +1,7 @@
 use crate::arm;
 use crate::chart::Chart;
 use crate::comparison::{Choice, Comparison};
+use crate::gear::{GearChoice, mark_wrong};
 use crate::link::{Attempt, CreateFile, Link, Progress};
 use crate::paint::{self, Button, announce, fit, put};
 use crate::screen::{
@@ -20,7 +21,7 @@ use eframe::egui::{
     self, Align, Align2, Color32, ComboBox, Context, Frame, Id, Key, Layout, Modal, Popup, Rect,
     RichText, Stroke, TextEdit, Ui, UiBuilder, ViewportCommand, WidgetInfo, pos2, vec2,
 };
-use hamownia_core::Meters;
+use hamownia_core::{Drivetrain, Meters};
 use hamownia_infrastructure::live::{OperatorRequest, SessionState};
 use hamownia_infrastructure::serial::{PortDescription, Ports};
 use hamownia_infrastructure::settings::{
@@ -73,6 +74,7 @@ pub struct App<P> {
     arm_text: String,
     /// The arm is from the previous run. Nobody has changed or used it yet.
     is_arm_remembered: bool,
+    gear: GearChoice,
     attempt: Option<Attempt>,
     link: Option<Link>,
     /// The measurement to compare with.
@@ -89,12 +91,13 @@ pub struct App<P> {
     /// When Connect or Disconnect was last used, in the time of the window.
     connection_clicked_at: f64,
     closing: Closing,
-    /// As they will be saved. The port and the arm are not what the fields show,
-    /// but what has worked.
+    /// As they will be saved. The port, the arm and the gear are not what the
+    /// fields show, but what has worked.
     settings: Settings,
     /// `None` after the end of the program.
     saver: Option<SettingsSaver>,
-    /// Measurements of the current session whose arm is already remembered.
+    /// Measurements of the current session whose arm and gear are already
+    /// remembered.
     remembered_starts: usize,
 }
 
@@ -128,6 +131,7 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
             wanted_port: settings.port.clone(),
             arm_text: (settings.arm).map_or_else(String::new, |arm| decimal(arm.value())),
             is_arm_remembered: settings.arm.is_some(),
+            gear: GearChoice::new(settings.gear),
             attempt: None,
             link: None,
             choice: Choice::default(),
@@ -168,7 +172,8 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
         }
         // Asked before drawing, in which Escape closes an open list.
         let has_open_list = Popup::is_any_open(ui.ctx());
-        // The field for the arm comes before every Start, which uses its text.
+        // The fields for the arm and the gear come before every Start, which uses
+        // their contents.
         let screen = self.describe();
         self.draw_footer(ui, &places, &screen);
         let screen = self.describe();
@@ -220,7 +225,7 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
                 self.settings.port.clone_from(&self.port);
                 self.save_settings();
                 if self.closing == Closing::NotRequested {
-                    self.apply_arm();
+                    self.apply_settings();
                 } else {
                     self.send(OperatorRequest::Disconnect);
                 }
@@ -241,12 +246,12 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
                 }
             }
         }
-        self.remember_arm();
+        self.remember_start();
     }
 
-    /// Only an accepted Start confirms the arm. The list of measurements tells
+    /// Only an accepted Start confirms the arm and the gear. The list of measurements tells
     /// about it also when Stop came before this pass of the window.
-    fn remember_arm(&mut self) {
+    fn remember_start(&mut self) {
         let measurements = (self.link.as_ref()).map_or(&[][..], |link| &link.state().measurements);
         if measurements.len() == self.remembered_starts {
             return;
@@ -254,7 +259,9 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
         self.remembered_starts = measurements.len();
         if let Some(last) = measurements.last() {
             self.settings.arm = Some(last.arm);
+            self.settings.gear = last.drivetrain.and_then(Drivetrain::selection);
             self.is_arm_remembered = false;
+            self.gear.confirm();
             self.save_settings();
         }
     }
@@ -337,7 +344,8 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
             Some(state) if self.broken => Connection::Broken(state),
             Some(state) => Connection::Session(state),
         };
-        describe(connection, self.typed_arm())
+        let has_settings = self.typed_arm().is_some() && self.gear.drivetrain().is_some();
+        describe(connection, has_settings)
     }
 
     fn typed_arm(&self) -> Option<Meters> {
@@ -495,7 +503,7 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
         }
     }
 
-    /// The controls of the connection, the arm and the state of the saving.
+    /// The controls of the connection, the arm, the gear and the state of the saving.
     fn draw_footer(&mut self, ui: &mut Ui, places: &Places, screen: &Screen) {
         let (place, u) = (places.footer, places.unit);
         let row = Rect::from_min_size(place.min, vec2(place.width(), 2.6 * u));
@@ -506,9 +514,17 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
             ui.spacing_mut().item_spacing.x = 0.8 * u;
             self.draw_ports(ui, u, screen);
             ui.add_space(1.4 * u);
-            self.draw_arm(ui, u, screen)
+            let arm = self.draw_arm(ui, u, screen);
+            // Room for what stands below the arm.
+            ui.add_space(2.2 * u);
+            let locked = screen.locked_gear.as_deref();
+            let (gear, is_changed) = self.gear.draw(ui, u, locked);
+            if is_changed {
+                self.apply_gear();
+            }
+            (arm, gear)
         });
-        let arm = controls.inner;
+        let (arm, gear) = controls.inner;
         // What is wrong with a field stands below it.
         let mut explain = |text: &str, color: Color32, from: f32, to: f32| {
             let galley = fit(ui.painter(), text, &narrow(1.3 * u), color, to - from);
@@ -523,13 +539,24 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
         if let Some(text) = self.describe_port_problem() {
             explain(&text, RED_TEXT, place.left(), arm.left() - u);
         }
-        let storage_left = arm.right() + 3.0 * u;
-        if self.typed_arm().is_none() && screen.locked_arm.is_none() {
-            let text = "Podaj ramię w metrach, np. 0,5";
-            explain(text, RED_TEXT, arm.left(), storage_left - 0.8 * u);
-        } else if self.is_arm_remembered {
-            let text = "Wartość z poprzedniego razu";
-            explain(text, YELLOW, arm.left(), storage_left - 0.8 * u);
+        let storage_left = gear.right() + 3.0 * u;
+        let is_locked = screen.locked_arm.is_some();
+        let wrong_arm = (self.typed_arm().is_none()).then_some("Podaj ramię w metrach, np. 0,5");
+        for (place, wrong, is_remembered, end) in [
+            (arm, wrong_arm, self.is_arm_remembered, gear.left()),
+            (
+                gear,
+                self.gear.problem(),
+                self.gear.is_remembered(),
+                storage_left,
+            ),
+        ] {
+            if let Some(text) = wrong.filter(|_| !is_locked) {
+                explain(text, RED_TEXT, place.left(), end - 0.8 * u);
+            } else if is_remembered {
+                let text = "Wartość z poprzedniego razu";
+                explain(text, YELLOW, place.left(), end - 0.8 * u);
+            }
         }
         let place = Rect::from_min_max(pos2(storage_left, place.top()), place.max);
         let file = self.link.as_ref().and_then(Link::file);
@@ -545,7 +572,7 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
             return Some(format!("Portu {missing} nie ma na liście. Wybierz port"));
         }
         let failed = self.saver.as_ref().is_some_and(SettingsSaver::has_failed);
-        failed.then(|| "Nie zapisano ustawień. Następnym razem sprawdź ramię".to_owned())
+        failed.then(|| "Nie zapisano ustawień. Następnym razem sprawdź ramię i bieg".to_owned())
     }
 
     fn draw_ports(&mut self, ui: &mut Ui, u: f32, screen: &Screen) {
@@ -608,11 +635,7 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
         let mut locked = screen.locked_arm.clone();
         let enabled = locked.is_none();
         if enabled && !correct {
-            let border = Stroke::new(0.15 * u, RED_TEXT);
-            let widgets = &mut ui.visuals_mut().widgets;
-            widgets.inactive.bg_stroke = border;
-            widgets.hovered.bg_stroke = border;
-            ui.visuals_mut().selection.stroke = border;
+            mark_wrong(ui, u);
         }
         let field = TextEdit::singleline(locked.as_mut().unwrap_or(&mut self.arm_text))
             .id(Id::unique("arm"))
@@ -656,6 +679,11 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
         self.attempt = Some(Attempt::start(ports, port, create_file));
     }
 
+    fn apply_settings(&mut self) {
+        self.apply_arm();
+        self.apply_gear();
+    }
+
     /// Without a correct length in the field the previous one stays in force,
     /// but no measurement can start.
     fn apply_arm(&mut self) {
@@ -668,8 +696,20 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
         }
     }
 
+    /// Like the arm.
+    fn apply_gear(&mut self) {
+        let Some(drivetrain) = self.gear.drivetrain() else {
+            return;
+        };
+        let applied = self.link.as_ref().and_then(|link| link.state().drivetrain);
+        let is_open = self.link.as_ref().is_some_and(|link| !link.is_closed());
+        if is_open && applied != Some(drivetrain) {
+            self.send(OperatorRequest::SetDrivetrain(drivetrain));
+        }
+    }
+
     fn start(&mut self) {
-        self.apply_arm();
+        self.apply_settings();
         self.send(OperatorRequest::Start);
     }
 
@@ -695,8 +735,10 @@ impl<P: Ports + Send + Sync + 'static> eframe::App for App<P> {
 
 fn describe_unread(unread: Unread) -> String {
     let text = match unread {
-        Unread::Everything => "Nie odczytano ustawień z poprzedniego razu. Podaj ramię",
+        Unread::Everything => "Nie odczytano ustawień z poprzedniego razu. Podaj je",
         Unread::Arm => "Nie odczytano ramienia z poprzedniego razu. Podaj je",
+        Unread::Gear => "Nie odczytano biegu z poprzedniego razu. Wybierz go",
+        Unread::ArmAndGear => "Nie odczytano ramienia i biegu z poprzedniego razu",
         Unread::Other => "Nie odczytano części ustawień. Sprawdź port i wykres",
     };
     text.to_owned()
@@ -831,7 +873,7 @@ mod tests {
     use crate::theme::{SMALLEST_WINDOW, windows_font};
     use eframe::egui::{Pos2, Shape};
     use egui_kittest::Harness;
-    use hamownia_core::MeasurementStatus;
+    use hamownia_core::{Chain, Gear, MeasurementStatus};
     use hamownia_infrastructure::live::MeasurementSummary;
     use hamownia_infrastructure::serial::{DevicePort, PortError};
     use hamownia_infrastructure::session_file::PortInfo;
@@ -853,6 +895,7 @@ mod tests {
         let interrupted = |number| MeasurementSummary {
             number,
             arm: Meters::new(0.5).unwrap(),
+            drivetrain: None,
             status: MeasurementStatus::DeviceRestarted,
             samples: 1,
             max_torque: None,
@@ -931,17 +974,25 @@ mod tests {
     fn notes_of_the_settings_are_whole_and_cover_nothing() {
         let everything = [
             "Portu COM10 nie ma na liście. Wybierz port",
-            "Nie zapisano ustawień. Następnym razem sprawdź ramię",
+            "Nie zapisano ustawień. Następnym razem sprawdź ramię i bieg",
         ];
         for font in [windows_font(), None] {
             for size in [SMALLEST_WINDOW, [1280.0, 720.0], [1024.0, 768.0]] {
                 for (note, unread) in everything.into_iter().flat_map(|note| {
-                    [Unread::Everything, Unread::Arm, Unread::Other].map(|unread| (note, unread))
+                    [
+                        Unread::Everything,
+                        Unread::Arm,
+                        Unread::Gear,
+                        Unread::ArmAndGear,
+                        Unread::Other,
+                    ]
+                    .map(|unread| (note, unread))
                 }) {
                     // Nothing can be written below a file.
                     let file = std::env::current_exe().unwrap().join("settings.toml");
                     let mut settings = SettingsFile::open(file);
                     settings.settings.arm = Meters::new(0.525).ok();
+                    settings.settings.gear = Gear::new(6).ok().zip(Some(Chain::default()));
                     settings.unread = Some(unread);
                     if note == everything[0] {
                         settings.settings.port = Some("COM10".to_owned());
@@ -985,7 +1036,9 @@ mod tests {
                         places.push(place);
                         shown += text.galley.text();
                     }
-                    for text in [note, "Wartość z poprzedniego razu", failure] {
+                    let remembered = "Wartość z poprzedniego razu";
+                    assert_eq!(shown.matches(remembered).count(), 2, "{shown}");
+                    for text in [note, "6. bieg, 14/52", failure] {
                         assert!(shown.contains(text), "{font:?} {size:?} {text}: {shown}");
                     }
                 }

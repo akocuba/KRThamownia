@@ -5,11 +5,11 @@
 mod common;
 
 use common::TestDirectory;
-use hamownia_core::{DisconnectReason, MeasurementStatus, Meters};
+use hamownia_core::{Chain, DisconnectReason, Drivetrain, Gear, MeasurementStatus, Meters};
 use hamownia_infrastructure::live::{
-    FailedRequest, NotReady, Notice, OperatorRequest, Phase, ProbeResult, QUEUE_CAPACITY,
-    RecordingEnd, RecordingOptions, RecordingReport, SessionState, SharedState, Storage, control,
-    probe, record,
+    FailedRequest, MeasurementSettings, NotReady, Notice, OperatorRequest, Phase, ProbeResult,
+    QUEUE_CAPACITY, RecordingEnd, RecordingOptions, RecordingReport, SessionState, SharedState,
+    Storage, control, probe, record,
 };
 use hamownia_infrastructure::raw_stream::RawCounts;
 use hamownia_infrastructure::recording::{MemoryStore, Recording};
@@ -142,14 +142,17 @@ struct Recorded {
     notices: Vec<(u64, Notice)>,
 }
 
-/// `record --arm 0.60`
+/// `record --arm 0.60 --gear 6`
 fn record_measurement(stream: &Stream, seconds: u64) -> Recorded {
     let clock = Cell::new(Duration::ZERO);
     let mut recording = Recording::new(MemoryStore::default());
     let mut notices = Vec::new();
     let options = RecordingOptions {
         duration: Some(Duration::from_secs(seconds)),
-        arm: Some(Meters::new(0.6).unwrap()),
+        measurement: Some(MeasurementSettings {
+            arm: Meters::new(0.6).unwrap(),
+            drivetrain: sixth_gear(),
+        }),
         tare: false,
     };
     let report = record(
@@ -224,6 +227,10 @@ fn operate(
     (history, read_session(&path).unwrap())
 }
 
+fn sixth_gear() -> Drivetrain {
+    Drivetrain::from_gear(Gear::new(6).unwrap(), Chain::default())
+}
+
 fn set_arm() -> OperatorRequest {
     OperatorRequest::SetArm(Meters::new(0.6).unwrap())
 }
@@ -264,6 +271,7 @@ fn recorded_sketch_output_agrees_with_what_the_sketch_sent() {
         // The whole stream, with a file and a window.
         let requests = [
             (0, set_arm()),
+            (0, OperatorRequest::SetDrivetrain(sixth_gear())),
             (2700, OperatorRequest::Start),
             (4900, OperatorRequest::Stop),
             (5100, OperatorRequest::Disconnect),
@@ -378,6 +386,7 @@ fn raw_data_alone_never_allows_a_start() {
 
     let requests = [
         (0, set_arm()),
+        (0, OperatorRequest::SetDrivetrain(sixth_gear())),
         (5000, OperatorRequest::Start),
         (12_000, OperatorRequest::Disconnect),
     ];
@@ -403,6 +412,7 @@ fn start_is_rejected_when_only_raw_data_still_comes() {
     let stream = Stream::regular((1000, 3000), (0, 8000));
     let requests = [
         (0, set_arm()),
+        (0, OperatorRequest::SetDrivetrain(sixth_gear())),
         // The last frame is still fresh, then no longer.
         (3500, OperatorRequest::Start),
         (3600, OperatorRequest::Stop),
@@ -439,6 +449,7 @@ fn missing_frames_in_a_measurement_are_noticed_despite_raw_data() {
 
     let requests = [
         (0, set_arm()),
+        (0, OperatorRequest::SetDrivetrain(sixth_gear())),
         (1300, OperatorRequest::Start),
         (8500, OperatorRequest::Disconnect),
     ];

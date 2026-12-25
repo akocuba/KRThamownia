@@ -130,6 +130,31 @@ impl Failure {
         }
     }
 
+    /// Without it the power would be too high by an unknown gear ratio.
+    pub fn missing_gear() -> Self {
+        Self::missing_argument(
+            "--gear",
+            "pomiar z --arm wymaga biegu. Podaj też bieg, np. --arm 0.60 --gear 6",
+        )
+    }
+
+    pub fn missing_arm() -> Self {
+        Self::missing_argument(
+            "--arm",
+            "bieg i przełożenie dotyczą pomiaru. Podaj też ramię, np. --arm 0.60 --gear 6",
+        )
+    }
+
+    fn missing_argument(argument: &str, message: &str) -> Self {
+        Self {
+            exit_code: 2,
+            code: "invalid_arguments",
+            message: message.to_owned(),
+            context: json!({ "argument": argument }),
+            report: None,
+        }
+    }
+
     /// Only an absurdly small ratio exceeds the range of numbers.
     pub fn unusable_ratio() -> Self {
         Self {
@@ -200,5 +225,6 @@ fn describe(problem: EntryProblem) -> &'static str {
         EntryProblem::UnsupportedTime => "nieobsługiwana wartość czasu",
         EntryProblem::NumberGap => "brakuje wcześniejszego zdarzenia",
         EntryProblem::InvalidValues => "nieprawidłowe wartości",
+        EntryProblem::MissingRatio => "pomiar bez zapisanego przełożenia, więc moc jest nieznana",
     }
 }

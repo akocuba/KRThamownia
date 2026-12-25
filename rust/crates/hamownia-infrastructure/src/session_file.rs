@@ -23,8 +23,11 @@ pub use writer::SessionWriter;
 
 /// "HKRT" in ASCII. Tells a session file from other SQLite databases.
 const APPLICATION_ID: i64 = 0x484B_5254;
-/// Schema 1 differs only by the missing tables with results.
-const SCHEMA_VERSION: i64 = 2;
+/// Schema 1 has no tables with results. Schemas 1 and 2 have no gear ratio, and
+/// their sessions followed algorithm 1.
+const SCHEMA_VERSION: i64 = 3;
+/// The first schema in which every measurement has a gear ratio.
+const SCHEMA_WITH_RATIO: i64 = 3;
 
 #[derive(Debug)]
 pub enum SessionFileError {

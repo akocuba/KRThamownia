@@ -4,8 +4,13 @@
 mod common;
 
 use common::TestDirectory;
-use hamownia_core::{DeviceCommand, DisconnectReason, MeasurementStatus, Meters, Rejection};
-use hamownia_infrastructure::live::OperatorRequest::{Disconnect, SetArm, Start, Stop, Tare};
+use hamownia_core::{
+    Chain, DeviceCommand, DisconnectReason, Drivetrain, Gear, GearRatio, MeasurementStatus, Meters,
+    Rejection,
+};
+use hamownia_infrastructure::live::OperatorRequest::{
+    Disconnect, SetArm, SetDrivetrain, Start, Stop, Tare,
+};
 use hamownia_infrastructure::live::{
     BatchWriter, CurvePoint, FailedRequest, Indication, NotReady, OperatorRequest, Phase,
     QUEUE_CAPACITY, RequestedTare, SessionState, SharedState, Storage, StorageFailure, control,
@@ -35,6 +40,11 @@ fn ms(value: u64) -> Duration {
 
 fn meters(value: f64) -> Meters {
     Meters::new(value).unwrap()
+}
+
+/// The ratio 1, with which the torque on the engine is the one on the pump.
+fn direct() -> Drivetrain {
+    Drivetrain::from_ratio(GearRatio::new(1.0).unwrap())
 }
 
 fn frame(sequence: u32, state: &str, rpm: f64, load: f64) -> Vec<u8> {
@@ -290,6 +300,7 @@ fn two_measurements_in_one_file_agree_with_the_replay() {
         storage,
         &[
             (0, SetArm(meters(0.5))),
+            (0, SetDrivetrain(direct())),
             (1200, Start),
             (2000, Stop),
             (2200, SetArm(meters(0.6))),
@@ -374,6 +385,7 @@ fn quick_next_start_keeps_the_whole_previous_curve() {
     // All of the last requests come in one pass, before any new state.
     let mut requests = [
         (0, SetArm(meters(0.5))),
+        (0, SetDrivetrain(direct())),
         (1200, Start),
         (2000, Stop),
         (2000, Start),
@@ -431,6 +443,7 @@ fn next_start_clears_the_curve_and_keeps_the_previous_result() {
         .chunk(2000, ok(5, 3000.0, -1000.0));
     let requests = [
         (0, SetArm(meters(0.5))),
+        (0, SetDrivetrain(direct())),
         (1200, Start),
         (1600, Stop),
         (1700, Start),
@@ -463,6 +476,7 @@ fn line_belongs_to_a_measurement_by_its_end() {
         .chunk(1600, &after[10..]);
     let requests = [
         (0, SetArm(meters(0.5))),
+        (0, SetDrivetrain(direct())),
         (1300, Start),
         (1500, Stop),
         (1700, Disconnect),
@@ -485,7 +499,11 @@ fn reading_is_current_for_less_than_a_second() {
         .chunk(2400, "P")
         .chunk(2600, "M\r\n")
         .chunk(2800, ok(10, 3100.0, -1000.0));
-    let requests = [(0, SetArm(meters(0.5))), (2900, Disconnect)];
+    let requests = [
+        (0, SetArm(meters(0.5))),
+        (0, SetDrivetrain(direct())),
+        (2900, Disconnect),
+    ];
     let history = run_script(port, any_storage(), &requests);
 
     let current = history.at(2399);
@@ -513,7 +531,11 @@ fn frame_without_a_load_withdraws_the_torque_but_not_the_speed() {
             // A reused number does not bring the load back.
             .chunk(1700, frame(4, "OK", 9000.0, -9000.0))
             .chunk(1800, ok(5, 3200.0, -2000.0));
-        let requests = [(0, SetArm(meters(0.5))), (1900, Disconnect)];
+        let requests = [
+            (0, SetArm(meters(0.5))),
+            (0, SetDrivetrain(direct())),
+            (1900, Disconnect),
+        ];
         let history = run_script(port, any_storage(), &requests);
         for at in [1600, 1700] {
             let withdrawn = history.at(at);
@@ -540,6 +562,7 @@ fn arm_changes_between_measurements_only() {
         .chunk(2000, ok(5, 3000.0, -1000.0));
     let requests = [
         (1200, SetArm(meters(0.5))),
+        (1200, SetDrivetrain(direct())),
         (1200, Start),
         (1500, SetArm(meters(0.6))),
         (1600, Stop),
@@ -567,6 +590,70 @@ fn arm_changes_between_measurements_only() {
 }
 
 #[test]
+fn gear_changes_the_numbers_between_measurements_only() {
+    let gear = |number| Drivetrain::from_gear(Gear::new(number).unwrap(), Chain::default());
+    let (fifth, sixth) = (gear(5), gear(6));
+    let clock = Cell::new(Duration::ZERO);
+    let loaded = |sequence| ok(sequence, 9000.0, -5000.0);
+    let port = TestPort::ready(&clock)
+        .chunk(1400, loaded(3))
+        .chunk(1600, loaded(4))
+        .chunk(1800, loaded(5))
+        .chunk(2200, loaded(6))
+        .chunk(2400, loaded(7));
+    let requests = [
+        (0, SetArm(meters(0.6))),
+        // Without a gear there is neither a measurement nor a power.
+        (1400, Start),
+        (1500, SetDrivetrain(sixth)),
+        (1600, Start),
+        (1700, SetDrivetrain(fifth)),
+        (1800, Stop),
+        (1900, SetDrivetrain(fifth)),
+        // The same again changes nothing.
+        (2220, SetDrivetrain(fifth)),
+        // As when the operator changes the gear just before F5.
+        (2300, SetDrivetrain(sixth)),
+        (2300, Start),
+        (2500, Disconnect),
+    ];
+    let (history, recorded) = run_recorded(port, &requests);
+    let unknown = history.at(1460);
+    let missing = NotReady::Session(Rejection::DrivetrainNotSet);
+    let rejected = FailedRequest::StartRejected(missing);
+    assert_eq!(unknown.failed_request, Some(rejected));
+    assert_eq!(unknown.rpm, now(9000.0));
+    assert_eq!((unknown.torque, unknown.power), Default::default());
+    assert_eq!(unknown.drivetrain, None);
+
+    let power = |at| rounded(history.at(at).power).0;
+    assert_eq!(power(1790).as_deref(), Some("2.78"));
+    assert_eq!(history.at(1790).drivetrain, Some(sixth));
+    // Values of the previous gear disappear at once.
+    let changed = history.at(1960);
+    assert_eq!(changed.drivetrain, Some(fifth));
+    assert_eq!((changed.torque, changed.power), Default::default());
+    assert_eq!(power(2210).as_deref(), Some("2.46"));
+
+    assert_eq!(power(2280).as_deref(), Some("2.46"));
+    let given = recorded.entries.iter().filter(|entry| {
+        let Record::Requested { request, .. } = &entry.record else {
+            return false;
+        };
+        matches!(request, Request::SetDrivetrain(_))
+    });
+    assert_eq!(given.count(), 4);
+
+    let end = history.end();
+    let gears = end.measurements.iter().map(|one| one.drivetrain);
+    assert_eq!(gears.collect::<Vec<_>>(), [Some(sixth), Some(sixth)]);
+    let used = recorded.results.iter();
+    let used = used.map(|result| recorded.drivetrain_of(result));
+    assert_eq!(used.collect::<Vec<_>>(), [Some(sixth), Some(sixth)]);
+    assert_eq!(replay_session(&recorded).mismatches(), []);
+}
+
+#[test]
 fn start_stopped_by_the_gate_is_explained_and_not_recorded() {
     let clock = Cell::new(Duration::ZERO);
     let writer = TestWriter::default();
@@ -580,6 +667,7 @@ fn start_stopped_by_the_gate_is_explained_and_not_recorded() {
         .chunk(2200, ok(3, 0.0, 0.0));
     let requests = [
         (0, SetArm(meters(0.5))),
+        (0, SetDrivetrain(direct())),
         (10, Start),
         (2000, Start),
         (2200, Start),
@@ -629,6 +717,7 @@ fn restart_ends_the_measurement_but_not_the_session() {
         .chunk(2000, ok(2, 4000.0, -1000.0));
     let requests = [
         (0, SetArm(meters(0.5))),
+        (0, SetDrivetrain(direct())),
         (1200, Start),
         (1800, Start),
         (2100, Disconnect),
@@ -653,7 +742,11 @@ fn lost_connection_ends_the_session_and_keeps_the_result() {
         } else {
             port.fails_at = Some(ms(1500));
         }
-        let requests = [(0, SetArm(meters(0.5))), (1200, Start)];
+        let requests = [
+            (0, SetArm(meters(0.5))),
+            (0, SetDrivetrain(direct())),
+            (1200, Start),
+        ];
         let history = run_script(port, any_storage(), &requests);
         let end = history.end();
         assert_eq!(end.at, ms(if vanishes { 2400 } else { 1500 }));
@@ -716,6 +809,7 @@ fn curve_is_broken_where_nothing_was_measured() {
         .chunk(4200, at_device_time(12, 8200, "OK", 3000.0));
     let requests = [
         (0, SetArm(meters(0.5))),
+        (0, SetDrivetrain(direct())),
         (1200, Start),
         (4200, Stop),
         (4220, Start),
@@ -742,6 +836,7 @@ fn silence_is_shown_and_does_not_end_the_measurement() {
         .chunk(4600, ok(19, 3000.0, -1000.0));
     let requests = [
         (0, SetArm(meters(0.5))),
+        (0, SetDrivetrain(direct())),
         (1200, Start),
         (4700, Stop),
         (4800, Disconnect),
@@ -771,6 +866,7 @@ fn load_is_missing_after_a_second_of_a_measurement_without_it() {
         .chunk(3700, stale(9));
     let requests = [
         (0, SetArm(meters(0.5))),
+        (0, SetDrivetrain(direct())),
         (1200, Start),
         (3700, Stop),
         (3800, Disconnect),
@@ -798,6 +894,7 @@ fn fresh_load_counts_also_before_the_arm_is_known() {
         .chunk(2200, stale(5));
     let requests = [
         (1250, SetArm(meters(0.5))),
+        (1250, SetDrivetrain(direct())),
         (1250, Start),
         (2300, Disconnect),
     ];
@@ -823,6 +920,7 @@ fn readiness_after_a_restart_is_remembered_until_the_next_start() {
         .chunk(2600, frame(0, "TARING", 0.0, 0.0));
     let requests = [
         (0, SetArm(meters(0.5))),
+        (0, SetDrivetrain(direct())),
         (1200, Start),
         (2400, Start),
         (2700, Disconnect),
@@ -871,6 +969,7 @@ fn old_firmware_shows_the_speed_only() {
     }
     let requests = [
         (0, SetArm(meters(0.5))),
+        (0, SetDrivetrain(direct())),
         (10_900, Start),
         (11_000, Disconnect),
     ];
@@ -892,7 +991,11 @@ fn reading_without_a_state_of_the_load_cell_withdraws_the_torque() {
     let port = TestPort::ready(&clock)
         .chunk(1400, ok(3, 3000.0, -1000.0))
         .chunk(1600, "RPM:3100.0;G:-1000.0\r\n");
-    let requests = [(0, SetArm(meters(0.5))), (1700, Disconnect)];
+    let requests = [
+        (0, SetArm(meters(0.5))),
+        (0, SetDrivetrain(direct())),
+        (1700, Disconnect),
+    ];
     let history = run_script(port, any_storage(), &requests);
     let (before, after) = (history.at(1400), history.at(1600));
     assert!(before.torque.now.is_some() && !before.old_firmware);
@@ -920,6 +1023,7 @@ fn lost_digit_of_the_device_time_interrupts_one_measurement_only() {
         .chunk(2000, at_device_time(63, 12_600, "OK", 3000.0));
     let requests = [
         (0, SetArm(meters(0.5))),
+        (0, SetDrivetrain(direct())),
         (1200, Start),
         (1800, Start),
         (2100, Disconnect),
@@ -942,6 +1046,7 @@ fn measurements_are_possible_without_a_file() {
         .chunk(2000, ok(5, 3000.0, -1000.0));
     let mut requests = VecDeque::from([
         (0, SetArm(meters(0.5))),
+        (0, SetDrivetrain(direct())),
         (1200, Start),
         (1500, Stop),
         (1600, Start),
@@ -1025,6 +1130,7 @@ fn check_two_measurements_despite_a_failure(history: &History) {
 fn steps_after_a_failure<'a>(seen: &'a Cell<usize>) -> Vec<Step<'a>> {
     vec![
         when(is_ready, SetArm(meters(0.5))),
+        when(is_ready, SetDrivetrain(direct())),
         when(is_ready, Start),
         when(
             |state| {
@@ -1099,6 +1205,7 @@ fn measurement_is_saved_only_after_the_disk_confirms_it() {
     let mut permit = Some(permit);
     let steps = vec![
         when(is_ready, SetArm(meters(0.5))),
+        when(is_ready, SetDrivetrain(direct())),
         when(is_ready, Start),
         when(|state| last_samples(state) >= 2, Stop),
         when(
@@ -1187,7 +1294,12 @@ fn confirmed_tare_needs_two_readings_after_the_confirmation() {
         .chunk(3800, frame(15, "STALE", 0.0, 0.0))
         .chunk(4000, ok(16, 0.0, 0.0))
         .chunk(4200, ok(17, 0.0, 0.0));
-    let requests = [(0, SetArm(meters(0.5))), (1400, Tare), (4300, Disconnect)];
+    let requests = [
+        (0, SetArm(meters(0.5))),
+        (0, SetDrivetrain(direct())),
+        (1400, Tare),
+        (4300, Disconnect),
+    ];
     let (history, recorded) = run_recorded(port, &requests);
     let tared = |indication| rounded(indication) == (None, Some("0.17".to_owned()));
     let states = [
@@ -1225,6 +1337,7 @@ fn unconfirmed_tare_blocks_the_start_until_it_is_repeated() {
         .chunk(6800, ok(34, 0.0, 0.0));
     let requests = [
         (0, SetArm(meters(0.5))),
+        (0, SetDrivetrain(direct())),
         (1200, Tare),
         // Ignored, because the first one may still be confirmed.
         (6100, Tare),
@@ -1381,6 +1494,7 @@ fn requests_of_one_moment_are_decided_in_their_order() {
         let writes = Rc::clone(&port.writes);
         let script = [
             (0, SetArm(meters(0.5))),
+            (0, SetDrivetrain(direct())),
             (1200, requests[0]),
             (1200, requests[1]),
             (1800, Disconnect),
@@ -1402,6 +1516,7 @@ fn tare_in_a_measurement_is_rejected_for_the_measurement_also_without_a_reading(
     let port = TestPort::ready(&clock).chunk(1400, frame(3, "STALE", 0.0, 0.0));
     let requests = [
         (0, SetArm(meters(0.5))),
+        (0, SetDrivetrain(direct())),
         (1200, Start),
         (1500, Tare),
         (1600, Disconnect),

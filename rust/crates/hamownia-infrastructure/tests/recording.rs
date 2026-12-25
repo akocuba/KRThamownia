@@ -4,7 +4,7 @@
 mod common;
 
 use common::TestDirectory;
-use hamownia_core::{ByteRange, DisconnectReason, Meters, Rejection};
+use hamownia_core::{ByteRange, DisconnectReason, Drivetrain, GearRatio, Meters, Rejection};
 use hamownia_infrastructure::arduino_protocol::{FrameError, Message};
 use hamownia_infrastructure::recording::{EntryStore, MemoryStore, Recording};
 use hamownia_infrastructure::replay::{Replay, replay_session};
@@ -42,6 +42,9 @@ fn live_decision_uses_the_time_kept_in_the_file() {
     let mut recording = Recording::new(MemoryStore::default());
     let arm = Request::SetArm(Meters::new(0.5).unwrap());
     recording.request(nanos(0), arm).unwrap().unwrap();
+    let gear = Drivetrain::from_ratio(GearRatio::new(13.576).unwrap());
+    let gear = Request::SetDrivetrain(gear);
+    recording.request(nanos(0), gear).unwrap().unwrap();
     recording.receive(nanos(100_000_900), READY).unwrap();
     let decision = recording.start(nanos(1_100_000_100)).unwrap();
     assert_eq!(decision, Err(Rejection::ReadingTooOld));
@@ -80,6 +83,9 @@ fn check_random_divisions(stream: &[u8]) {
         let mut recording = Recording::new(MemoryStore::default());
         let arm = Request::SetArm(Meters::new(0.5).unwrap());
         recording.request(nanos(0), arm).unwrap().unwrap();
+        let gear = Drivetrain::from_ratio(GearRatio::new(13.576).unwrap());
+        let gear = Request::SetDrivetrain(gear);
+        recording.request(nanos(0), gear).unwrap().unwrap();
         let (mut at, mut rest) = (nanos(0), stream);
         while !rest.is_empty() {
             at += nanos(random(700_000_000));

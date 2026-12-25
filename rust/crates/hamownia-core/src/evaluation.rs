@@ -1,4 +1,4 @@
-use crate::{Calculation, Grams, MeasurementError, Meters, Rpm, calculate};
+use crate::{Calculation, GearRatio, Grams, MeasurementError, Meters, Rpm, calculate};
 
 /// Lowest speed accepted for a sample. It matches the Python application
 /// during the pilot.
@@ -24,7 +24,8 @@ pub struct EvaluatedReading {
 ///
 /// ```
 /// use hamownia_core::{evaluate_reading, Grams, MeasurementError, Meters, Rpm};
-/// let result = evaluate_reading(Rpm::new(299.0)?, Grams::new(-1000.0)?, Meters::new(0.5)?)?;
+/// let (rpm, load, arm) = (Rpm::new(299.0)?, Grams::new(-1000.0)?, Meters::new(0.5)?);
+/// let result = evaluate_reading(rpm, load, arm, None)?;
 /// assert!(result.sample().is_none());
 /// assert!((result.preview().calculation.torque.newton_meters() - 4.903325).abs() <= 1e-9);
 /// # Ok::<(), MeasurementError>(())
@@ -33,8 +34,9 @@ pub fn evaluate_reading(
     rpm: Rpm,
     load: Grams,
     arm: Meters,
+    ratio: Option<GearRatio>,
 ) -> Result<EvaluatedReading, MeasurementError> {
-    let calculation = calculate(rpm, load, arm, None)?;
+    let calculation = calculate(rpm, load, arm, ratio)?;
     Ok(EvaluatedReading {
         reading: CalculatedReading { rpm, calculation },
         accepted: rpm.value() >= MIN_SAMPLE_RPM.value(),
@@ -63,7 +65,7 @@ mod tests {
         let load = Grams::new(-1000.0).unwrap();
         for (speed, accepted) in [(299.0, false), (299.9, false), (300.0, true), (301.0, true)] {
             let rpm = Rpm::new(speed).unwrap();
-            let evaluated = evaluate_reading(rpm, load, arm).unwrap();
+            let evaluated = evaluate_reading(rpm, load, arm, None).unwrap();
             assert_eq!(
                 evaluated.preview().calculation,
                 calculate(rpm, load, arm, None).unwrap()
@@ -78,7 +80,7 @@ mod tests {
         let arm = Meters::new(0.5).unwrap();
         for speed in [299.0, 300.0] {
             assert_eq!(
-                evaluate_reading(Rpm::new(speed).unwrap(), load, arm),
+                evaluate_reading(Rpm::new(speed).unwrap(), load, arm, None),
                 Err(MeasurementError::Overflow)
             );
         }

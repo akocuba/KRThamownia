@@ -1,5 +1,6 @@
 use super::columns::{CREATE_TABLE, Columns, INSERT_EVENT};
-use super::record::{Entry, EntrySequence, Record, SessionInfo};
+use super::reader::starts_without_ratio;
+use super::record::{Entry, EntryProblem, EntrySequence, Record, SessionInfo};
 use super::result::{self, MeasurementResult};
 use super::{APPLICATION_ID, SCHEMA_VERSION, SessionFileError, metadata};
 use rusqlite::{Connection, OpenFlags, Transaction};
@@ -73,7 +74,12 @@ fn insert_entries(
     for entry in entries {
         let number = sequence.next_number();
         let columns = Columns::encode(entry, number, sequence.stream_length())
-            .and_then(|columns| sequence.accept(entry).map(|()| columns))
+            .and_then(|columns| {
+                if starts_without_ratio(entry) {
+                    return Err(EntryProblem::MissingRatio);
+                }
+                sequence.accept(entry).map(|()| columns)
+            })
             .map_err(|problem| SessionFileError::InvalidEntry { number, problem })?;
         columns.insert(&mut statement)?;
     }

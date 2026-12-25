@@ -110,25 +110,29 @@ class RawData(Sketches):
 
     def test_rpm_comes_from_the_whole_revolution(self):
         for period, false_after, rpm in [(9231, 1200, 6500), (24_000, 3300, 2500), (3871, 503, 15_500)]:
-            for first in (0, 2):  # 2 starts from the false edge.
+            # Starting from the false edge takes one revolution more.
+            for first, silent_revolutions in [(0, 3), (2, 4)]:
                 with self.subTest(period=period, first=first):
                     edges = revolutions(period, false_after, 12)[first:]
                     shown = self.trace(edges)
-                    self.assertEqual({value for _, value in shown[:9]}, {0})
+                    before = [value for at, value in shown if at < silent_revolutions * period]
+                    self.assertEqual(set(before), {0})
                     after = [value for at, value in shown if at > 6 * period]
                     self.assertTrue(after)
                     for value in after:
                         self.assertAlmostEqual(value, rpm, delta=rpm * 0.003)
 
     def test_missed_pulses_do_not_change_rpm(self):
-        for missed in ({6}, {6, 7}):
-            for false_after in (None, 1200):
-                with self.subTest(missed=missed, false_after=false_after):
-                    edges = [edge for number in range(14) if number not in missed
-                             for edge in revolution(number * 9231, 9231, false_after)]
-                    for at, value in self.trace(edges):
-                        if at > 6 * 9231:
-                            self.assertAlmostEqual(value, 6500, delta=20)
+        for period, false_edge, rpm in [(9231, 1200, 6500), (24_000, 3300, 2500)]:
+            for missed in ({6}, {6, 7}):
+                for false_after in (None, false_edge):
+                    with self.subTest(period=period, missed=missed, false_after=false_after):
+                        edges = [edge for number in range(14) if number not in missed
+                                 for edge in revolution(number * period, period, false_after)]
+                        after = [value for at, value in self.trace(edges) if at > 6 * period]
+                        self.assertTrue(after)
+                        for value in after:
+                            self.assertAlmostEqual(value, rpm, delta=rpm * 0.003)
 
     def test_rpm_follows_fast_acceleration(self):
         edges, at = [], 0

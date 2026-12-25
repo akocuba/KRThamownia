@@ -38,8 +38,7 @@ Przykłady używają portu COM6. Wpisz numer, który pokaże devices.
    Skopiuj cały folder z pendrive'a na pulpit. Wyłącz usypianie laptopa.
    Uruchom sprawdz-folder.cmd. Na końcu ma być:
      "Zestaw jest gotowy. Można podłączyć płytkę."
-   Inaczej skopiuj folder z drugiego pendrive'a. Bez gotowego zestawu płytki
-   nie podłączaj.
+   Inaczej weź drugi pendrive. Bez gotowego zestawu płytki nie podłączaj.
    Otwórz folder, w pasku adresu wpisz cmd i naciśnij Enter.
 
 2. STANOWISKO, silnik wyłączony
@@ -48,8 +47,8 @@ Przykłady używają portu COM6. Wpisz numer, który pokaże devices.
    Ma być 60 cm. Inny wynik zapisz i w kroku 7 zamiast 0.60 wpisuj go
    w metrach, z kropką: 55 cm to 0.55.
    Przewody: DOUT 6, SCK 5, czujnik obrotów 2. Inne: zapisz i zakończ.
-   Policz, ile razy obraca się wał z magnesem na jeden pełny obrót dużej
-   zębatki. Zapisz to, najlepiej dla 10 obrotów zębatki.
+   Policz i zapisz, ile razy obraca się wał z magnesem na 10 pełnych obrotów
+   dużej zębatki.
    Podłącz płytkę:
      .\hamownia-cli devices
    Ma być port z "USB 1A86:7523". Gdy go nie ma: inne gniazdo, inny kabel.
@@ -78,7 +77,7 @@ Przykłady używają portu COM6. Wpisz numer, który pokaże devices.
      .\avrdude -C avrdude.conf -p atmega328p -c arduino -P COM6 -b 115200 -D -U flash:w:stary-program.hex:i
      .\hamownia-cli probe COM6
    Ma być zapis bez "Error" i format RPM/G. Inaczej postąp według "GDY ZAPIS
-   SIĘ NIE UDA" i nie wgrywaj nowego programu.
+   SIĘ NIE UDA" i nie wgrywaj nowego programu, nawet gdy powtórka się uda.
 
 4. NOWY PROGRAM
      .\avrdude -C avrdude.conf -p atmega328p -c arduino -P COM6 -b 115200 -D -U flash:w:nowy-szkic.hex:i
@@ -93,28 +92,26 @@ Przykłady używają portu COM6. Wpisz numer, który pokaże devices.
      programy używające portu, przełóż kabel, uruchom devices i powtórz zapis
      stary-program.hex oraz probe, najwyżej 3 razy. Bez poprawy zostaw płytkę
      podłączoną do przewodów, zapisz komunikat i nie uruchamiaj stanowiska.
-     Nie próbuj innych plików. Przejdź do "NA KONIEC".
+     Nie próbuj innych plików. W obu przypadkach przejdź do "NA KONIEC".
 
 5. BEZ SILNIKA
    Co 5 s program pokazuje liczbę zboczy, utracone dane i ostatnie RPM i G.
-   Zbocze to początek lub koniec przejścia magnesu, czyli 2 na obrót.
 
    a) Spoczynek, niczego nie dotykaj:
         .\hamownia-cli record COM6 nagrania\spoczynek.krt --duration 60
-      Zbocza mają stać w miejscu. Gdy rosną bez ruchu, to zakłócenie: zapisz
-      ich liczbę i idź dalej.
+      Zbocza nie powinny rosnąć. Gdy rosną, zapisz ich liczbę i idź dalej.
 
    b) Magnes. Po "Można obciążyć" obracaj ręką wał z magnesem i licz obroty:
         .\hamownia-cli record COM6 nagrania\magnes.krt --duration 60
-      Liczba zboczy ma rosnąć o 2 na obrót. RPM 0 nie jest wtedy błędem,
-      bo pojawia się dopiero po kilku obrotach krótszych niż sekunda.
+      Liczba zboczy ma rosnąć o 2 na obrót. RPM 0 przy wolnym obracaniu nie
+      jest błędem.
       ZBOCZA NIE ROSNĄ: odłącz kabel, sprawdź przewód pinu 2, odległość
       magnesu i czy magnes jest na miejscu. Podłącz kabel i powtórz. Gdy nadal
       nie rosną, NIE URUCHAMIAJ SILNIKA do pomiaru. Zrób c, d, e i krok 6.
 
-   c) Ciężar i nacisk rurki. Odłącz kabel, unieś rurkę ramienia, żeby nie
-      dotykała tensometru, i podłącz kabel. Trzymaj ją uniesioną. Przygotuj
-      ciężar od 1 do 5 kg:
+   c) Ciężar i nacisk rurki. Odłącz kabel, unieś rurkę ramienia i podeprzyj ją
+      tak, żeby ani rurka, ani podpora nie dotykały tensometru. Podłącz kabel.
+      Przygotuj ciężar od 1 do 5 kg:
         .\hamownia-cli record COM6 nagrania\ciezar.krt --duration 180
       Po "Można obciążyć", w tym jednym nagraniu:
         1. Połóż ciężar prosto na tensometrze. Po dwóch nowych liniach zapisz
@@ -122,32 +119,33 @@ Przykłady używają portu COM6. Wpisz numer, który pokaże devices.
         2. Zdejmij ciężar. G ma wrócić blisko 0.
         3. Opuść rurkę na tensometr. Po dwóch nowych liniach zapisz G rurki
            i naciśnij Enter.
-      Drugi ciężar nagraj osobno, tylko punkt 1, a potem opuść rurkę.
+      Drugi ciężar, nazwa ciezar-2.krt: znów odłącz kabel, unieś rurkę
+      i podłącz kabel. Zrób punkty 1 i 2, naciśnij Enter i opuść rurkę.
 
       GRANICA G. Tensometr jest do 10 kg, więc kończymy przy 8 kg. Nacisk
       rurki trzeba odjąć, bo tara go zeruje i potem go nie widać:
         granica = 8000 x G ciężaru / masa - G rurki
       Przykład: ciężar 1030 g pokazuje 713, a rurka pokazuje 1500.
       8000 x 713 / 1030 to 5538, minus 1500 to 4038. Granica to 4038.
-      Gdy oba G są ujemne, licz bez minusów, a przed granicą postaw minus.
-      Zapisz granicę na kartce.
+      Przy dwóch ciężarach weź mniejszą. Zapisz ją na kartce.
+      G CIĘŻARU JEST UJEMNE: zapisz to, a dalej licz i porównuj wszystkie G
+      bez minusa. Sprawdzaj tylko, czy znak jest ten sam co przy ciężarze.
 
       G ciężaru nie reaguje albo jest mniejsze od połowy masy: sprawdź
-      przewody pinów 5 i 6 i powtórz. Bez poprawy nie uruchamiaj silnika.
-      G rurki się nie ustala, ma inny znak niż G ciężaru albo granica
-      wychodzi 500 lub mniej: NIE OBCIĄŻAJ SILNIKA, zrób tylko 7a i 7b.
+      przewody pinów 5 i 6 i powtórz. Bez poprawy NIE URUCHAMIAJ SILNIKA.
+      NIE OBCIĄŻAJ SILNIKA i zrób tylko 7a i 7b, gdy nie masz granicy:
+      rurki nie da się unieść, jej G się nie ustala albo ma inny znak niż
+      przy ciężarze. Tak samo, gdy granica wychodzi 500 lub mniej.
 
-   d) Kierunek. Po "Można obciążyć" naciśnij ręką ramię w tę stronę, w którą
-      pcha je silnik:
+   d) Kierunek. Po "Można obciążyć" naciśnij lekko ręką ramię w tę stronę,
+      w którą pcha je silnik. Wystarczy kilkaset G:
         .\hamownia-cli record COM6 nagrania\nacisk.krt --duration 30
-      G ma mieć ten sam znak co przy ciężarze. Inny znak: silnik unosiłby
-      rurkę z tensometru, więc moc byłaby błędna, a granica nic nie znaczy.
-      Zapisz to i NIE OBCIĄŻAJ SILNIKA, zrób tylko 7a i 7b.
+      G ma mieć ten sam znak co przy ciężarze. Inny: postąp według "INNY ZNAK
+      G" w kroku 7.
 
    e) hamownia.exe: wybierz port i kliknij "Połącz". Odbiera dane, gdy G
-      zmienia się po naciśnięciu ramienia, a RPM przy szybkim obracaniu ręką.
-      Linie od P i W w polu "Raw:" to nowe dane, nie błąd.
-      Zamknij program.
+      zmienia się po lekkim naciśnięciu ramienia, a RPM przy szybkim obracaniu
+      ręką. Linie od P i W to nowe dane, nie błąd. Zamknij program.
 
 6. PRÓBY NAGRYWARKI, silnik wyłączony. Przy braku czasu pomiń.
    a) Po 15 s przerwij przez Ctrl+C:
@@ -159,8 +157,8 @@ Przykłady używają portu COM6. Wpisz numer, który pokaże devices.
    b) Po 15 s wyjmij kabel USB:
         .\hamownia-cli record COM6 nagrania\kabel.krt --duration 60
         .\hamownia-cli replay nagrania\kabel.krt
-      Ma być utrata połączenia, a dane sprzed niej w pliku. Podłącz kabel
-      i uruchom devices, bo numer portu mógł się zmienić.
+      Ma być utrata połączenia, a dane w pliku. Podłącz kabel i uruchom
+      devices, bo numer portu mógł się zmienić.
    c) 10 minut bez dotykania:
         .\hamownia-cli record COM6 nagrania\dlugie.krt --duration 600
       Ma być "zamknięty", 0 utraconych i 0 błędnych. Inne liczby zapisz.
@@ -172,22 +170,29 @@ Przykłady używają portu COM6. Wpisz numer, który pokaże devices.
         .\hamownia-cli record COM6 nagrania\pomiar-bez-silnika.krt --arm 0.60 --duration 20
         .\hamownia-cli replay nagrania\pomiar-bez-silnika.krt
       Ma być "Pomiar: zakończony", "Brak próbek" i ramię 0,6 m, a w replay
-      "Wynik pierwotny: zgodny". Brak próbek jest tu prawidłowy, bo wynik
-      liczymy od 300 RPM. Gdy próbki są, zapisz to i idź dalej.
+      "Wynik pierwotny: zgodny". Gdy próbki są, zapisz to i idź dalej.
       Inna niezgodność: nie uruchamiaj silnika.
+
+   Gdy krok 5b lub 5c zabronił uruchamiać silnik, pomiń b i c.
 
    ODCIĄŻ I WYŁĄCZ SILNIK, gdy:
      * do granicy z kroku 5c brakuje mniej niż 500, np. G 3600 przy 4038
      * G nie rośnie mimo obciążania albo linia nie ma STATE:OK
-     * przy obciążeniu G ma inny znak niż przy ciężarze. Wtedy pomiń c
+     * G ma wyraźnie inny znak niż przy ciężarze, opis niżej
      * pojawiło się podsumowanie, czyli skończył się czas nagrania
-     * pojawił się "Błąd:", polecenie odciążenia albo utrata połączenia
+     * pojawił się "Błąd:", "urządzenie nie przysyła danych", polecenie
+       odciążenia albo utrata połączenia. Ostatnie G jest wtedy nieaktualne
+
+   INNY ZNAK G, np. -300, gdy ciężar pokazywał 713. Silnik może unosić rurkę,
+   więc moc jest błędna, a granica nic nie znaczy. Za każdym razem wyłącz
+   silnik, zrób zdjęcie rurki i tensometru, zapisz, co widać, i zachowaj
+   krótkie nagranie. Nie obciążaj już silnika i pomiń c.
 
    b) Z silnikiem, pierwszy raz krótko. Uruchom polecenie, a silnik włącz
       dopiero po "Pomiar rozpoczęty":
         .\hamownia-cli record COM6 nagrania\silnik-1.krt --arm 0.60 --duration 600
         .\hamownia-cli replay nagrania\silnik-1.krt
-      Masz 10 minut na rozruch i krótką pracę. Jeśli wolno obciążać, obciąż
+      Masz 10 minut na rozruch i krótką pracę. Gdy wolno obciążać, obciąż
       lekko i sprawdź znak G. Najpierw wyłącz silnik, potem naciśnij Enter.
       Podsumowanie ma pokazać zbocza większe od 0 i "utracone 0". Gdy coś
       utracono, zapisz liczbę, ale nie powtarzaj z tego powodu pomiaru.
@@ -196,23 +201,21 @@ Przykłady używają portu COM6. Wpisz numer, który pokaże devices.
       rozpoczęty". Masz 30 minut razem z rozgrzaniem i wyłączeniem silnika:
         .\hamownia-cli record COM6 nagrania\silnik-2.krt --arm 0.60 --duration 1800
         .\hamownia-cli replay nagrania\silnik-2.krt
-      Obciążaj STOPNIOWO. Program pokazuje G tylko co 5 s, więc po każdym
-      zwiększeniu poczekaj na nową linię. Zakończ i sprawdź podsumowanie
-      tak jak w b.
+      Obciążaj STOPNIOWO. G widać tylko co 5 s, więc po każdym zwiększeniu
+      poczekaj na nową linię. Zakończ tak jak b.
 
-   RPM SKACZE PONAD MOŻLIWOŚCI SILNIKA, np. 20000: dokończ krótkie nagranie
-   i nie ufaj mocy z tego pomiaru. Nagranie zachowaj, właśnie tego szukamy.
+   RPM SKACZE PONAD MOŻLIWOŚCI SILNIKA, np. 20000: dokończ krótkie nagranie,
+   zachowaj je i nie ufaj mocy z tego pomiaru.
 
    GDY POMIAR SIĘ NIE UDA, najpierw wyłącz silnik. Powtórz najwyżej raz.
      * nie ma "Pomiar rozpoczęty": nie włączaj silnika. Program sam skończy
-       po około 30 s, a odebrane dane są w pliku.
-     * "urządzenie nie przysyła danych": gdy w 10 s nie ma "Dane wróciły",
-       naciśnij Enter. Zapisz, że pomiar jest niepełny.
+       po około 30 s.
+     * "urządzenie nie przysyła danych": naciśnij Enter i zapisz to.
      * "Brak próbek" mimo pracy silnika: zapisz całą linię "Próbki". Dużo
        "poniżej progu": sprawdź czujnik obrotów. Dużo "bez świeżego
        obciążenia": sprawdź przewody wagi, piny 5 i 6.
-     * "płytka zrestartowała się" albo utrata połączenia: dane sprzed
-       przerwania są w pliku. Sprawdź kabel i uruchom devices.
+     * "płytka zrestartowała się" albo utrata połączenia: sprawdź kabel
+       i uruchom devices. Wcześniejsze dane są w pliku.
 
 8. CO ZOSTAJE NA PŁYTCE
    Decyzję podejmij po nagraniach, nie wcześniej. Nowy program zostaje, gdy
@@ -228,13 +231,13 @@ Przykłady używają portu COM6. Wpisz numer, który pokaże devices.
 NARZĘDZIA ZAPASOWE
    PRZY TYCH PROGRAMACH NIE URUCHAMIAJ SILNIKA.
    Nagrywarka zawodzi, a port działa: zapisz same bajty, np. gdy obracasz wał
-   ręką. Zacznij po 15 s. Ctrl+C kończy wcześniej, a zapisane dane zostają:
+   ręką. Zacznij po 15 s, Ctrl+C kończy wcześniej:
      .\zapis-awaryjny.cmd -Port COM6 -Plik nagrania\awaryjne.txt -Sekundy 300
    Podgląd linii bez surowych danych, t zeruje wagę, q kończy:
      .\podglad-portu.cmd -Port COM6
 
 NA KONIEC
-   Zawsze, także gdy kończysz wcześniej. Wyłącz silnik i zdejmij ciężar.
+   Wyłącz silnik i zdejmij ciężar.
    Zapisz na kartce, który program jest na płytce i na którym kroku
    skończono. Skopiuj na pendrive katalog nagrania i zdjęcia, także kartki.
    Kopię na laptopie zostaw. Sprawdź kopię, np. gdy pendrive to E:

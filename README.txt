@@ -46,6 +46,8 @@ Nagrywanie surowych danych (hamownia-cli, Rust)
     hamownia-cli recover nagranie.krt kopia.krt
   Odciąż tensometr przed probe i record, bo połączenie zwykle uruchamia tarę.
   Obciąż dopiero po komunikacie "Można obciążyć". Enter kończy nagranie.
+  Nowy szkic przysyła też surowe dane czujników. Podsumowanie podaje ich liczbę
+  i straty ("Surowe dane").
   --arm wykonuje jeden pomiar z ramieniem w metrach. Start następuje sam po
   tarze, a czas liczy się od Startu. Wymaga formatu z polem STATE.
   Ctrl+C przerywa je bez zamknięcia pliku. Jeśli replay zgłosi potrzebę

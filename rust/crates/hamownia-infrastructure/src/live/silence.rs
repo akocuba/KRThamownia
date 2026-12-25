@@ -42,7 +42,8 @@ impl SilenceMonitor {
         begins.then_some(SilenceChange::Began)
     }
 
-    /// Call after [`SilenceMonitor::check`] with the same time.
+    /// Call after [`SilenceMonitor::check`] with the same time, unless only raw
+    /// sensor data came.
     pub fn receive(&mut self, at: Duration) -> Option<SilenceChange> {
         let silence = at - self.last_data;
         self.last_data = at;

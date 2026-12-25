@@ -193,8 +193,12 @@ impl Control<'_> {
 
     fn receive(&mut self, at: Duration, bytes: &[u8]) {
         let lines = stored(self.recording.receive(at, bytes));
-        self.silence.receive(at);
-        self.last_data = Some(at);
+        // Raw data alone must not hide missing frames.
+        if self.recording.received_ordinary_data(&lines) {
+            self.silence.receive(at);
+            self.last_data = Some(at);
+            self.gate.receive(at, lines.iter().map(|line| line.line));
+        }
         for line in &lines {
             self.indicators.receive(at, line);
             match line.report.map(|report| report.decision) {
@@ -203,7 +207,6 @@ impl Control<'_> {
                 _ => {}
             }
         }
-        self.gate.receive(at, lines.iter().map(|line| line.line));
     }
 
     /// Stops an active measurement, unless the lost connection ends it.

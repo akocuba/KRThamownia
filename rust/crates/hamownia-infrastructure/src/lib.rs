@@ -2,6 +2,7 @@
 
 pub mod arduino_protocol;
 pub mod live;
+pub mod raw_stream;
 pub mod recording;
 pub mod replay;
 pub mod serial;

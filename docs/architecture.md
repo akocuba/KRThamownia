@@ -135,13 +135,14 @@ Port oznacza kontrakt na granicy aplikacji. Może nim być funkcja przyjmująca 
 
 ### Granica protokołu i odtwarzania
 
-W `hamownia-infrastructure` moduł `serial` jako jedyny otwiera port i tłumaczy jego błędy. `live` prowadzi nagranie i sprawdzenie urządzenia: czyta port, pilnuje ciszy i końca tary, a wątek zapisu otrzymuje dane przez kolejkę. Przyjmuje dowolny port z cechą `DevicePort` i dowolny zegar, więc testy używają portu sterowanego przez test. `session_file` rejestruje porcje przed interpretacją, także przy błędach parsera. `arduino_protocol` składa ramki, interpretuje komunikaty i koduje polecenia bez dostępu do portu. `recording` ustala kolejność: zapis porcji, interpretacja, decyzja `Session`. Zaokrągla przy tym czas do pełnych mikrosekund, czyli do dokładności pliku, żeby sesja na żywo i odtworzenie podejmowały te same decyzje. `replay` dostarcza zapisane porcje oraz pozostałe zdarzenia w kolejności z pliku. Obie ścieżki korzystają z tego samego parsera.
+W `hamownia-infrastructure` moduł `serial` jako jedyny otwiera port i tłumaczy jego błędy. `live` prowadzi nagranie i sprawdzenie urządzenia: czyta port, pilnuje ciszy i końca tary, a wątek zapisu otrzymuje dane przez kolejkę. Przyjmuje dowolny port z cechą `DevicePort` i dowolny zegar, więc testy używają portu sterowanego przez test. `session_file` rejestruje porcje przed interpretacją, także przy błędach parsera. `arduino_protocol` składa ramki, interpretuje komunikaty i koduje polecenia bez dostępu do portu. `raw_stream` czyta [surowe dane czujników](protocol.md#surowe-dane-czujników) i liczy luki w ich numeracji. Rdzeń ich nie dostaje, bo nie wpływają na pomiar. `recording` ustala kolejność: zapis porcji, interpretacja, decyzja `Session`. Zaokrągla przy tym czas do pełnych mikrosekund, czyli do dokładności pliku, żeby sesja na żywo i odtworzenie podejmowały te same decyzje. `replay` dostarcza zapisane porcje oraz pozostałe zdarzenia w kolejności z pliku. Obie ścieżki korzystają z tego samego parsera.
 
 ```mermaid
 flowchart TD
     S["serial"] --> R["recording: zapis porcji przed parsowaniem"]
     R --> F["session_file"]
     R --> P["arduino_protocol"]
+    P -->|Surowe linie| W["raw_stream: liczniki i luki"]
     F --> L["replay"]
     L -->|Odebrane bajty| P
     L -->|Pozostałe wejścia w kolejności sesji| A["hamownia-core"]
@@ -286,7 +287,7 @@ hamownia-cli record PORT PLIK [--duration SEKUNDY] [--arm METRY] [--tare] [--jso
 | Koniec | Upływ `--duration` (1–86400 pełnych sekund od połączenia) albo Enter, co nastąpi pierwsze. Po terminie nie zaczyna się nowy odczyt, a dane z odczytu już trwającego zostają |
 | Brak terminala | Wymagany `--duration`. Linia na wejściu działa jak Enter, a sam koniec wejścia nie kończy nagrania. W terminalu Ctrl+Z działa jak Enter |
 | Istniejący plik | Odmowa przed otwarciem portu. Gdy portu nie da się otworzyć, plik nie powstaje |
-| Cisza | Jedno ostrzeżenie, nagranie trwa. Limit to 1 s, ale przed Startem nie wcześniej niż 10 s od połączenia, a w RPM/G nie wcześniej niż 5 s po wysłaniu tary, bo stary firmware podczas niej milczy. Ten wyjątek jest tymczasowy i zniknie razem z obsługą RPM/G na żywo. Podczas ciszy program co sekundę sprawdza, czy system nadal wykazuje port |
+| Cisza | Sekunda bez zwykłych danych, także gdy płyną surowe. Jedno ostrzeżenie, nagranie trwa. Limit to 1 s, ale przed Startem nie wcześniej niż 10 s od połączenia, a w RPM/G nie wcześniej niż 5 s po wysłaniu tary, bo stary firmware podczas niej milczy. Ten wyjątek jest tymczasowy i zniknie razem z obsługą RPM/G na żywo. Podczas ciszy program co sekundę sprawdza, czy system nadal wykazuje port |
 | Błąd lub zniknięcie portu | Plik zamknięty z powodem `connection_lost`. Program nie łączy się ponownie |
 | Błąd zapisu | Nagranie się kończy i nic więcej nie jest dopisywane. Komunikat podaje ostatnie zapisane zdarzenie. Plik pozostaje niezamknięty |
 | Pełna kolejka zapisu (10 000 porcji) | Odbiór się kończy, a program zapisuje kolejkę przez najwyżej 10 s. Plik pozostaje niezamknięty |
@@ -297,7 +298,7 @@ Połączenie włącza DTR, co zwykle restartuje Uno i zaczyna tarę. Ciężar po
 
 | Format | Warunek końca tary |
 |---|---|
-| Rozszerzony | Dwie kolejne ramki `STATE:OK` z kolejnymi SEQ. Inna ramka i błędna linia zaczynają liczenie od nowa |
+| Rozszerzony | Dwie kolejne ramki `STATE:OK` z kolejnymi SEQ. Inna ramka i błędna linia zaczynają liczenie od nowa. Surowe linie między ramkami, także uszkodzone, niczego nie zmieniają |
 | RPM/G | 10 s od połączenia i dwie kolejne poprawne linie w odstępie poniżej 1 s |
 
 Po komunikacie sekunda ciszy, cofnięcie SEQ lub ramka TARING może oznaczać restart. Program prosi wtedy o odciążenie i liczy warunek od nowa, dla RPM/G razem z 10 s od powrotu danych. `--tare` wysyła `t` raz po spełnieniu warunku ze startu. Komunikat pojawia się wtedy po `TARE_OK` i dwóch kolejnych ramkach OK, a w RPM/G po co najmniej 5 s i dwóch kolejnych liniach. Komunikaty nie zmieniają pliku ani kodu zakończenia. Limity są wartościami początkowymi do sprawdzenia na stanowisku.
@@ -326,6 +327,7 @@ W JSON odpowiedź `devices` ma pole `ports`, `probe` pole `probe`, a `record` po
 | `recording.closed` | Czy zapisano koniec sesji |
 | `recording.format`, `probe.format` | `rpm_g`, `extended`, `null` bez rozpoznanych odczytów. Mieszane formaty: w `recording` `mixed`, w `probe` `null` |
 | `recording.tare` | `not_requested`, `not_reached` (nie wysłano), `sending_failed`, `sent` (bez potwierdzenia), `confirmed` |
+| `recording.raw_data`, `probe.raw_data`, `session.raw_data` w `replay` | `edges`, `lost_edges`, `load_readings`, `lost_load_readings`, `zeros`, `damaged_lines`. `null`, gdy płytka nie przysłała surowych danych. `recognized_lines` ich nie obejmuje |
 | `recording.load_allowed` | Czy na końcu był spełniony warunek „można obciążyć”. Po Starcie liczony tak samo, choć komunikatów nie widać |
 | `recording.measurement` | Tylko z `--arm`. `null`, gdy pomiar się nie rozpoczął. `status`, `arm_m`, `started_at_us`, `ended_at_us`, `sample_count`, `skipped`, `max_torque` i `max_power` mają nazwy i jednostki jak w `replay`. `result_saved` mówi, czy wynik jest w pliku. `null` oznacza, że zapis nie skończył się w 10 s i nie wiadomo |
 
@@ -352,7 +354,7 @@ Domyślnie `replay` podaje podsumowanie. `--details` dodaje próbki i ocenę ka�
 | `measurements` | Status, ramię, granice, powody pominięcia ramek, `stream` pomiaru oraz pełne próbki `max_torque` i `max_power`. Bez próbek oba maksima mają `null` |
 | `measurements[].original` | Wynik pierwotny: `start_event`, `matches`, `status`, `ended_at_us`, `sample_count`, `differing_samples`, `skipped`, `stream`, `max_torque`, `max_power`. `null`, gdy nie ma go w pliku |
 | `unmatched_results` | Zapisane wyniki pomiarów, których Start bieżące reguły odrzucają. Te same pola, a `matches` i `differing_samples` mają `null` |
-| `measurements[].samples`, `lines` | Tylko z `--details`. Linia ma `kind` równe `frame`, `legacy_reading`, `confirmation` albo `invalid`. Ramka ma `decision`, a błędna linia `error`. Pole `error` ma też ramka z decyzją `calculation_failed`, dlatego błędne linie rozpoznajemy po `kind` |
+| `measurements[].samples`, `lines` | Tylko z `--details`. Linia ma `kind` równe `frame`, `legacy_reading`, `confirmation`, `raw_edges`, `raw_load`, `raw_zero` albo `invalid`. Ramka ma `decision`, a błędna linia `error`. Pole `error` ma też ramka z decyzją `calculation_failed`, dlatego błędne linie rozpoznajemy po `kind` |
 
 Wartości, na których mogą polegać skrypty:
 
@@ -364,10 +366,10 @@ Wartości, na których mogą polegać skrypty:
 | `session.rejected_requests[].reason` | `not_connected`, `measurement_active`, `no_active_measurement`, `arm_not_set`, `awaiting_confirmation`, `no_fresh_reading`, `reading_too_old` |
 | `replay.mismatches[].kind` | `algorithm_version`, `decision`, `start_arm_m`, `start_threshold_rpm`, `unexpected_send`, `missing_send_result`. Dla `decision` pola `recorded` i `replayed` mają `accepted` albo powód odmowy z listy wyżej |
 | `lines[].decision` | `sampled`, `outside_measurement`, `below_threshold`, `load_unavailable`, `calculation_failed`, `repeated`, `conflicting`, `device_restarted` |
-| `lines[].error` błędnej linii | `line_too_long`, `invalid_encoding`, `missing_carriage_return`, `missing_field`, `unexpected_field`, `invalid_number`, `extra_field`, `unsupported_state`, `invalid_rpm`, `invalid_load` |
+| `lines[].error` błędnej linii | `line_too_long`, `invalid_encoding`, `missing_carriage_return`, `missing_field`, `unexpected_field`, `invalid_number`, `extra_field`, `unsupported_state`, `damaged_raw_data`, `invalid_rpm`, `invalid_load` |
 | `lines[].error` ramki | `overflow`, tylko przy `calculation_failed` |
 
-Liczniki w `stream` nie sumują się do liczby strat. Uszkodzona ramka jest liczona w `invalid_lines`, a jej numer także w `missing_sequence_numbers`. Przykładowo uszkodzona SEQ 4 i nieodebrana SEQ 5 dają jedną błędną linię i dwa brakujące numery, choć ubyły dwie ramki. Linie RPM/G są zwykłymi odczytami (`legacy_readings`) tylko w sesji bez ramek rozszerzonych. W pozostałych sesjach liczymy je jako `format_mismatches`, bo stanowisko nie zmienia formatu w czasie połączenia.
+Liczniki w `stream` nie sumują się do liczby strat. Uszkodzona ramka jest liczona w `invalid_lines`, a jej numer także w `missing_sequence_numbers`. Przykładowo uszkodzona SEQ 4 i nieodebrana SEQ 5 dają jedną błędną linię i dwa brakujące numery, choć ubyły dwie ramki. Uszkodzona surowa linia jest w `invalid_lines` i `damaged_lines`, a jej zbocza lub odczyt także w utraconych, gdy następna linia pokaże lukę. Linie RPM/G są zwykłymi odczytami (`legacy_readings`) tylko w sesji bez ramek rozszerzonych. W pozostałych sesjach liczymy je jako `format_mismatches`, bo stanowisko nie zmienia formatu w czasie połączenia.
 
 Status `interrupted` ma pomiar bez zapisanego końca, bez podawania przyczyny. Zakres bajtów `end` nie obejmuje ostatniej pozycji. Wykonanie polecenia (kod zakończenia), kompletność zapisu (`session`) i zgodność z zapisem (`replay.mismatches`, `measurements[].original.matches`) oceniamy osobno. Niezgodności nie zmieniają kodu 0.
 
@@ -510,7 +512,7 @@ Diagram przedstawia aktywność pomiaru. Historia zachowuje każdy zakończony l
 - **Przycisk Tara.** Jest dostępny wtedy co Start, ale bez ramienia. Po kliknięciu `StartGate` czeka na `TARE_OK` i dwie kolejne ramki OK. Pętla wysyła jedną tarę naraz i pomija drugi klik. Po 5 s bez `TARE_OK` (`CONFIRMATION_LIMIT`, ten sam limit co w `record --tare`, do sprawdzenia na stanowisku) operator może ponowić tarę, dopóki płytka przysyła dane. Spóźnione potwierdzenie nadal się liczy. Po błędzie wysyłki wystarczą dwie kolejne ramki OK, chyba że czekamy na wcześniej wysłaną tarę. W `record --tare` końca tary po błędzie wysyłki nie zgłaszamy, bo nikt jej nie ponowi. `TARE_OK` usuwa z ekranu ostatni moment i moc, bo liczono je z innym zerem. Tara odrzucona przez rdzeń w trakcie pomiaru trafia do pliku, a zatrzymana przez bramkę nie. Resetu RPM okno nie ma.
 - **Start.** Operator rozpoczyna nowy pomiar. Ustalamy na jego czas długość ramienia, próg RPM, regułę znaku, parametry filtrów, współczynniki i wersję algorytmu. Do zakończenia pomiaru odrzucamy z podaniem powodu tarowanie, reset RPM i zmianę ramienia. Przykładowo pomiar rozpoczęty z ramieniem 0,5 m zachowuje je po żądaniu 0,6 m.
 - **Dobór próbek.** Wariant zgodny z Pythonem przyjmuje poprawne odczyty od 300 RPM włącznie. Spadek poniżej progu nie kończy pomiaru. Zachowujemy także odczyty poniżej progu, aby porównać wpływ różnych progów na tych samych danych. Docelową wartość zweryfikujemy na stanowisku.
-- **Przerwa w danych.** Przy braku świeżego odczytu HX711 lub sekundzie ciszy portu (wartość do weryfikacji na stanowisku) ostrzegamy operatora i oznaczamy nieaktualne wskazania. W oknie moment i moc tracą wartość od razu, a po 1000 ms bez świeżego odczytu wagi pasek jest żółty: „Pomiar 1 trwa, brak odczytu wagi”. Pomiar trwa. Sama cisza nie kończy pomiaru. Nie dodajemy zastępczych próbek ani nie łączymy wykresu przez lukę. Po powrocie poprawnych danych wznawiamy przyjmowanie próbek.
+- **Przerwa w danych.** Przy braku świeżego odczytu HX711 lub sekundzie bez zwykłych danych (surowe linie się nie liczą, wartość do weryfikacji na stanowisku) ostrzegamy operatora i oznaczamy nieaktualne wskazania. W oknie moment i moc tracą wartość od razu, a po 1000 ms bez świeżego odczytu wagi pasek jest żółty: „Pomiar 1 trwa, brak odczytu wagi”. Pomiar trwa. Sama cisza nie kończy pomiaru. Nie dodajemy zastępczych próbek ani nie łączymy wykresu przez lukę. Po powrocie poprawnych danych wznawiamy przyjmowanie próbek.
 - **Stop.** Zachowujemy pomiar bez ręcznego eksportu. Kolejny Start nie usuwa poprzedniego pomiaru. Przy zerowej liczbie próbek zachowujemy granice pomiaru i dostępne odczyty bez wyznaczania fikcyjnych maksimów.
 - **Przerwanie.** Utrata połączenia lub wykryty restart Arduino przerywa aktywny pomiar i zachowuje dotychczasowe wyniki. Utrata połączenia kończy również sesję. Po restarcie przy otwartym porcie rejestracja trwa dalej. Kolejny pomiar wymaga ponownego potwierdzenia gotowości i nowego Startu.
 

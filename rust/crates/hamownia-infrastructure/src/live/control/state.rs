@@ -34,7 +34,8 @@ pub struct SessionState {
     /// The last Start or tare, if it failed.
     pub failed_request: Option<FailedRequest>,
     pub arm: Option<Meters>,
-    /// When any bytes came last. `None` before the first ones.
+    /// When any bytes other than raw sensor data came last. `None` before the
+    /// first ones.
     pub last_data: Option<Duration>,
     /// Whether the device has been silent for too long. After the connection it
     /// gets more time for its restart.

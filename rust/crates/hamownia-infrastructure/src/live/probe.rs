@@ -1,5 +1,6 @@
 use super::{LineFormat, READ_BUFFER, read_available};
 use crate::arduino_protocol::{FrameDecoder, Message};
+use crate::raw_stream::{RawCounts, RawMonitor};
 use crate::serial::DevicePort;
 use std::time::Duration;
 
@@ -23,6 +24,7 @@ pub struct ProbeReport {
     pub format: Option<LineFormat>,
     pub lines: u64,
     pub invalid_lines: u64,
+    pub raw: RawCounts,
     pub first_line_at: Duration,
     /// Between readings. `None` for a single one.
     pub mean_interval: Option<Duration>,
@@ -33,12 +35,13 @@ pub struct ProbeReport {
 ///
 /// A complete line sent just before the restart would make the listening time
 /// too short and the mean interval too long. After a gap in the first ten
-/// seconds the recognized lines are therefore counted again.
+/// seconds the recognized lines and raw data are therefore counted again.
 pub fn probe(port: &mut impl DevicePort, mut now: impl FnMut() -> Duration) -> ProbeResult {
     let mut decoder = FrameDecoder::default();
     let mut bytes = 0;
     let mut buffer = [0; READ_BUFFER];
     let mut invalid_lines = 0;
+    let mut raw = RawMonitor::default();
     let mut last_data = Duration::ZERO;
     let mut recognized = Recognized::default();
     loop {
@@ -60,11 +63,15 @@ pub fn probe(port: &mut impl DevicePort, mut now: impl FnMut() -> Duration) -> P
         let at = now();
         if at < FIRST_LINE_LIMIT && at - last_data >= MAX_GAP {
             recognized = Recognized::default();
+            raw = RawMonitor::default();
         }
         last_data = at;
         bytes += count as u64;
         for line in decoder.feed(&buffer[..count]) {
+            raw.receive(&line);
             match line.content {
+                // Only readings show that the device works.
+                Ok(Message::Raw(_)) => {}
                 Ok(message) => recognized.add(at, message),
                 Err(_) => invalid_lines += 1,
             }
@@ -89,6 +96,7 @@ pub fn probe(port: &mut impl DevicePort, mut now: impl FnMut() -> Duration) -> P
         format: common_value(readings.iter().map(|(_, format)| *format)),
         lines,
         invalid_lines,
+        raw: raw.counts(),
         first_line_at,
         mean_interval: mean_interval(&readings),
     })
@@ -108,7 +116,7 @@ impl Recognized {
         match message {
             Message::Frame(_) => self.readings.push((at, LineFormat::Extended)),
             Message::LegacyReading { .. } => self.readings.push((at, LineFormat::RpmG)),
-            Message::Confirmation(_) => {}
+            Message::Confirmation(_) | Message::Raw(_) => {}
         }
     }
 }

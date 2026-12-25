@@ -3,7 +3,7 @@
 use crate::device::{announce_connection, describe_format, format_code, microseconds};
 use crate::failure::Failure;
 use crate::json::{self, SCHEMA_VERSION};
-use crate::text::{decimal, describe_status, seconds, write_result};
+use crate::text::{decimal, describe_raw_data, describe_status, seconds, write_result};
 use crate::{build, tell};
 use hamownia_core::{Grams, Measurement, MeasurementStatus, Meters, StreamCounts};
 use hamownia_infrastructure::live::{
@@ -178,11 +178,18 @@ fn describe_notice(notice: &Notice) -> String {
                 bytes,
                 recognized_lines,
                 invalid_lines,
+                raw,
                 last_line,
             } = progress;
+            let raw = if raw.is_empty() {
+                String::new()
+            } else {
+                let lost = raw.lost_edges + raw.lost_loads;
+                format!(", zbocza: {}, utracone surowe: {lost}", raw.edges)
+            };
             let last_line = String::from_utf8_lossy(last_line);
             format!(
-                "{} s: {bytes} B, rozpoznane linie: {recognized_lines}, błędne: {invalid_lines}, ostatnia: {}",
+                "{} s: {bytes} B, rozpoznane linie: {recognized_lines}, błędne: {invalid_lines}{raw}, ostatnia: {}",
                 at.as_secs(),
                 last_line.escape_debug()
             )
@@ -354,6 +361,7 @@ impl Outcome<'_> {
             "bytes": report.progress.bytes,
             "recognized_lines": report.progress.recognized_lines,
             "invalid_lines": report.progress.invalid_lines,
+            "raw_data": json::raw_data(&report.progress.raw),
             "format": if self.counts.mixes_formats() {
                 Some("mixed")
             } else {
@@ -409,6 +417,10 @@ impl Outcome<'_> {
             "  Odebrano: {} B, rozpoznane linie: {}, błędne: {}",
             progress.bytes, progress.recognized_lines, progress.invalid_lines
         )?;
+        if !progress.raw.is_empty() {
+            let raw = describe_raw_data(&progress.raw);
+            writeln!(out, "  Surowe dane: {raw}")?;
+        }
         if progress.bytes > 0 && progress.recognized_lines == 0 {
             writeln!(out, "  Uwaga: 0 rozpoznanych linii. Bajty są w pliku.")?;
         }

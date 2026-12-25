@@ -25,7 +25,9 @@ fn replay(inputs: &[Input]) -> Session {
         match input {
             Bytes(chunk) => {
                 for line in decoder.feed(chunk) {
-                    session.apply(at, line.event());
+                    if let Some(event) = line.event() {
+                        session.apply(at, event);
+                    }
                 }
             }
             Order(command) => {

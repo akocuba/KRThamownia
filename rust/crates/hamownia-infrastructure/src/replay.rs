@@ -1,6 +1,7 @@
 //! Repeats a recorded session with the current rules, without a device.
 
 use crate::arduino_protocol::{DecodedLine, FrameDecoder};
+use crate::raw_stream::{RawCounts, RawMonitor};
 use crate::session_file::{
     Entry, MeasurementResult, Record, RecordedSession, Request, StartSettings,
 };
@@ -20,6 +21,7 @@ use std::time::Duration;
 pub struct Replay {
     session: Session,
     decoder: FrameDecoder,
+    raw: RawMonitor,
     lines: Vec<ReplayedLine>,
     mismatches: Vec<Mismatch>,
     applied: u64,
@@ -131,6 +133,10 @@ impl Replay {
         &self.lines
     }
 
+    pub fn raw_counts(&self) -> RawCounts {
+        self.raw.counts()
+    }
+
     /// Number of the entry that delivered the end of the line with these bytes.
     pub fn entry_of(&self, source: ByteRange) -> Option<u64> {
         let found = self
@@ -164,7 +170,8 @@ impl Replay {
 
     fn receive(&mut self, at: Duration, bytes: &[u8]) {
         for line in self.decoder.feed(bytes) {
-            let report = self.session.apply(at, line.event());
+            self.raw.receive(&line);
+            let report = (line.event()).and_then(|event| self.session.apply(at, event));
             self.lines.push(ReplayedLine {
                 entry: self.applied,
                 at,

@@ -29,7 +29,8 @@ impl StartGate {
         self.tare.check(at);
     }
 
-    /// Call after [`StartGate::pass_time`] with the same time for all received bytes.
+    /// Call after [`StartGate::pass_time`] with the same time for all received
+    /// bytes, unless they hold only raw sensor data.
     pub fn receive(&mut self, at: Duration, lines: impl IntoIterator<Item = DecodedLine>) {
         self.tare.receive(at, lines);
     }
@@ -127,7 +128,9 @@ mod tests {
                 };
                 let lines = self.decoder.feed(line.as_bytes());
                 for line in &lines {
-                    self.session.apply(at, line.event());
+                    if let Some(event) = line.event() {
+                        self.session.apply(at, event);
+                    }
                 }
                 self.gate.receive(at, lines);
             }

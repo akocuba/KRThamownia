@@ -626,3 +626,87 @@ fn empty_list_of_ports_is_a_success() {
     let outcome = run(&["devices", "--json"]);
     assert_eq!(json(&outcome)["ports"], serde_json::json!([]));
 }
+
+/// Records and replays a whole saved output of the sketch. Its first line has
+/// the counts of raw data: edges, lost edges, load readings and zeros.
+fn check_raw_data(saved: &str) {
+    let (counts, stream) = saved.split_once('\n').unwrap();
+    let counts = counts.split_whitespace().skip(1).step_by(2);
+    let [edges, lost_edges, loads, zeros] = counts
+        .map(|count| count.parse::<u64>().unwrap())
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("wrong counts");
+    };
+    let script = stream.lines().fold(String::new(), |mut script, line| {
+        let (at_us, line) = line.split_once(' ').unwrap();
+        let at = at_us.parse::<u64>().unwrap() / 1000;
+        writeln!(script, r"{at} data {line}\r\n").unwrap();
+        script
+    });
+    let bench = Bench::new(&script);
+    let last_line = stream.lines().last().unwrap().split_once(' ').unwrap().1;
+    let outcome = bench.record_until_saved(last_line.as_bytes(), &["--arm", "0.60", "--json"]);
+    assert_eq!(outcome.code, Some(0), "{}", outcome.stderr);
+    let expected = serde_json::json!({
+        "edges": edges,
+        "lost_edges": lost_edges,
+        "load_readings": loads,
+        "lost_load_readings": 0,
+        "zeros": zeros,
+        "damaged_lines": 0,
+    });
+    let recording = &json(&outcome)["recording"];
+    assert_eq!(recording["raw_data"], expected);
+    assert_eq!(
+        (&recording["invalid_lines"], &recording["silences"]),
+        (&0.into(), &0.into())
+    );
+    assert_eq!(recording["measurement"]["arm_m"], 0.6);
+    assert!(recording["measurement"]["sample_count"].as_u64().unwrap() > 5);
+
+    let replayed = json(&run(&["replay", &bench.file, "--json", "--details"]));
+    assert_eq!(replayed["session"]["raw_data"], expected);
+    assert_eq!(replayed["session"]["stream"]["invalid_lines"], 0);
+    assert_eq!(replayed["measurements"][0]["original"]["matches"], true);
+    let lines = replayed["lines"].as_array().unwrap();
+    let count = |kind: &str| lines.iter().filter(|line| line["kind"] == kind).count() as u64;
+    assert_eq!((count("raw_load"), count("raw_zero")), (loads, zeros));
+    let summary = format!(
+        "  Surowe dane: zbocza {edges} (utracone {lost_edges}), odczyty wagi {loads} (utracone 0), tary {zeros}, uszkodzone linie 0\n"
+    );
+    let text = run(&["replay", &bench.file, "--details"]).stdout;
+    assert!(text.contains(&summary), "{text}");
+    assert!(
+        text.contains("surowe zbocza od numeru 0, liczba "),
+        "{text}"
+    );
+}
+
+#[test]
+fn raw_data_of_the_sketch_at_full_speed_is_complete() {
+    check_raw_data(include_str!(
+        "../../../../tests/firmware/raw_full_speed.txt"
+    ));
+}
+
+#[test]
+fn raw_data_lost_on_the_board_is_counted() {
+    check_raw_data(include_str!("../../../../tests/firmware/raw_overflow.txt"));
+}
+
+#[test]
+fn probe_counts_raw_data_apart_from_other_lines() {
+    let frame = r"RPM:0.0;G:0.0;MS:200;SEQ:1;STATE:OK\r\n";
+    let raw = r"100 data W01C207BFB120 -182344*BE\r\nP0A3F-07BFA480*00\r\n";
+    let bench = Bench::new(&format!("{raw}\n{}", lines(200, 6000, frame)));
+    let outcome = run(&["probe", &bench.port]);
+    assert_eq!(outcome.code, Some(0), "{}", outcome.stderr);
+    let summary = "Surowe dane: zbocza 0 (utracone 0), odczyty wagi 1 (utracone 0), tary 0, uszkodzone linie 1";
+    assert!(outcome.stdout.contains(summary), "{}", outcome.stdout);
+    assert!(
+        outcome.stdout.contains(", błędne: 1, "),
+        "{}",
+        outcome.stdout
+    );
+}

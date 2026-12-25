@@ -82,7 +82,11 @@ Z07BFB120 -201133 214.4*D0
 
 **Pierwszeństwo ramek.** Surowa linia wychodzi tylko w całości, gdy mieści się w buforze nadawczym, i nie później niż 6 ms przed kolejną ramką. Zakłócenie nie opóźnia więc ramek, ale może przepełnić bufor zboczy. Przy 15 500 RPM z fałszywym zboczem w każdym obrocie dane zajmują około 50% łącza, a przy 80 odczytach HX711 na sekundę około 67%. Wartości pochodzą z symulacji. Czas procesora, sygnał czujnika i zapis kompletny na płytce wymagają sprawdzenia na stanowisku.
 
-Odbiornik Rust jeszcze nie rozpoznaje tych linii. Zapisuje je bez zmian i liczy jako błędne.
+**Odbiornik Rust** zapisuje linie bez zmian, sprawdza sumę kontrolną i układ, a potem liczy odebrane, utracone i uszkodzone dane. Linię rozpoznaje po literze `P`, `W` lub `Z` i cyfrze szesnastkowej. Nie używa jej w decyzjach: sama nie pozwala na Start, nie przerywa ciszy i nie wpływa na koniec tary.
+
+- Strat sprzed pierwszej odebranej linii i po ostatniej nie zna.
+- Cofnięcie zegara o ponad sekundę oznacza restart płytki. Numery liczy wtedy od zera. Gdy płytka działała ponad 35 min i zginęły pierwsze linie po restarcie, liczba utraconych może być błędna. Sam restart pokazuje też SEQ.
+- Zbocza utracone na płytce i w uszkodzonej linii mają wspólny licznik.
 
 ### Zapis liczb w odbiorniku Rust
 
@@ -152,7 +156,7 @@ Do ustalenia pozostają komendy włączające diagnostykę, format odpowiedzi na
 |---|---|---|
 | RPM/G, bez numeru | Odczyty prędkości i obciążenia | Diagnostyka i porównanie z Pythonem |
 | MS/SEQ/STATE, bez numeru | Czas urządzenia, numeracja i stan HX711 | Pełne rozpoznawanie gotowości na podstawie świeżej ramki OK |
-| Linie `P`, `W`, `Z`, bez numeru | Surowe zbocza, odczyty HX711 i zero po tarze, numeracja strat, RPM z całego obrotu | Ramki i polecenia bez zmian. Python pomija nowe linie, a wcześniejszy `hamownia-cli` zapisuje je i liczy jako błędne |
+| Linie `P`, `W`, `Z`, bez numeru | Surowe zbocza, odczyty HX711 i zero po tarze, numeracja strat, RPM z całego obrotu | Ramki i polecenia bez zmian. Python pomija nowe linie, a `hamownia-cli` i okno sprzed tej zmiany zapisują je i liczą jako błędne |
 | Planowane rozszerzenie | Identyfikacja i konfiguracja przez `V`, włączanie strumieni na żądanie | Format i numer przed pierwszym wydaniem pozostają otwarte |
 
 Przy zmianie protokołu aktualizujemy ten dokument wraz ze szkicami, parserem i testami. W historii podajemy numer protokołu, wydanie firmware, różnice względem poprzedniego formatu, skutki dla starszej aplikacji i przykładową wymianę danych. Przykłady służą do przygotowania testów dekodowania, w tym dla podzielonych i uszkodzonych ramek.

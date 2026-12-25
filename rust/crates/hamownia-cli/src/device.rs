@@ -2,7 +2,7 @@
 
 use crate::failure::Failure;
 use crate::json::SCHEMA_VERSION;
-use crate::text::seconds;
+use crate::text::{describe_raw_data, seconds};
 use crate::{json, tell};
 use hamownia_infrastructure::live::{self, LineFormat, ProbeReport, ProbeResult};
 use hamownia_infrastructure::serial::{PortDescription, Ports};
@@ -87,6 +87,7 @@ fn render_json(info: &PortInfo, report: &ProbeReport) -> String {
             "format": report.format.map(format_code),
             "recognized_lines": report.lines,
             "invalid_lines": report.invalid_lines,
+            "raw_data": json::raw_data(&report.raw),
             "first_line_at_us": microseconds(report.first_line_at),
             "mean_interval_us": report.mean_interval.map(microseconds),
         },
@@ -99,8 +100,13 @@ fn render_text(report: &ProbeReport) -> String {
     let interval = report.mean_interval.map_or_else(String::new, |interval| {
         format!(", co {} s", seconds(interval))
     });
+    let raw = if report.raw.is_empty() {
+        String::new()
+    } else {
+        format!("\nSurowe dane: {}", describe_raw_data(&report.raw))
+    };
     format!(
-        "Format {format}, rozpoznane linie: {}, błędne: {}, pierwsza po {} s{interval}",
+        "Format {format}, rozpoznane linie: {}, błędne: {}, pierwsza po {} s{interval}{raw}",
         report.lines,
         report.invalid_lines,
         seconds(report.first_line_at)

@@ -91,7 +91,8 @@ impl TareMonitor {
         None
     }
 
-    /// Call after [`TareMonitor::check`] with the same time for all received bytes.
+    /// Call after [`TareMonitor::check`] with the same time for all received
+    /// bytes, unless they hold only raw sensor data.
     pub fn receive(
         &mut self,
         at: Duration,
@@ -103,6 +104,7 @@ impl TareMonitor {
         }
         lines
             .into_iter()
+            .filter(|line| !line.is_raw())
             .filter_map(|line| match line.content {
                 Ok(Message::Frame(frame)) => self.receive_frame(at, frame),
                 Ok(Message::LegacyReading { load, .. }) => self.receive_rpm_g(at, load),
@@ -113,7 +115,7 @@ impl TareMonitor {
                     }
                     None
                 }
-                Ok(Message::Confirmation(DeviceCommand::ResetRpm)) => None,
+                Ok(Message::Confirmation(DeviceCommand::ResetRpm) | Message::Raw(_)) => None,
                 Err(_) => {
                     self.previous_ok = None;
                     self.previous_rpm_g = None;

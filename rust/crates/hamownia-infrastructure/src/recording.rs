@@ -1,6 +1,7 @@
 //! Records session inputs while the current rules are applied to them.
 
 use crate::arduino_protocol::{DecodedLine, FrameDecoder};
+use crate::raw_stream::{RawCounts, RawMonitor};
 use crate::session_file::{Entry, MeasurementResult, Record, Request, StartSettings};
 use hamownia_core::{
     DeviceCommand, DisconnectReason, Effect, Event, FrameReport, MeasurementStatus, Rejection,
@@ -58,6 +59,7 @@ pub struct Recording<S> {
     store: S,
     session: Session,
     decoder: FrameDecoder,
+    raw: RawMonitor,
     /// Number of the last stored entry.
     entry: u64,
     /// Number of the Start of a measurement whose result is not stored yet.
@@ -78,6 +80,7 @@ impl<S: EntryStore> Recording<S> {
             store,
             session: Session::new(),
             decoder: FrameDecoder::default(),
+            raw: RawMonitor::default(),
             entry: 1,
             started_by: None,
         }
@@ -85,6 +88,10 @@ impl<S: EntryStore> Recording<S> {
 
     pub fn session(&self) -> &Session {
         &self.session
+    }
+
+    pub fn raw_counts(&self) -> RawCounts {
+        self.raw.counts()
     }
 
     pub fn store(&self) -> &S {
@@ -104,13 +111,23 @@ impl<S: EntryStore> Recording<S> {
         let at = self.save(at, Record::BytesReceived(bytes.to_vec()))?;
         let lines = self.decoder.feed(bytes).into_iter();
         let lines = lines
-            .map(|line| ReceivedLine {
-                line,
-                report: self.session.apply(at, line.event()),
+            .map(|line| {
+                self.raw.receive(&line);
+                let event = line.event();
+                ReceivedLine {
+                    line,
+                    report: event.and_then(|event| self.session.apply(at, event)),
+                }
             })
             .collect();
         self.save_result()?;
         Ok(lines)
+    }
+
+    /// Whether the bytes just received hold anything else than raw sensor data.
+    /// `lines` are the ones they completed.
+    pub fn received_ordinary_data(&self, lines: &[ReceivedLine]) -> bool {
+        lines.iter().any(|line| !line.line.is_raw()) || self.decoder.has_unfinished_ordinary_line()
     }
 
     /// Stores the request with the decision of the session, which is returned.

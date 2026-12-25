@@ -50,6 +50,8 @@ Podczas próby na hamowni mierzymy prędkość obrotową i obciążenie, aby wyz
 
 **Dane diagnostyczne czujników** — dodatkowe informacje o poszczególnych odczytach obciążenia i impulsach obrotów, które pozwalają badać zakłócenia między kolejnymi wskazaniami stanowiska.
 
+**Surowe dane czujników** — każde zauważone zbocze czujnika obrotów i każdy odczyt wagi przed przeliczeniem na gramy, z numerem i czasem płytki. Nie wpływają na **pomiar**.
+
 **Próbka pomiaru** — zestaw wartości przyjętych dla jednej chwili **pomiaru**, wraz z wyliczonym momentem obrotowym i mocą.
 
 **Próg przyjęcia próbki** — minimalna prędkość obrotowa, przy której odczyt spełniający pozostałe wymagania może stać się **próbką pomiaru**.

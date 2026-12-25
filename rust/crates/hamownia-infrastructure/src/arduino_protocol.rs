@@ -1,3 +1,4 @@
+use crate::raw_stream::{self, RawLine};
 use hamownia_core::{
     ByteRange, DeviceCommand, DeviceFrame, Event, Grams, LoadStatus, MeasurementError, Rpm,
 };
@@ -22,16 +23,27 @@ pub struct DecodedLine {
 
 impl DecodedLine {
     /// Translates the line for the session, which does not need the error details.
-    pub fn event(&self) -> Event {
-        match self.content {
+    /// `None` for raw sensor data, because it changes no decision.
+    pub fn event(&self) -> Option<Event> {
+        Some(match self.content {
             Ok(Message::Frame(frame)) => Event::FrameReceived {
                 frame,
                 source: self.source,
             },
             Ok(Message::LegacyReading { .. }) => Event::LegacyReadingReceived,
             Ok(Message::Confirmation(command)) => Event::CommandConfirmed(command),
+            Ok(Message::Raw(_)) => return None,
             Err(_) => Event::InvalidLineReceived,
-        }
+        })
+    }
+
+    /// Whether this is raw sensor data, also a damaged one. It comes between
+    /// frames, so it says nothing about them.
+    pub fn is_raw(&self) -> bool {
+        matches!(
+            self.content,
+            Ok(Message::Raw(_)) | Err(FrameError::DamagedRawData)
+        )
     }
 }
 
@@ -45,6 +57,7 @@ pub enum Message {
         load: Grams,
     },
     Confirmation(DeviceCommand),
+    Raw(RawLine),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +98,8 @@ pub enum FrameError {
     InvalidNumber(Field),
     ExtraField,
     UnsupportedState,
+    /// The line starts like raw sensor data, but its layout or checksum is wrong.
+    DamagedRawData,
     Measurement(MeasurementError),
 }
 
@@ -123,6 +138,12 @@ impl FrameDecoder {
         (self.position > self.line_start).then_some(self.current_range())
     }
 
+    /// Whether the bytes after the last LF belong to something else than raw
+    /// sensor data.
+    pub fn has_unfinished_ordinary_line(&self) -> bool {
+        !self.pending.is_empty() && !raw_stream::is_raw(&self.pending)
+    }
+
     fn push_byte(&mut self, byte: u8) -> Option<DecodedLine> {
         self.position += 1;
         if byte != b'\n' {
@@ -134,7 +155,12 @@ impl FrameDecoder {
             return None;
         }
 
-        let content = if self.too_long {
+        let content = if raw_stream::is_raw(&self.pending) {
+            let line = (!self.too_long).then_some(self.pending.as_slice());
+            (line.and_then(raw_stream::parse))
+                .map(Message::Raw)
+                .ok_or(FrameError::DamagedRawData)
+        } else if self.too_long {
             Err(FrameError::LineTooLong)
         } else {
             parse_line(&self.pending)

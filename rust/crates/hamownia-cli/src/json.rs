@@ -5,6 +5,7 @@ use hamownia_core::{
     SkippedCounts, StreamCounts,
 };
 use hamownia_infrastructure::arduino_protocol::{Field, FrameError, Message};
+use hamownia_infrastructure::raw_stream::{RawCounts, RawLine};
 use hamownia_infrastructure::replay::{Mismatch, Replay, ReplayedLine};
 use hamownia_infrastructure::session_file::{
     MeasurementResult, PortInfo, Record, RecordedSession, Request, ResultSample,
@@ -47,6 +48,7 @@ struct Session {
     last_event_at_us: u128,
     rejected_requests: Vec<RejectedRequest>,
     stream: Stream,
+    raw_data: Option<RawData>,
     unfinished_line: Option<Bytes>,
 }
 
@@ -108,6 +110,20 @@ struct Stream {
     /// Overlaps with the lines above. A damaged frame is an invalid line and
     /// also leaves its number missing.
     missing_sequence_numbers: u64,
+}
+
+/// Data sent between frames. The program does not know what the device lost
+/// before the first line and after the last one.
+#[derive(Serialize)]
+pub struct RawData {
+    edges: u64,
+    lost_edges: u64,
+    load_readings: u64,
+    lost_load_readings: u64,
+    zeros: u64,
+    /// Also counted as invalid lines. Their content is counted as lost when the
+    /// next line shows the gap.
+    damaged_lines: u64,
 }
 
 #[derive(Serialize)]
@@ -212,6 +228,21 @@ enum LineContent {
     Confirmation {
         command: &'static str,
     },
+    RawEdges {
+        first_number: u16,
+        count: u16,
+        first_at_device_us: u32,
+    },
+    RawLoad {
+        number: u16,
+        at_device_us: u32,
+        value: i32,
+    },
+    RawZero {
+        at_device_us: u32,
+        value: i32,
+        units_per_gram: f64,
+    },
     Invalid {
         error: &'static str,
         field: Option<&'static str>,
@@ -242,6 +273,7 @@ pub fn render(
             last_event_at_us: last_at.unwrap_or_default().as_micros(),
             rejected_requests: rejected_requests(recorded),
             stream: stream(session.counts(), replay),
+            raw_data: raw_data(&replay.raw_counts()),
             unfinished_line: replay.unfinished_line().map(bytes),
         },
         replay: Comparison {
@@ -393,6 +425,7 @@ fn line(replayed: &ReplayedLine, replay: &Replay) -> Line {
         Ok(Message::Confirmation(command)) => LineContent::Confirmation {
             command: command_code(command),
         },
+        Ok(Message::Raw(raw)) => raw_content(raw),
         Err(error) => {
             let (error, field) = line_error_code(error);
             LineContent::Invalid {
@@ -407,6 +440,50 @@ fn line(replayed: &ReplayedLine, replay: &Replay) -> Line {
         bytes: bytes(replayed.line.source),
         content,
     }
+}
+
+fn raw_content(raw: RawLine) -> LineContent {
+    match raw {
+        RawLine::Edges {
+            first_number,
+            count,
+            first_at_us,
+        } => LineContent::RawEdges {
+            first_number,
+            count,
+            first_at_device_us: first_at_us,
+        },
+        RawLine::Load {
+            number,
+            at_us,
+            value,
+        } => LineContent::RawLoad {
+            number,
+            at_device_us: at_us,
+            value,
+        },
+        RawLine::Zero {
+            at_us,
+            value,
+            units_per_gram,
+        } => LineContent::RawZero {
+            at_device_us: at_us,
+            value,
+            units_per_gram,
+        },
+    }
+}
+
+/// `None` when the device sent no such data, for example with an older sketch.
+pub fn raw_data(counts: &RawCounts) -> Option<RawData> {
+    (!counts.is_empty()).then_some(RawData {
+        edges: counts.edges,
+        lost_edges: counts.lost_edges,
+        load_readings: counts.loads,
+        lost_load_readings: counts.lost_loads,
+        zeros: counts.zeros,
+        damaged_lines: counts.damaged_lines,
+    })
 }
 
 fn difference(mismatch: &Mismatch) -> Difference {
@@ -576,6 +653,7 @@ fn line_error_code(error: FrameError) -> (&'static str, Option<Field>) {
         FrameError::InvalidNumber(field) => ("invalid_number", Some(field)),
         FrameError::ExtraField => ("extra_field", None),
         FrameError::UnsupportedState => ("unsupported_state", None),
+        FrameError::DamagedRawData => ("damaged_raw_data", None),
         FrameError::Measurement(error) => (value_code(error), None),
     }
 }

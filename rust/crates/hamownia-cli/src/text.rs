@@ -3,6 +3,7 @@ use hamownia_core::{
     MeasurementError, MeasurementStatus, Rejection, Sample, StreamCounts,
 };
 use hamownia_infrastructure::arduino_protocol::{Field, FrameError, Message};
+use hamownia_infrastructure::raw_stream::{RawCounts, RawLine};
 use hamownia_infrastructure::replay::{Mismatch, Replay, ReplayedLine};
 use hamownia_infrastructure::session_file::{
     ApplicationInfo, MeasurementResult, Record, RecordedSession, Request, ResultSample,
@@ -85,6 +86,10 @@ fn write_session(out: &mut String, recorded: &RecordedSession, replay: &Replay) 
         }
     }
     write_counts(out, session.counts(), replay)?;
+    let raw = replay.raw_counts();
+    if !raw.is_empty() {
+        writeln!(out, "  Surowe dane: {}", describe_raw_data(&raw))?;
+    }
     if let Some(range) = replay.unfinished_line() {
         writeln!(out, "  Niedokończona linia: {} B", range.end - range.start)?;
     }
@@ -479,8 +484,48 @@ fn write_line(out: &mut String, replayed: &ReplayedLine, replay: &Replay) -> fmt
         Ok(Message::Confirmation(command)) => {
             writeln!(out, "potwierdzenie: {}", describe_command(command))
         }
+        Ok(Message::Raw(RawLine::Edges {
+            first_number,
+            count,
+            first_at_us,
+        })) => writeln!(
+            out,
+            "surowe zbocza od numeru {first_number}, liczba {count}, zegar płytki {first_at_us} µs"
+        ),
+        Ok(Message::Raw(RawLine::Load {
+            number,
+            at_us,
+            value,
+        })) => writeln!(
+            out,
+            "surowa waga numer {number}: {value}, zegar płytki {at_us} µs"
+        ),
+        Ok(Message::Raw(RawLine::Zero {
+            at_us,
+            value,
+            units_per_gram,
+        })) => writeln!(
+            out,
+            "zero po tarze: {value}, {} na gram, zegar płytki {at_us} µs",
+            decimal(units_per_gram)
+        ),
         Err(error) => writeln!(out, "błędna linia, {}", describe_line_error(error)),
     }
+}
+
+/// The same words are used by `record` and `probe`.
+pub fn describe_raw_data(counts: &RawCounts) -> String {
+    let RawCounts {
+        edges,
+        lost_edges,
+        loads,
+        lost_loads,
+        zeros,
+        damaged_lines,
+    } = counts;
+    format!(
+        "zbocza {edges} (utracone {lost_edges}), odczyty wagi {loads} (utracone {lost_loads}), tary {zeros}, uszkodzone linie {damaged_lines}"
+    )
 }
 
 fn describe_rejection(rejection: Rejection) -> &'static str {
@@ -533,6 +578,7 @@ fn describe_line_error(error: FrameError) -> String {
         }
         FrameError::ExtraField => "nadmiarowe pole".to_owned(),
         FrameError::UnsupportedState => "nieznany STATE".to_owned(),
+        FrameError::DamagedRawData => "uszkodzone surowe dane".to_owned(),
         FrameError::Measurement(error) => describe_value_error(error).to_owned(),
     }
 }

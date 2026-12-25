@@ -1,3 +1,4 @@
+import os
 import random
 import re
 import shutil
@@ -75,6 +76,27 @@ class Frames(Sketches):
 
 class RawData(Sketches):
     """Every noticed edge and every HX711 conversion is sent or counted as lost."""
+
+    def test_saved_streams_match_the_sketch(self):
+        """The Rust tests record and replay these files and compare the counts."""
+        load = ["scale 100000", "load 0 -201133", "load 2600000 -308333"]
+        spinning = [(at + 2_500_000, sign) for at, sign in revolutions(3871, 503, 500)]
+        noise = [(3_500_000 + 125 * number, "-+"[number % 2]) for number in range(3000)]
+        calm = [(at + 2_500_000, sign) for at, sign in revolutions(9232, 1200, 108)]
+        after = [(at + 1_500_000, sign) for at, sign in calm]
+        for name, edges, overflows in [("raw_full_speed.txt", spinning, False),
+                                       ("raw_overflow.txt", calm + noise + after, True)]:
+            with self.subTest(name):
+                result = self.run_timed(edges, 5 * SECOND, *load)
+                self.assert_consistent(result)
+                self.assertEqual(result.lost_edges() > 0, overflows)
+                self.assertEqual(result.lost_edges() + len(result.edges), len(result.noticed))
+                counts = [len(result.edges), result.lost_edges(), len(result.readings), len(result.zeros)]
+                expected = ["edges {} lost {} loads {} zeros {}".format(*counts), *result.sent]
+                path = FIXTURES / name
+                if os.environ.get("SAVE_STREAMS"):
+                    path.write_text("\n".join(expected) + "\n", encoding="ascii", newline="\n")
+                self.assertEqual(path.read_text(encoding="ascii").splitlines(), expected)
 
     def test_checksum_of_the_reference_text(self):
         self.assertEqual(checksum(b"123456789"), 0xF4)
@@ -279,6 +301,7 @@ class Result:
         self.noticed, self.conversions, self.frames, self.other = [], [], [], []
         self.edges, self.readings, self.zeros = {}, {}, []
         self.waits = []  # How long the port still sent something else before a frame.
+        self.sent = []
         self.bytes = 0
         for line in output.split("\n")[:-1]:
             kind, at, text = line.split(" ", 2)
@@ -290,6 +313,7 @@ class Result:
             elif kind == "TX":
                 written, text = text.split(" ", 1)
                 self.bytes += len(text) + 1
+                self.sent.append(f"{at} {text.rstrip()}")
                 if text.startswith("RPM:"):
                     self.waits.append(at - int(written))
                 self.receive(at, text)

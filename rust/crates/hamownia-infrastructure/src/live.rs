@@ -18,7 +18,8 @@ pub use storage::{BatchWriter, QUEUE_CAPACITY, Saved, Storage, StorageFailure, S
 pub use tare::{LineFormat, RequestedTare};
 
 use crate::arduino_protocol::{Message, encode_command};
-use crate::recording::{EntryStore, Recording};
+use crate::raw_stream::{self, RawCounts};
+use crate::recording::{EntryStore, ReceivedLine, Recording};
 use crate::serial::DevicePort;
 use crate::session_file::Request;
 use hamownia_core::{
@@ -78,9 +79,12 @@ pub enum Notice {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Progress {
     pub bytes: u64,
+    /// Without raw sensor data.
     pub recognized_lines: u64,
     pub invalid_lines: u64,
-    /// The beginning of the last ended line without its terminator.
+    pub raw: RawCounts,
+    /// The beginning of the last ended line without its terminator. Raw sensor
+    /// data is skipped.
     pub last_line: Vec<u8>,
 }
 
@@ -205,8 +209,8 @@ struct Live<'a, P, S> {
 }
 
 impl<P: DevicePort, S: EntryStore> Live<'_, P, S> {
-    /// Handles one read and returns whether it completed a line. An error ends
-    /// the recording.
+    /// Handles one read and returns whether it completed a line. Raw sensor data
+    /// alone does not count. An error ends the recording.
     fn step(
         &mut self,
         buffer: &mut [u8],
@@ -274,7 +278,11 @@ impl<P: DevicePort, S: EntryStore> Live<'_, P, S> {
             .recording
             .receive(at, bytes)
             .map_err(|_| RecordingEnd::StorageStopped)?;
-        self.count(bytes, lines.iter().map(|line| &line.line.content));
+        self.count(bytes, &lines);
+        // Raw data alone must not hide missing frames.
+        if !self.recording.received_ordinary_data(&lines) {
+            return Ok(false);
+        }
         if let Some(SilenceChange::Ended(silence)) = self.silence.receive(at) {
             notify(Notice::SilenceEnded(silence));
         }
@@ -294,20 +302,20 @@ impl<P: DevicePort, S: EntryStore> Live<'_, P, S> {
         Ok(!lines.is_empty())
     }
 
-    fn count<'l, E: 'l>(
-        &mut self,
-        bytes: &[u8],
-        lines: impl Iterator<Item = &'l Result<Message, E>>,
-    ) {
+    fn count(&mut self, bytes: &[u8], lines: &[ReceivedLine]) {
         self.progress.bytes += bytes.len() as u64;
         for line in lines {
-            match line {
+            match line.line.content {
+                Ok(Message::Raw(_)) => {}
                 Ok(_) => self.progress.recognized_lines += 1,
                 Err(_) => self.progress.invalid_lines += 1,
             }
         }
+        self.progress.raw = self.recording.raw_counts();
         for &byte in bytes {
-            if byte == b'\n' {
+            if byte == b'\n' && raw_stream::is_raw(&self.line) {
+                self.line.clear();
+            } else if byte == b'\n' {
                 if self.line.last() == Some(&b'\r') {
                     self.line.pop();
                 }

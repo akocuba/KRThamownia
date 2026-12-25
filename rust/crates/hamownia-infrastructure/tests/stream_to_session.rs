@@ -34,7 +34,7 @@ impl Stream {
         let lines = self.decoder.feed(chunk);
         let decisions = lines
             .iter()
-            .map(|line| self.session.apply(ms(at), line.event()))
+            .map(|line| (line.event()).and_then(|event| self.session.apply(ms(at), event)))
             .map(|report| report.map(|report| report.decision))
             .collect();
         (lines, decisions)

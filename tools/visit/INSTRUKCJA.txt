@@ -1,8 +1,8 @@
 ﻿DRUGA WIZYTA NA STANOWISKU
 
-Cel: wgrać nowy program płytki i nagrać z nim pracę silnika, żeby ustalić,
-skąd biorą się fałszywe obroty. Rób kroki po kolei. Gdy brakuje czasu, pomiń
-krok 6.
+To lekka próba obrotów, zapisu i kierunku nacisku, bez pełnej mocy.
+Moc na ekranie jest na razie zawyżona, na 6. biegu około 13,6 raza, więc jej
+nie oceniaj. Rób kroki po kolei. Gdy brakuje czasu, pomiń krok 6.
 
 ZABIERZ
   Ten folder na dwóch pendrive'ach, ciężar o znanej masie, najlepiej dwa,
@@ -42,13 +42,18 @@ Przykłady używają portu COM6. Wpisz numer, który pokaże devices.
    Otwórz folder, w pasku adresu wpisz cmd i naciśnij Enter.
 
 2. STANOWISKO, silnik wyłączony
-   Zdjęcia: ramię z boku z miarką trzymaną POZIOMO od środka osi, wokół której
-   obraca się ramię, do miejsca nacisku na wagę, oraz płytka z przewodami.
-   Ma być 60 cm. Inny wynik zapisz i w kroku 7 zamiast 0.60 wpisuj go
-   w metrach, z kropką: 55 cm to 0.55.
+   Zdjęcia:
+     * ramię z boku z miarką trzymaną POZIOMO od środka osi, wokół której
+       obraca się ramię, do miejsca nacisku na wagę. Ma być 60 cm. Inny wynik
+       zapisz i w kroku 7 zamiast 0.60 wpisuj go w metrach, z kropką: 55 cm
+       to 0.55
+     * płytka z przewodami i napis na tensometrze
+     * manometr z bliska i miejsce, do którego jest podłączony
+     * tabliczki zaworów, oznaczenie i grubość węża ssącego
    Przewody: DOUT 6, SCK 5, czujnik obrotów 2. Inne: zapisz i zakończ.
-   Policz i zapisz, ile razy obraca się wał z magnesem na 10 pełnych obrotów
-   dużej zębatki.
+   Przełożenie: zapłon wyłączony, 6. bieg, zawór obciążający całkiem otwarty.
+   Obracaj ręką wał z magnesem, aż duża zębatka zrobi jeden pełny obrót. Ma
+   wyjść około 13,6 obrotu wału. Inny wynik zapisz.
    Podłącz płytkę:
      .\hamownia-cli devices
    Ma być port z "USB 1A86:7523". Gdy go nie ma: inne gniazdo, inny kabel.
@@ -178,8 +183,19 @@ Przykłady używają portu COM6. Wpisz numer, który pokaże devices.
 
    Gdy krok 5b lub 5c zabronił uruchamiać silnik, pomiń b i c.
 
-   ODCIĄŻ I WYŁĄCZ SILNIK, gdy:
+   ZAWÓR OBCIĄŻAJĄCY przed uruchomieniem silnika całkiem otwórz. Obciążasz,
+   gdy go po trochu przymykasz. NIGDY nie zamykaj go do końca, bo nie wiemy,
+   czy coś ograniczy wtedy ciśnienie. Odciążasz, gdy go całkiem otwierasz.
+
+   BIEG: 6. przez całe nagranie. Gdy trzeba ruszyć na niższym, wrzuć 6. przed
+   obciążeniem. Pod obciążeniem nie zmieniaj biegu. Numer biegu zapisz na
+   kartce przy każdym nagraniu, także gdy był inny niż 6.
+
+   ODCIĄŻ I WYŁĄCZ SILNIK, gdy spełni się choć jeden warunek:
      * do granicy z kroku 5c brakuje mniej niż 500, np. G 3600 przy 4038
+     * manometr na wężu wychodzącym z pompy pokazuje 30 bar. Gdy jest gdzie
+       indziej albo słabo na nim widać 30 bar, pilnuj samej granicy G. Manometr
+       jej nie zastępuje: bez granicy G nie obciążaj
      * G nie rośnie mimo obciążania albo linia nie ma STATE:OK
      * G ma wyraźnie inny znak niż przy ciężarze, opis niżej
      * pojawiło się podsumowanie, czyli skończył się czas nagrania
@@ -187,9 +203,9 @@ Przykłady używają portu COM6. Wpisz numer, który pokaże devices.
        odciążenia albo utrata połączenia. Ostatnie G jest wtedy nieaktualne
 
    INNY ZNAK G, np. -300, gdy ciężar pokazywał 713. Silnik może unosić rurkę,
-   więc moc jest błędna, a granica nic nie znaczy. Za każdym razem wyłącz
-   silnik, zrób zdjęcie rurki i tensometru, zapisz, co widać, i zachowaj
-   krótkie nagranie. Nie obciążaj już silnika i pomiń c.
+   a wtedy granica nic nie znaczy. Za każdym razem wyłącz silnik, zrób zdjęcie
+   rurki i tensometru, zapisz, co widać, i zachowaj krótkie nagranie. Nie
+   obciążaj już silnika i pomiń c.
 
    b) Z silnikiem, pierwszy raz krótko. Uruchom polecenie, a silnik włącz
       dopiero po "Pomiar rozpoczęty":
@@ -200,15 +216,17 @@ Przykłady używają portu COM6. Wpisz numer, który pokaże devices.
       Podsumowanie ma pokazać zbocza większe od 0 i "utracone 0". Gdy coś
       utracono, zapisz liczbę, ale nie powtarzaj z tego powodu pomiaru.
 
-   c) Z silnikiem, właściwy przebieg. Silnik włącz znów dopiero po "Pomiar
-      rozpoczęty". Masz 30 minut razem z rozgrzaniem i wyłączeniem silnika:
+   c) Z silnikiem, spokojny bieg z lekkim obciążeniem. Silnik włącz znów
+      dopiero po "Pomiar rozpoczęty". Masz najwyżej 30 minut razem
+      z rozgrzaniem i wyłączeniem silnika:
         .\hamownia-cli record COM6 nagrania\silnik-2.krt --arm 0.60 --duration 1800
         .\hamownia-cli replay nagrania\silnik-2.krt
-      Obciążaj STOPNIOWO. G widać tylko co 5 s, więc po każdym zwiększeniu
-      poczekaj na nową linię. Zakończ tak jak b.
+      Obciążaj STOPNIOWO i nie szukaj największej mocy. G widać tylko
+      co 5 s, więc po każdym zwiększeniu poczekaj na nową linię. Zakończ tak
+      jak b.
 
-   RPM SKACZE PONAD MOŻLIWOŚCI SILNIKA, np. 20000: dokończ krótkie nagranie,
-   zachowaj je i nie ufaj mocy z tego pomiaru.
+   RPM SKACZE PONAD MOŻLIWOŚCI SILNIKA, np. 20000: dokończ krótkie nagranie
+   i je zachowaj.
 
    GDY POMIAR SIĘ NIE UDA, najpierw wyłącz silnik. Powtórz najwyżej raz.
      * nie ma "Pomiar rozpoczęty": nie włączaj silnika. Program sam skończy

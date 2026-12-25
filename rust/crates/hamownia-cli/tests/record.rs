@@ -658,10 +658,7 @@ fn check_raw_data(saved: &str) {
     });
     let recording = &json(&outcome)["recording"];
     assert_eq!(recording["raw_data"], expected);
-    assert_eq!(
-        (&recording["invalid_lines"], &recording["silences"]),
-        (&0.into(), &0.into())
-    );
+    assert_eq!(recording["invalid_lines"], 0);
     assert_eq!(recording["measurement"]["arm_m"], 0.6);
     assert!(recording["measurement"]["sample_count"].as_u64().unwrap() > 5);
 

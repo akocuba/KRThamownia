@@ -62,9 +62,10 @@ void advance(uint64_t us) {
     }
     now_us = std::max(now_us, end);
 }
-unsigned long millis() { return static_cast<uint32_t>(now_us / 1000); }
+// 32 bits as on Uno. A 64-bit long on Linux would break differences after the wrap.
+uint32_t millis() { return static_cast<uint32_t>(now_us / 1000); }
 // A real Uno counts in steps of 4 us.
-unsigned long micros() { return static_cast<uint32_t>(now_us) & ~3u; }
+uint32_t micros() { return static_cast<uint32_t>(now_us) & ~3u; }
 void delay(unsigned long ms) { advance(ms * 1000); }
 void noInterrupts() { interrupts_on = false; }
 void interrupts() { interrupts_on = true; serve_interrupt(); }

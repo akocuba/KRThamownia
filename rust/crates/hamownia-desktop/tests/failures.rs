@@ -3,8 +3,8 @@
 
 use eframe::egui::accesskit::{Role, Toggled};
 use eframe::egui::{
-    Color32, Event, Id, Key, Modifiers, MouseWheelSource, MouseWheelUnit, Popup, Rect, Shape,
-    TouchPhase, Ui, ViewportCommand, ViewportEvent, ViewportId, pos2, vec2,
+    Color32, Event, Id, Key, Modifiers, MouseWheelSource, MouseWheelUnit, Order, Popup, Rect,
+    Shape, TouchPhase, Ui, ViewportCommand, ViewportEvent, ViewportId, pos2, vec2,
 };
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -294,6 +294,15 @@ impl Window {
         self.pass();
         self.pass();
         assert!(self.shows("Zęby: silnik"));
+    }
+
+    /// The place of the only open list.
+    fn open_list(&self) -> Rect {
+        self.harness.ctx.memory(|memory| {
+            let layers = memory.areas().visible_layer_ids();
+            let list = layers.iter().find(|layer| layer.order == Order::Foreground);
+            memory.area_rect(list.unwrap().id).unwrap()
+        })
     }
 
     fn choose_gear(&mut self, number: u8) {
@@ -1151,6 +1160,30 @@ fn axes_shrink_in_a_measurement_only_when_something_disappears() {
     window.stop(2);
     window.pass();
     assert_eq!(last_rpm(&window), 3000);
+}
+
+/// An open session draws the window on its own, also when nobody touches it.
+#[test]
+fn open_list_does_not_grow_in_a_session() {
+    let mut window = Window::connected("list-still");
+    // The second one is a maximized window.
+    for size in [vec2(1391.0, 771.0), vec2(1920.0, 1137.0)] {
+        window.harness.set_size(size);
+        window.pass();
+        for name in ["Bieg", "Porównanie"] {
+            let list = (window.harness).get_by_role_and_label(Role::ComboBox, name);
+            list.click();
+            window.wait_a_moment();
+            let place = window.open_list();
+            for _ in 0..200 {
+                window.pass();
+                assert_eq!(window.open_list(), place, "{name} {size}");
+            }
+            window.harness.key_press(Key::Escape);
+            window.pass();
+            window.pass();
+        }
+    }
 }
 
 #[test]

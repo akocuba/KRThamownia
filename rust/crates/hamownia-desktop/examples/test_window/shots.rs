@@ -14,6 +14,7 @@ use hamownia_infrastructure::serial::{DevicePort, PortDescription, PortError, Po
 use hamownia_infrastructure::session_file::PortInfo;
 use hamownia_infrastructure::settings::SettingsFile;
 use std::collections::VecDeque;
+use std::env;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -23,10 +24,14 @@ use std::time::{Duration, Instant};
 
 pub const USAGE: &str = "zrzuty KATALOG SCENA [1280x720] [skala=1.25] [czcionka-zastepcza]";
 
+/// The left top corner of the window, for example `1920,0`. Whoever starts the
+/// scene chooses a screen that nobody uses.
+const POSITION: &str = "HAMOWNIA_ZRZUTY_POZYCJA";
+
 /// Every scene saves one or more moments.
 pub const SCENES: &str = "przebieg cisza odczyt awaria awaria-programu laczenie nieudane tara tara-bez-potwierdzenia \
     tara-niewyslana bez-pliku stary-program brak-danych utrata rozlaczenie skala wiele ramie \
-    lista pytania zapisuje fokus porownanie lista-porownania rozne-ramie \
+    lista pytania zapisuje fokus porownanie lista-porownania otwarte-listy rozne-ramie \
     zblizenie poza-widokiem ukryty-moment duzy-wykres duzy-wykres-awaria \
     zapamietane brak-portu zle-ramie zle-ustawienia ustawienia-niezapisane";
 
@@ -91,7 +96,7 @@ pub fn run(arguments: &[String]) -> Option<eframe::Result> {
     };
     let scene = choose_scene(scene)?;
     let options = read_options(options)?;
-    let sessions = std::env::temp_dir().join(format!("hamownia-zrzuty-{}", process::id()));
+    let sessions = env::temp_dir().join(format!("hamownia-zrzuty-{}", process::id()));
     for new in [Path::new(directory), &sessions] {
         if let Err(error) = fs::create_dir_all(new) {
             eprintln!("{}: {error}", new.display());
@@ -135,12 +140,17 @@ pub fn run(arguments: &[String]) -> Option<eframe::Result> {
         sessions,
     };
     let scale = options.scale;
+    // The window must not take the keyboard from the one in use.
+    let mut viewport = ViewportBuilder::default()
+        .with_inner_size(options.size.map(|side| side * scale))
+        .with_min_inner_size(SMALLEST_WINDOW.map(|side| side * scale))
+        .with_active(false);
+    if let Ok(position) = env::var(POSITION) {
+        let (x, y) = position.split_once(',')?;
+        viewport = viewport.with_position([x.parse().ok()?, y.parse().ok()?]);
+    }
     let options = eframe::NativeOptions {
-        // The window must not take the keyboard from the one in use.
-        viewport: ViewportBuilder::default()
-            .with_inner_size(options.size.map(|side| side * scale))
-            .with_min_inner_size(SMALLEST_WINDOW.map(|side| side * scale))
-            .with_active(false),
+        viewport,
         ..eframe::NativeOptions::default()
     };
     Some(eframe::run_native(
@@ -392,6 +402,19 @@ fn choose_scene(name: &str) -> Option<Scene> {
             (14.0, Press(Key::Tab)),
             (14.5, Press(Key::Enter)),
             (15.5, Save("lista-porownania")),
+        ]),
+        // Both pictures of a list have to show it in the same size.
+        "otwarte-listy" => usual(vec![
+            (5.0, Step::FocusGears),
+            (5.5, Press(Key::Enter)),
+            (6.5, Save("biegi-na-poczatku")),
+            (22.5, Save("biegi-po-16-s")),
+            (23.0, Press(Key::Escape)),
+            (23.5, Focus("Start (F5)")),
+            (24.0, Press(Key::Tab)),
+            (24.5, Press(Key::Enter)),
+            (25.5, Save("porownanie-na-poczatku")),
+            (41.5, Save("porownanie-po-16-s")),
         ]),
         // The new digits come after the old ones or before them.
         "rozne-ramie" => usual(vec![

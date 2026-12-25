@@ -3,8 +3,8 @@
 
 use hamownia_core::{
     ByteRange, Command, DeviceCommand, DeviceFrame, DisconnectReason, Effect, Event, FrameDecision,
-    FrameReport, Grams, LoadStatus, MeasurementError, MeasurementStatus, Meters, Rejection, Rpm,
-    Session,
+    FrameReport, GearRatio, Grams, LoadStatus, MeasurementError, MeasurementStatus, Meters,
+    Rejection, Rpm, Session,
 };
 use std::time::Duration;
 
@@ -584,5 +584,44 @@ fn stop_needs_an_active_measurement() {
     assert_eq!(
         ready_session().execute(ms(10), Command::Stop),
         Err(Rejection::NoActiveMeasurement)
+    );
+}
+
+#[test]
+fn recalculation_changes_only_the_torque_and_power() {
+    let mut session = active_session();
+    // Equal torques, so the first of them stays the maximum. The sign is ignored.
+    for (number, rpm, load) in [
+        (5, 3000.0, -1000.0),
+        (6, 9000.0, 1000.0),
+        (7, 9000.0, -900.0),
+    ] {
+        let device_ms = 200 * number;
+        let reading = frame(rpm, fresh(load), device_ms, number);
+        receive(&mut session, u64::from(device_ms) - 800, reading);
+    }
+    receive_ok(&mut session, 800, 299.0, 1600, 8);
+    session.execute(ms(900), Command::Stop).unwrap();
+
+    let live = &session.measurements()[0];
+    let ratio = GearRatio::new(10.0).unwrap();
+    let engine = live.recalculate(ratio).unwrap();
+    assert_eq!(engine.samples().len(), 3);
+    for (engine, live) in engine.samples().iter().zip(live.samples()) {
+        let (new, old) = (engine.reading.calculation, live.reading.calculation);
+        assert_eq!((new.load, new.force), (old.load, old.force));
+        assert_eq!(new.pump_torque, old.torque);
+        let torque = old.torque.newton_meters() / 10.0;
+        assert_eq!(new.torque.newton_meters(), torque);
+        assert_eq!(engine.reading.rpm, live.reading.rpm);
+        assert_eq!((engine.elapsed, engine.source), (live.elapsed, live.source));
+    }
+    assert_eq!(engine.max_torque(), Some(&engine.samples()[0]));
+    assert_eq!(engine.max_power(), Some(&engine.samples()[1]));
+    assert_eq!(engine.status(), live.status());
+    assert_eq!(engine.ended_at(), live.ended_at());
+    assert_eq!(
+        (engine.counts(), engine.skipped()),
+        (live.counts(), live.skipped())
     );
 }

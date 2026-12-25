@@ -469,7 +469,17 @@ fn assert_replayed(file: &str, status: &str, original: &str) {
     assert_eq!(replayed.code, Some(0), "{}", replayed.stderr);
     let text = replayed.stdout;
     assert!(text.contains(&format!("Pomiar 1: {status}\n")), "{text}");
-    let expected = format!("{RESULT}  Wynik pierwotny: {original}\n");
+    let saved = match original {
+        "zgodny" => ", zapisano 2,09 KM przy 3000 RPM",
+        _ => "",
+    };
+    let expected = format!(
+        "  Próbki: 2 (pominięte: poniżej progu 0, bez świeżego obciążenia 0, błąd obliczeń 0)
+  Maks. moment na pompie: 24,52 N·m przy 300 RPM
+  Moc: nieznana bez biegu{saved}
+  Wynik pierwotny: {original}
+"
+    );
     assert!(text.ends_with(&expected), "{text}");
 }
 

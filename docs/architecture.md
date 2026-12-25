@@ -354,7 +354,18 @@ Domyślnie `replay` podaje podsumowanie. `--details` dodaje próbki i ocenę ka�
 | `measurements` | Status, ramię, granice, powody pominięcia ramek, `stream` pomiaru oraz pełne próbki `max_torque` i `max_power`. Bez próbek oba maksima mają `null` |
 | `measurements[].original` | Wynik pierwotny: `start_event`, `matches`, `status`, `ended_at_us`, `sample_count`, `differing_samples`, `skipped`, `stream`, `max_torque`, `max_power`. `null`, gdy nie ma go w pliku |
 | `unmatched_results` | Zapisane wyniki pomiarów, których Start bieżące reguły odrzucają. Te same pola, a `matches` i `differing_samples` mają `null` |
+| `recalculated` | Tylko z `--gear` lub `--ratio`. `gear`, `chain` (`engine_teeth`, `pump_teeth`), `gear_ratio` i `measurements` z `number`, `max_torque`, `max_power`, a z `--details` także `samples`. Tu `torque_nm` dotyczy wału silnika, a `pump_torque_nm` pompy. `gear` i `chain` mają `null` przy `--ratio` |
 | `measurements[].samples`, `lines` | Tylko z `--details`. Linia ma `kind` równe `frame`, `legacy_reading`, `confirmation`, `raw_edges`, `raw_load`, `raw_zero` albo `invalid`. Ramka ma `decision`, a błędna linia `error`. Pole `error` ma też ramka z decyzją `calculation_failed`, dlatego błędne linie rozpoznajemy po `kind` |
+
+Plik nie zawiera biegu, więc pola `torque_nm` poza `recalculated` dotyczą pompy, a `power_km` jest zawyżone o przełożenie. Tekst pisze wtedy „Maks. moment na pompie” i „Moc: nieznana bez biegu, zapisano 37,70 KM”. Moc na silniku podaje przeliczenie, które nie zmienia pliku ani sprawdzenia zgodności:
+
+```text
+hamownia-cli replay silnik.krt --gear 6
+hamownia-cli replay silnik.krt --gear 6 --chain 15/52
+hamownia-cli replay silnik.krt --ratio 13.2
+```
+
+`--chain` podaje zęby łańcucha na silniku i pompie, od 5 do 99, domyślnie 14/52. `--ratio` zastępuje `--gear`. Podana wartość dotyczy wszystkich pomiarów w pliku. Przeliczamy próbki z odtworzenia, a maksima wybieramy ponownie tą samą regułą. Nagranie bez pomiaru daje „Nic nie przeliczono: nagranie nie zawiera pomiaru” i kod 0.
 
 Wartości, na których mogą polegać skrypty:
 
@@ -425,7 +436,7 @@ Pole `PRAGMA user_version` zawiera rosnący numer całkowity wersji schematu pli
 
 #### Schemat v2
 
-Każda zmiana schematu oznacza nowy numer. Schemat 1 powstał przed pierwszą wizytą na stanowisku i zawiera tylko tabele `session` i `events`. Schemat 2 dodaje do nich tabele `measurements` i `samples`. Czytnik obsługuje oba, a nowe pliki mają schemat 2. Program, który zna tylko schemat 1, odmawia otwarcia nowszego pliku. Odczytu schematu 1 pilnuje test na pliku `crates/hamownia-infrastructure/tests/files/schema-1.krt`, nagranym raz przez program z commita f9f9fb0 na porcie testowym. Pliku nie tworzymy ponownie.
+Każda zmiana schematu oznacza nowy numer. Schemat 1 powstał przed pierwszą wizytą na stanowisku i zawiera tylko tabele `session` i `events`. Schemat 2 dodaje do nich tabele `measurements` i `samples`. Czytnik obsługuje oba, a nowe pliki mają schemat 2. Program, który zna tylko schemat 1, odmawia otwarcia nowszego pliku. Odczytu schematu 1 pilnuje test na pliku `crates/hamownia-infrastructure/tests/files/schema-1.krt`, nagranym raz przez program z commita f9f9fb0 na porcie testowym. Pliku nie tworzymy ponownie. Tak samo `schema-2.krt`, nagrany przez commit 2373c90, pilnuje dokładnych wartości pomiaru zapisanego bez biegu.
 
 | Tabela | Zawartość |
 |---|---|
@@ -534,6 +545,16 @@ W bibliotece `hamownia-core` kluczowe wielkości fizyczne reprezentujemy własny
 | Moc | KM (konie mechaniczne metryczne) | Typ `Power` przechowuje w pilocie wartość w KM |
 
 W pilocie zachowujemy wzór i kolejność działań z [measurement.py](../measurement.py). Moc w KM obliczamy jako `rpm * torque_nm / 7023.5`. Dla 3000 RPM, −1000 g, ramienia 0,5 m i reguły wartości bezwzględnej otrzymujemy 9,80665 N, 4,903325 N·m i około 2,09439382 KM. Prezentacja 2,09 KM nie zmienia wartości w obliczeniach.
+
+Ten wzór zawyża moc o przełożenie, bo obroty mierzymy na wale silnika, a moment na pompie. Z podanym biegiem najpierw liczymy moment na silniku, zgodnie z [ADR-0012](adr/0012-moc-na-wale-silnika.md):
+
+```text
+przełożenie = (zęby pompy / zęby silnika) * (75 / 19) * (zębatka wtórna / pierwotna biegu)
+moment_silnika = moment_pompy / przełożenie
+moc = rpm * moment_silnika / 7023.5
+```
+
+Dla 9000 RPM, −5000 g, ramienia 0,6 m, 6. biegu i łańcucha 14/52 przełożenie wynosi 13,576. Moment 29,42 N·m na pompie daje 2,17 N·m na silniku i 2,78 KM zamiast 37,70 KM. Strat w napędzie nie uwzględniamy. Na razie robi to tylko [`replay --gear`](#odpowiedź-replay). Okno i `record` pokazują jeszcze moment na pompie i moc zawyżoną.
 
 Oddzielamy interpretację komunikatu, poprawność liczbową odczytu, ocenę jego wiarygodności i decyzję o przyjęciu próbki. Plik sesji zachowuje wejście niezależnie od wyniku tych kroków.
 

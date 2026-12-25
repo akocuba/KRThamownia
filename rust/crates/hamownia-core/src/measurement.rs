@@ -1,5 +1,5 @@
 use crate::session::{ByteRange, FrameDecision};
-use crate::{CalculatedReading, EvaluatedReading, MeasurementError, Meters};
+use crate::{CalculatedReading, EvaluatedReading, GearRatio, MeasurementError, Meters, calculate};
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,6 +155,26 @@ impl Measurement {
     }
 
     /// An exact tie keeps the earlier sample as the maximum.
+    /// The same accepted samples with the torque and power on the engine shaft.
+    /// The maxima are chosen again by the rule of a live measurement.
+    pub fn recalculate(&self, ratio: GearRatio) -> Result<Self, MeasurementError> {
+        let mut recalculated = Self {
+            samples: Vec::with_capacity(self.samples.len()),
+            max_torque: None,
+            max_power: None,
+            ..*self
+        };
+        for sample in &self.samples {
+            let CalculatedReading { rpm, calculation } = sample.reading;
+            let calculation = calculate(rpm, calculation.load, self.arm, Some(ratio))?;
+            recalculated.add_sample(Sample {
+                reading: CalculatedReading { rpm, calculation },
+                ..*sample
+            });
+        }
+        Ok(recalculated)
+    }
+
     fn add_sample(&mut self, sample: Sample) {
         let torque = |s: &Sample| s.reading.calculation.torque.newton_meters();
         let power = |s: &Sample| s.reading.calculation.power.metric_horsepower();

@@ -52,6 +52,12 @@ Podczas próby na hamowni mierzymy prędkość obrotową i obciążenie, aby wyz
 
 **Surowe dane czujników** — każde zauważone zbocze czujnika obrotów i każdy odczyt wagi przed przeliczeniem na gramy, z numerem i czasem płytki. Nie wpływają na **pomiar**.
 
+**Moment na pompie** — moment obrotowy wyznaczony z siły na ramieniu pompy, za skrzynią i łańcuchem.
+
+**Moment na silniku** — **moment na pompie** podzielony przez **przełożenie**, bez uwzględnienia strat w napędzie. Z niego liczymy moc.
+
+**Przełożenie** — liczba obrotów wału silnika na jeden obrót pompy. Zależy od biegu i zębów łańcucha.
+
 **Próbka pomiaru** — zestaw wartości przyjętych dla jednej chwili **pomiaru**, wraz z wyliczonym momentem obrotowym i mocą.
 
 **Próg przyjęcia próbki** — minimalna prędkość obrotowa, przy której odczyt spełniający pozostałe wymagania może stać się **próbką pomiaru**.

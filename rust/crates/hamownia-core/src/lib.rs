@@ -2,6 +2,7 @@
 
 mod calculation;
 mod comparison;
+mod drivetrain;
 mod evaluation;
 mod measurement;
 mod readiness;
@@ -10,6 +11,7 @@ mod units;
 
 pub use calculation::{Calculation, Force, Power, Torque, calculate};
 pub use comparison::{SettingDifference, choose_previous, find_difference};
+pub use drivetrain::{Chain, Gear, GearRatio};
 pub use evaluation::{CalculatedReading, EvaluatedReading, MIN_SAMPLE_RPM, evaluate_reading};
 pub use measurement::{Measurement, MeasurementStatus, Sample, SkippedCounts, StreamCounts};
 pub use readiness::MAX_READING_AGE;
@@ -28,5 +30,8 @@ pub enum MeasurementError {
     InvalidRpm,
     InvalidArmLength,
     InvalidLoad,
+    InvalidGear,
+    InvalidChain,
+    InvalidGearRatio,
     Overflow,
 }

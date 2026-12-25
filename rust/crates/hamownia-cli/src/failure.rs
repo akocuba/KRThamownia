@@ -25,6 +25,10 @@ impl Failure {
             .iter()
             .find_map(|kind| error.get(*kind))
             .map(|value| value.to_string());
+        // A repeated argument conflicts with itself.
+        let other = (error.get(ContextKind::PriorArg))
+            .map(|value| value.to_string())
+            .filter(|other| argument.as_ref() != Some(other));
         let problem = match error.kind() {
             ErrorKind::MissingRequiredArgument => "brakuje argumentu",
             ErrorKind::MissingSubcommand | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => {
@@ -32,10 +36,12 @@ impl Failure {
             }
             ErrorKind::InvalidSubcommand => "nieznane polecenie",
             ErrorKind::UnknownArgument => "nieznany argument",
+            ErrorKind::ArgumentConflict if other.is_some() => "nie można podać razem",
             ErrorKind::ArgumentConflict => "powtórzony argument",
             _ => "nieprawidłowy argument",
         };
         let name = argument.as_deref().unwrap_or_default();
+        let name = other.map_or(name.to_owned(), |other| format!("{name} i {other}"));
         let separator = if name.is_empty() { "" } else { " " };
         Self {
             exit_code: 2,
@@ -120,6 +126,17 @@ impl Failure {
             code: "invalid_arguments",
             message: "bez terminala nie da się zakończyć nagrania klawiszem Enter. Podaj czas, np. --duration 60".to_owned(),
             context: json!({ "argument": "--duration" }),
+            report: None,
+        }
+    }
+
+    /// Only an absurdly small ratio exceeds the range of numbers.
+    pub fn unusable_ratio() -> Self {
+        Self {
+            exit_code: 2,
+            code: "invalid_arguments",
+            message: "to przełożenie daje wynik poza zakresem liczb".to_owned(),
+            context: json!({ "argument": "--ratio" }),
             report: None,
         }
     }

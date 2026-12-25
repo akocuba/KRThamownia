@@ -251,6 +251,34 @@ fn interrupted_write_changes_neither_the_file_nor_its_journal() {
     );
 }
 
+/// The file was recorded once by the commit 2373c90, before the gear ratio was
+/// known. Never create it again.
+#[test]
+fn measurement_from_schema_2_keeps_its_exact_result() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files/schema-2.krt");
+    let before = fs::read(&path).unwrap();
+    let session = read_session(&path).unwrap();
+    assert_eq!(session.info.algorithm_version, 1);
+    let replay = replay_session(&session);
+    assert_eq!(replay.mismatches(), []);
+    let replayed: Vec<_> = replay.results().map(|(_, result)| result).collect();
+    // Equal without the tolerance of `matches`.
+    assert_eq!(session.results, replayed);
+    let samples = session.results[0].samples.iter();
+    let samples: Vec<_> = samples
+        .map(|sample| (sample.rpm, sample.load, sample.torque, sample.power))
+        .collect();
+    assert_eq!(
+        samples,
+        [
+            (3000.0, -7500.0, 44.129925, 18.849544386701787),
+            (9000.0, -5000.0, 29.41995, 37.699088773403574),
+            (12000.0, 2500.5, 14.712916994999999, 25.1377523941055),
+        ]
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
 /// The file was recorded once by the released form of schema 1. Never create it
 /// again: recordings from the stand cannot be repeated either.
 #[test]

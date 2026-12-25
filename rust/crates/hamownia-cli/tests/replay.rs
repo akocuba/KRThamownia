@@ -100,7 +100,8 @@ fn disturbed_session_succeeds_and_reports_its_quality() {
         "Niezgodność formatu, linie RPM/G wśród ramek rozszerzonych: 1",
         "Brakujące numery SEQ: 2 (mogą to być te same ramki co linie wyżej, nie sumować)",
         "Odrzucone polecenie: Start po 0,420 s, brak świeżego odczytu (zdarzenie 11)",
-        "Maks. moment: 4,90 N·m przy 3000 RPM",
+        "Maks. moment na pompie: 4,90 N·m przy 3000 RPM",
+        "Moc: nieznana bez biegu, zapisano 2,09 KM przy 3000 RPM",
         "Pomiar 2: przerwany, utrata połączenia",
         "Ustawienia i decyzje: zgodne z zapisem",
     ] {
@@ -201,7 +202,7 @@ fn details_add_samples_and_the_assessment_of_every_line() {
 
     let text = replay(&file, &["--details"]).stdout;
     for expected in [
-        "0,700 s: 3200 RPM, -900 g, 8,83 N, 4,41 N·m, 2,01 KM, SEQ 6, zdarzenie 17",
+        "0,700 s: 3200 RPM, -900 g, 8,83 N, na pompie 4,41 N·m, SEQ 6, zdarzenie 17",
         "Zdarzenie 15, 1,000 s, bajty 168-212: błędna linia, nieprawidłowe znaki od bajtu 6 linii",
         "RPM/G, 3100 RPM, -950 g, niezgodność formatu",
         "Zdarzenie 14, 0,800 s, bajty 124-167: SEQ 3, 3000 RPM, -1000 g, próbka",
@@ -276,7 +277,7 @@ fn original_result_is_compared_with_the_replayed_one() {
     });
     let outcome = replay(&file, &[]);
     assert_eq!(outcome.code, Some(0));
-    let expected = "  Maks. moc: 2,09 KM przy 3000 RPM
+    let expected = "  Moc: nieznana bez biegu, zapisano 2,09 KM przy 3000 RPM
   Wynik pierwotny: RÓŻNI SIĘ
     Próbki: zapisano 1, odtworzono 2
     Poniżej progu: zapisano 2, odtworzono 1
@@ -335,14 +336,155 @@ fn missing_and_unmatched_results_are_named() {
     let text = replay(&file, &[]).stdout;
     let expected = "Zapisany wynik bez odpowiednika w odtworzeniu, Start w zdarzeniu 4: zakończony
   Próbki: 1
-  Maks. moment: 4,90 N·m przy 3000 RPM
-  Maks. moc: 2,09 KM przy 3000 RPM
+  Maks. moment na pompie: 4,90 N·m przy 3000 RPM
+  Moc: nieznana bez biegu, zapisano 2,09 KM przy 3000 RPM
 ";
     assert!(text.ends_with(expected), "{text}");
     let response = replay(&file, &["--json"]).json();
     let unmatched = &response["unmatched_results"][0];
     assert_eq!(unmatched["start_event"], 4);
     assert_eq!(unmatched["matches"], Value::Null);
+    let text = replay(&file, &["--gear", "6"]).stdout;
+    let expected = "
+
+Nie przeliczono zapisanych wyników bez odpowiednika w odtworzeniu
+Przeliczono dla 6. biegu";
+    assert!(text.contains(expected), "{text}");
+}
+
+/// Recorded at 0.6 m with negative and positive loads.
+fn schema_2() -> &'static Path {
+    Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../hamownia-infrastructure/tests/files/schema-2.krt"
+    ))
+}
+
+#[test]
+fn gear_gives_the_torque_and_power_on_the_engine() {
+    let checked = "  Maks. moment na pompie: 44,13 N·m przy 3000 RPM
+  Moc: nieznana bez biegu, zapisano 37,70 KM przy 9000 RPM
+  Wynik pierwotny: zgodny
+";
+    let plain = replay(schema_2(), &[]).stdout;
+    assert!(plain.ends_with(checked), "{plain}");
+    let response = replay(schema_2(), &["--json"]).json();
+    assert_eq!(response.get("recalculated"), None);
+
+    for (options, title, torque, power) in [
+        (
+            &["--gear", "6"][..],
+            "6. biegu, łańcuch 14/52, przełożenie 13,576",
+            "3,25",
+            "2,78",
+        ),
+        (
+            &["--gear", "5"],
+            "5. biegu, łańcuch 14/52, przełożenie 15,328",
+            "2,88",
+            "2,46",
+        ),
+        (
+            &["--chain", "15/52", "--gear", "6"],
+            "6. biegu, łańcuch 15/52, przełożenie 12,671",
+            "3,48",
+            "2,98",
+        ),
+        (&["--ratio", "13.2"], "przełożenia 13,2", "3,34", "2,86"),
+    ] {
+        let text = replay(schema_2(), options).stdout;
+        let expected = format!(
+            "
+Przeliczono dla {title}. Plik bez zmian
+  Bez uwzględnienia strat w napędzie
+  Pomiar 1
+    Maks. moment na silniku: {torque} N·m przy 3000 RPM, na pompie 44,13 N·m
+    Maks. moc: {power} KM przy 9000 RPM
+"
+        );
+        assert_eq!(text, format!("{plain}{expected}"));
+    }
+
+    let details = replay(schema_2(), &["--gear", "6", "--details"]).stdout;
+    for expected in [
+        "0,401 s: 9000 RPM, -5000 g, 49,03 N, na pompie 29,42 N·m, SEQ 13",
+        "0,401 s: 9000 RPM, 2,17 N·m, 2,78 KM, SEQ 13\n",
+        "0,601 s: 12000 RPM, 1,08 N·m, 1,85 KM, SEQ 14\n",
+    ] {
+        assert!(details.contains(expected), "{expected}\n{details}");
+    }
+}
+
+#[test]
+fn recalculated_json_keeps_the_recorded_values_apart() {
+    let options = ["--json", "--details", "--gear", "6"];
+    let response = replay(schema_2(), &options).json();
+    assert_eq!(response["schema_version"], 2);
+    let recalculated = &response["recalculated"];
+    assert_eq!(recalculated["gear"], 6);
+    assert_eq!(
+        recalculated["chain"],
+        json!({ "engine_teeth": 14, "pump_teeth": 52 })
+    );
+    let close = |value: &Value, expected: f64| {
+        let value = value.as_f64().unwrap();
+        assert!((value - expected).abs() < 1e-6, "{value} != {expected}");
+    };
+    close(&recalculated["gear_ratio"], 13.575606);
+    let measurement = &recalculated["measurements"][0];
+    assert_eq!(measurement["number"], 1);
+    assert_eq!(measurement["samples"].as_array().unwrap().len(), 3);
+    assert_eq!(measurement["max_torque"], measurement["samples"][0]);
+    let maximum = &measurement["max_power"];
+    assert_eq!(maximum["load_g"], -5000.0);
+    close(&maximum["torque_nm"], 2.167119);
+    close(&maximum["pump_torque_nm"], 29.41995);
+    close(&maximum["power_km"], 2.776973);
+    // The meaning of the earlier fields stays.
+    let maximum = &response["measurements"][0]["max_power"];
+    close(&maximum["torque_nm"], 29.41995);
+    close(&maximum["power_km"], 37.699089);
+
+    let response = replay(schema_2(), &["--json", "--ratio", "13.2"]).json();
+    let recalculated = &response["recalculated"];
+    assert_eq!(recalculated["gear"], Value::Null);
+    assert_eq!(recalculated["chain"], Value::Null);
+    assert_eq!(recalculated["gear_ratio"], 13.2);
+    assert_eq!(recalculated["measurements"][0].get("samples"), None);
+}
+
+#[test]
+fn recalculation_explains_missing_samples_and_many_measurements() {
+    let directory = TestDirectory::new();
+    let file = save(&directory, &scenarios::legacy().unwrap());
+    let text = replay(&file, &["--gear", "6"]).stdout;
+    let expected = "\n\nNic nie przeliczono: nagranie nie zawiera pomiaru\n";
+    assert!(text.ends_with(expected), "{text}");
+    let response = replay(&file, &["--gear", "6", "--json"]).json();
+    assert_eq!(response["recalculated"]["measurements"], json!([]));
+
+    let file = save(&directory, &scenarios::disturbed().unwrap());
+    let text = replay(&file, &["--gear", "6"]).stdout;
+    for expected in [
+        "  To samo przełożenie dla wszystkich pomiarów: 2\n",
+        "  Pomiar 1\n    Maks. moment na silniku: 0,36 N·m",
+        "  Pomiar 2",
+    ] {
+        assert!(text.contains(expected), "{expected}\n{text}");
+    }
+
+    let mut run = Scenario::with_arm("empty", 0.5).unwrap();
+    run.receive(100, b"RPM:0.0;G:0.0;MS:1000;SEQ:4;STATE:OK\r\n");
+    run.start(200);
+    run.receive(300, b"RPM:299.0;G:-1000.0;MS:1200;SEQ:5;STATE:OK\r\n");
+    run.request(400, Request::Stop);
+    let text = replay(&save(&directory, &run), &["--gear", "6"]).stdout;
+    let expected = "  Pomiar 1: brak próbek, więc nie ma czego przeliczyć\n";
+    assert!(text.ends_with(expected), "{text}");
+
+    let outcome = replay(schema_2(), &["--ratio", "1e-320", "--json"]);
+    assert_eq!(outcome.code, Some(2));
+    assert_eq!(outcome.json()["error"]["context"]["argument"], "--ratio");
 }
 
 #[test]
@@ -586,6 +728,30 @@ fn invalid_arguments_end_with_code_2_without_waiting() {
         (
             &["replay", "a.krt", "--unknown"],
             "nieznany argument --unknown",
+        ),
+        (&["replay", "a", "--gear", "0"], "argument --gear <BIEG>"),
+        (&["replay", "a", "--gear", "7"], "argument --gear <BIEG>"),
+        (&["replay", "a", "--ratio", "0"], "argument --ratio <"),
+        (&["replay", "a", "--ratio", "-13"], "argument --ratio <"),
+        (
+            &["replay", "a", "--gear", "6", "--chain", "4/52"],
+            "nieprawidłowy argument --chain <ZĘBY>",
+        ),
+        (
+            &["replay", "a", "--gear", "6", "--chain", "14"],
+            "nieprawidłowy argument --chain <ZĘBY>",
+        ),
+        (
+            &["replay", "a", "--chain", "14/52"],
+            "brakuje argumentu --gear <BIEG>",
+        ),
+        (
+            &["replay", "a", "--gear", "6", "--ratio", "13.2"],
+            "nie można podać razem --gear <BIEG> i --ratio <PRZEŁOŻENIE>",
+        ),
+        (
+            &["replay", "a", "--gear", "6", "--gear", "5"],
+            "powtórzony argument --gear <BIEG>.",
         ),
         (&["unknown"], "nieznane polecenie unknown"),
         (&[], "brakuje polecenia"),

@@ -24,6 +24,8 @@ Zmiany widoczne dla operatora i użytkownika CLI. Wersje aplikacji i firmware nu
 - `hamownia-cli` na Windows nie wymaga instalacji pakietu Visual C++.
 - `hamownia-cli replay <PLIK>` odtwarza zapisaną sesję `.krt` bez stanowiska i bez zmiany pliku. Podaje kompletność zapisu, jakość danych, statusy pomiarów oraz maksymalny moment i moc wraz z RPM.
 - Podsumowanie wymienia odrzucone polecenia operatora z powodem. Linie RPM/G wśród ramek rozszerzonych zgłasza jako niezgodność formatu.
+- `replay --gear <BIEG>` przelicza moment i moc na wał silnika. Obroty mierzymy na silniku, a siłę na pompie, więc dotychczasowa moc jest zawyżona, na 6. biegu 13,6 raza. `--chain 15/52` podaje inny łańcuch, a `--ratio` samo przełożenie. Plik pozostaje bez zmian. Straty w napędzie nie są uwzględnione.
+- Bez podanego biegu `replay` opisuje moment jako moment na pompie, a zapisaną moc jako nieznaną bez biegu. Okno i `record` pokazują jeszcze moc zawyżoną.
 - `--details` pokazuje próbki i ocenę każdej odebranej linii. `--json` podaje ten sam wynik dla skryptów.
 - Różnice między zapisanymi a odtworzonymi ustawieniami, decyzjami i wersją algorytmu są jawnie wymienione.
 - Plik sesji (schemat 2) przechowuje wynik każdego zakończonego pomiaru, tak jak policzono go na żywo. `replay` porównuje go z odtworzonym i wymienia różnice. Pliki ze schematem 1 nadal się otwierają, a wcześniejsze wersje programu nie otworzą nowych plików.

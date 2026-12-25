@@ -5,6 +5,7 @@ mod build;
 mod device;
 mod failure;
 mod json;
+mod recalculation;
 mod record;
 mod recover;
 mod text;
@@ -12,10 +13,11 @@ mod text;
 use clap::error::ErrorKind;
 use clap::{ArgAction, Parser, Subcommand};
 use failure::Failure;
-use hamownia_core::Meters;
+use hamownia_core::{Chain, Gear, GearRatio, Meters};
 use hamownia_infrastructure::replay::replay_session;
 use hamownia_infrastructure::serial::Ports;
 use hamownia_infrastructure::session_file::read_session;
+use recalculation::{Drivetrain, Recalculation};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -160,6 +162,36 @@ enum Operation {
             help_heading = "Opcje"
         )]
         details: bool,
+        #[arg(
+            long,
+            value_name = "BIEG",
+            value_parser = parse_gear,
+            allow_hyphen_values = true,
+            help = "Przelicza moment i moc na wał silnika dla biegu od 1 do 6",
+            help_heading = "Opcje"
+        )]
+        gear: Option<Gear>,
+        #[arg(
+            long,
+            value_name = "ZĘBY",
+            value_parser = parse_chain,
+            allow_hyphen_values = true,
+            requires = "gear",
+            conflicts_with = "ratio",
+            help = "Zęby łańcucha na silniku i pompie, od 5 do 99. Tylko z --gear, bez tej opcji 14/52",
+            help_heading = "Opcje"
+        )]
+        chain: Option<Chain>,
+        #[arg(
+            long,
+            value_name = "PRZEŁOŻENIE",
+            value_parser = parse_ratio,
+            allow_hyphen_values = true,
+            conflicts_with = "gear",
+            help = "Zamiast --gear: obroty silnika na jeden obrót pompy, np. 13.2",
+            help_heading = "Opcje"
+        )]
+        ratio: Option<GearRatio>,
     },
 }
 
@@ -167,6 +199,23 @@ enum Operation {
 fn parse_arm(text: &str) -> Result<Meters, String> {
     let value = text.parse().map_err(|_| "not a number".to_owned())?;
     Meters::new(value).map_err(|error| format!("{error:?}"))
+}
+
+fn parse_gear(text: &str) -> Result<Gear, String> {
+    let number = text.parse().map_err(|_| "not a number".to_owned())?;
+    Gear::new(number).map_err(|error| format!("{error:?}"))
+}
+
+/// The engine first, e.g. `14/52`.
+fn parse_chain(text: &str) -> Result<Chain, String> {
+    let teeth = |text: &str| text.parse().map_err(|_| "not a number".to_owned());
+    let (engine, pump) = text.split_once('/').ok_or("no slash")?;
+    Chain::new(teeth(engine)?, teeth(pump)?).map_err(|error| format!("{error:?}"))
+}
+
+fn parse_ratio(text: &str) -> Result<GearRatio, String> {
+    let value = text.parse().map_err(|_| "not a number".to_owned())?;
+    GearRatio::new(value).map_err(|error| format!("{error:?}"))
 }
 
 /// Runs the command given in the arguments of the process.
@@ -207,7 +256,14 @@ pub fn run(ports: &impl Ports) -> ExitCode {
             file,
             json,
             details,
-        } => (replay(&file, json, details), json),
+            gear,
+            chain,
+            ratio,
+        } => {
+            let gear = gear.map(|gear| Drivetrain::Gear(gear, chain.unwrap_or_default()));
+            let drivetrain = gear.or(ratio.map(Drivetrain::Ratio));
+            (replay(&file, drivetrain, json, details), json)
+        }
     };
     match result {
         Ok(output) => finish(&output),
@@ -235,13 +291,25 @@ fn json_was_requested() -> bool {
         .any(|argument| argument == "--json")
 }
 
-fn replay(file: &Path, json: bool, details: bool) -> Result<String, Failure> {
+fn replay(
+    file: &Path,
+    drivetrain: Option<Drivetrain>,
+    json: bool,
+    details: bool,
+) -> Result<String, Failure> {
     let recorded = read_session(file).map_err(|error| Failure::from_session_file(file, &error))?;
     let replay = replay_session(&recorded);
+    let recalculation = drivetrain
+        .map(|drivetrain| Recalculation::new(&recorded, &replay, drivetrain))
+        .transpose()
+        .map_err(|_| Failure::unusable_ratio())?;
+    let recalculation = recalculation.as_ref();
     if json {
-        json::render(&recorded, &replay, details).map_err(|error| Failure::from_output(&error))
+        json::render(&recorded, &replay, recalculation, details)
+            .map_err(|error| Failure::from_output(&error))
     } else {
-        text::render(&recorded, &replay, details).map_err(|error| Failure::from_output(&error))
+        text::render(&recorded, &replay, recalculation, details)
+            .map_err(|error| Failure::from_output(&error))
     }
 }
 

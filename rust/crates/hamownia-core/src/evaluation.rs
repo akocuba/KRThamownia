@@ -34,7 +34,7 @@ pub fn evaluate_reading(
     load: Grams,
     arm: Meters,
 ) -> Result<EvaluatedReading, MeasurementError> {
-    let calculation = calculate(rpm, load, arm)?;
+    let calculation = calculate(rpm, load, arm, None)?;
     Ok(EvaluatedReading {
         reading: CalculatedReading { rpm, calculation },
         accepted: rpm.value() >= MIN_SAMPLE_RPM.value(),
@@ -66,7 +66,7 @@ mod tests {
             let evaluated = evaluate_reading(rpm, load, arm).unwrap();
             assert_eq!(
                 evaluated.preview().calculation,
-                calculate(rpm, load, arm).unwrap()
+                calculate(rpm, load, arm, None).unwrap()
             );
             assert_eq!(evaluated.sample().is_some(), accepted, "{speed} RPM");
         }

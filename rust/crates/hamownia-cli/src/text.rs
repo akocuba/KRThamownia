@@ -1,3 +1,4 @@
+use crate::recalculation::Recalculation;
 use hamownia_core::{
     ALGORITHM_VERSION, DeviceCommand, DisconnectReason, FrameDecision, LoadStatus, Measurement,
     MeasurementError, MeasurementStatus, Rejection, Sample, StreamCounts,
@@ -14,16 +15,21 @@ use std::time::Duration;
 pub fn render(
     recorded: &RecordedSession,
     replay: &Replay,
+    recalculation: Option<&Recalculation>,
     details: bool,
 ) -> Result<String, fmt::Error> {
     let mut out = String::new();
     write_session(&mut out, recorded, replay)?;
     for (measurement, replayed) in replay.results() {
-        write_measurement(&mut out, measurement, replay, details)?;
-        write_comparison(&mut out, recorded.result_of(&replayed), &replayed)?;
+        let original = recorded.result_of(&replayed);
+        write_measurement(&mut out, measurement, original, replay, details)?;
+        write_comparison(&mut out, original, &replayed)?;
     }
     for original in replay.unmatched_results(recorded) {
         write_unmatched(&mut out, original)?;
+    }
+    if let Some(recalculation) = recalculation {
+        recalculation.write_text(&mut out, details)?;
     }
     if details {
         writeln!(out, "\nOdebrane linie")?;
@@ -204,6 +210,7 @@ fn write_mismatch(out: &mut String, mismatch: &Mismatch) -> fmt::Result {
 fn write_measurement(
     out: &mut String,
     measurement: &Measurement,
+    original: Option<&MeasurementResult>,
     replay: &Replay,
     details: bool,
 ) -> fmt::Result {
@@ -220,7 +227,16 @@ fn write_measurement(
         decimal(measurement.arm().value())
     )?;
     write_counts(out, measurement.counts(), replay)?;
-    write_result(out, measurement)?;
+    write_sample_counts(out, measurement)?;
+    if let Some(torque) = measurement.max_torque() {
+        let calculation = &torque.reading.calculation;
+        let value = rounded(calculation.pump_torque.newton_meters(), 2);
+        let rpm = decimal(torque.reading.rpm.value());
+        writeln!(out, "  Maks. moment na pompie: {value} N·m przy {rpm} RPM")?;
+        write_unknown_power(out, original)?;
+    } else {
+        write_no_samples(out)?;
+    }
     if details {
         for sample in measurement.samples() {
             write_sample(out, sample, replay)?;
@@ -229,16 +245,19 @@ fn write_measurement(
     Ok(())
 }
 
+/// The speed is measured on the engine and the torque on the pump, so the
+/// recorded power is too high by the gear ratio, which is not in the file.
+fn write_unknown_power(out: &mut String, original: Option<&MeasurementResult>) -> fmt::Result {
+    write!(out, "  Moc: nieznana bez biegu")?;
+    if let Some(power) = original.and_then(|original| original.max_power) {
+        let power = describe_maximum(rounded(power.power, 2), "KM", power);
+        write!(out, ", zapisano {power}")?;
+    }
+    writeln!(out)
+}
+
 pub fn write_result(out: &mut String, measurement: &Measurement) -> fmt::Result {
-    let skipped = measurement.skipped();
-    writeln!(
-        out,
-        "  Próbki: {} (pominięte: poniżej progu {}, bez świeżego obciążenia {}, błąd obliczeń {})",
-        measurement.samples().len(),
-        skipped.below_threshold,
-        skipped.load_unavailable,
-        skipped.calculation_failed
-    )?;
+    write_sample_counts(out, measurement)?;
     if let (Some(torque), Some(power)) = (measurement.max_torque(), measurement.max_power()) {
         writeln!(
             out,
@@ -251,11 +270,26 @@ pub fn write_result(out: &mut String, measurement: &Measurement) -> fmt::Result 
             "  Maks. moc: {} KM przy {} RPM",
             rounded(power.reading.calculation.power.metric_horsepower(), 2),
             decimal(power.reading.rpm.value())
-        )?;
+        )
     } else {
-        writeln!(out, "  Brak próbek, więc nie ma wartości maksymalnych")?;
+        write_no_samples(out)
     }
-    Ok(())
+}
+
+fn write_no_samples(out: &mut String) -> fmt::Result {
+    writeln!(out, "  Brak próbek, więc nie ma wartości maksymalnych")
+}
+
+fn write_sample_counts(out: &mut String, measurement: &Measurement) -> fmt::Result {
+    let skipped = measurement.skipped();
+    writeln!(
+        out,
+        "  Próbki: {} (pominięte: poniżej progu {}, bez świeżego obciążenia {}, błąd obliczeń {})",
+        measurement.samples().len(),
+        skipped.below_threshold,
+        skipped.load_unavailable,
+        skipped.calculation_failed
+    )
 }
 
 /// Compares the result calculated during the recording with the replayed one.
@@ -321,11 +355,10 @@ fn write_unmatched(out: &mut String, original: &MeasurementResult) -> fmt::Resul
         describe_status(original.status)
     )?;
     writeln!(out, "  Próbki: {}", original.samples.len())?;
-    if let (Some(torque), Some(power)) = (original.max_torque, original.max_power) {
+    if let Some(torque) = original.max_torque {
         let torque = describe_maximum(rounded(torque.torque, 2), "N·m", torque);
-        writeln!(out, "  Maks. moment: {torque}")?;
-        let power = describe_maximum(rounded(power.power, 2), "KM", power);
-        writeln!(out, "  Maks. moc: {power}")?;
+        writeln!(out, "  Maks. moment na pompie: {torque}")?;
+        write_unknown_power(out, Some(original))?;
     }
     Ok(())
 }
@@ -426,13 +459,12 @@ fn write_sample(out: &mut String, sample: &Sample, replay: &Replay) -> fmt::Resu
     let calculation = &sample.reading.calculation;
     write!(
         out,
-        "    {} s: {} RPM, {} g, {} N, {} N·m, {} KM, SEQ {}",
+        "    {} s: {} RPM, {} g, {} N, na pompie {} N·m, SEQ {}",
         seconds(sample.elapsed),
         decimal(sample.reading.rpm.value()),
         decimal(calculation.load.value()),
         rounded(calculation.force.newtons(), 2),
-        rounded(calculation.torque.newton_meters(), 2),
-        rounded(calculation.power.metric_horsepower(), 2),
+        rounded(calculation.pump_torque.newton_meters(), 2),
         sample.sequence
     )?;
     match replay.entry_of(sample.source) {
@@ -588,6 +620,9 @@ fn describe_value_error(error: MeasurementError) -> &'static str {
         MeasurementError::InvalidRpm => "niedozwolone RPM",
         MeasurementError::InvalidArmLength => "niedozwolona długość ramienia",
         MeasurementError::InvalidLoad => "niedozwolone obciążenie",
+        MeasurementError::InvalidGear => "niedozwolony bieg",
+        MeasurementError::InvalidChain => "niedozwolone zęby łańcucha",
+        MeasurementError::InvalidGearRatio => "niedozwolone przełożenie",
         MeasurementError::Overflow => "wynik poza zakresem liczb",
     }
 }
@@ -646,7 +681,7 @@ pub fn seconds(time: Duration) -> String {
     rounded(time.as_secs_f64(), 3)
 }
 
-fn rounded(value: f64, places: usize) -> String {
+pub fn rounded(value: f64, places: usize) -> String {
     format!("{value:.places$}").replace('.', ",")
 }
 

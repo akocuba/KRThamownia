@@ -1,4 +1,5 @@
 use crate::device::microseconds;
+use crate::recalculation::{self, Recalculation};
 use hamownia_core::{
     ALGORITHM_VERSION, ByteRange, DeviceCommand, DisconnectReason, FrameDecision, LoadStatus,
     MIN_SAMPLE_RPM, Measurement, MeasurementError, MeasurementStatus, Rejection, Sample,
@@ -26,6 +27,9 @@ struct Response {
     measurements: Vec<MeasurementReport>,
     /// Recorded results of measurements that the current rules do not start.
     unmatched_results: Vec<Original>,
+    /// Only for a gear given by the user.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recalculated: Option<recalculation::Report>,
     #[serde(skip_serializing_if = "Option::is_none")]
     lines: Option<Vec<Line>>,
 }
@@ -252,6 +256,7 @@ enum LineContent {
 pub fn render(
     recorded: &RecordedSession,
     replay: &Replay,
+    recalculation: Option<&Recalculation>,
     details: bool,
 ) -> Result<String, serde_json::Error> {
     let session = replay.session();
@@ -294,6 +299,7 @@ pub fn render(
             .unmatched_results(recorded)
             .map(|original| original_report(original, None, replay))
             .collect(),
+        recalculated: recalculation.map(|recalculation| recalculation.report(details)),
         lines: details.then(|| {
             let lines = replay.lines().iter();
             lines.map(|replayed| line(replayed, replay)).collect()
@@ -663,6 +669,9 @@ fn value_code(error: MeasurementError) -> &'static str {
         MeasurementError::InvalidRpm => "invalid_rpm",
         MeasurementError::InvalidArmLength => "invalid_arm_length",
         MeasurementError::InvalidLoad => "invalid_load",
+        MeasurementError::InvalidGear => "invalid_gear",
+        MeasurementError::InvalidChain => "invalid_chain",
+        MeasurementError::InvalidGearRatio => "invalid_gear_ratio",
         MeasurementError::Overflow => "overflow",
     }
 }

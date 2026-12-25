@@ -10,8 +10,8 @@ use crate::theme::{
 use crate::viewport::{Series, Viewport};
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
 use eframe::egui::{
-    Align2, Color32, FontId, Galley, Painter, Rect, ScrollArea, Shape, Stroke, Ui, UiBuilder, pos2,
-    vec2,
+    Align2, Color32, FontId, Galley, Painter, Pos2, Rect, ScrollArea, Shape, Stroke, Ui, UiBuilder,
+    pos2, vec2,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -229,7 +229,7 @@ pub fn draw_maxima(
     places: &Places,
     maxima: Option<&Maxima>,
     reference: Option<&Maxima>,
-    warning: Option<&str>,
+    warnings: &[String],
     pointer: Option<f64>,
     view: &mut Viewport,
 ) {
@@ -244,24 +244,28 @@ pub fn draw_maxima(
     );
     let title = &title;
     let galley = fit(ui.painter(), title, &small, TEXT_DIM, widths[0]);
-    let title = put(
-        ui,
-        pos2(columns[0], place.top()),
-        Align2::LEFT_TOP,
-        title,
-        galley,
-    );
-    if let Some(warning) = warning {
-        let at = pos2(title.right() + u, title.center().y);
-        let width = columns[0] + widths[0] - at.x;
-        let galley = fit(ui.painter(), warning, &bold(1.2 * u), YELLOW, width);
-        put(ui, at, Align2::LEFT_CENTER, warning, galley);
+    let middle = place.top() + galley.size().y / 2.0;
+    // The second row of warnings needs some of its place.
+    let raised = if warnings.len() > 1 { 0.75 * u } else { 0.0 };
+    let at = pos2(columns[0], middle - raised);
+    let title = put(ui, at, Align2::LEFT_CENTER, title, galley);
+    let right = columns[0] + widths[0];
+    let mut put_warning = |at: Pos2, size: f32, warning: &str| {
+        let galley = fit(ui.painter(), warning, &bold(size), YELLOW, right - at.x);
+        put(ui, at, Align2::LEFT_CENTER, warning, galley).right()
+    };
+    if let Some((first, others)) = warnings.split_first() {
+        put_warning(pos2(title.right() + u, title.center().y), 1.2 * u, first);
+        let mut at = pos2(columns[0], middle + 0.74 * u);
+        for warning in others {
+            at.x = put_warning(at, 1.1 * u, warning) + 1.2 * u;
+        }
     }
     for (x, label, color, series) in [
         (columns[1], "Moment", TORQUE, Series::Torque),
         (columns[2], "Moc", POWER, Series::Power),
     ] {
-        let corner = pos2(x, title.center().y - u);
+        let corner = pos2(x, middle - u);
         let mark = CheckBox {
             label,
             font: small.clone(),
@@ -560,10 +564,10 @@ mod tests {
                             draw_rows(ui, &places, &screen.measurements);
                         }
                         let maxima = screen.maxima.as_ref();
-                        let warning = "Różne ramię: 0,525 m i 0,515 m";
+                        let warnings = longest_warnings();
                         for pointer in [None, Some(14_000.0)] {
                             let view = &mut Viewport::default();
-                            draw_maxima(ui, &places, maxima, maxima, Some(warning), pointer, view);
+                            draw_maxima(ui, &places, maxima, maxima, &warnings, pointer, view);
                         }
                         let view = &mut Viewport::default();
                         view.is_large = is_large;
@@ -581,7 +585,9 @@ mod tests {
                     });
                     let galleys: Vec<_> = texts.collect();
                     assert!(galleys.len() > 15, "{}", galleys.len());
-                    let mut parts = vec![places.status, places.maxima, places.rows, places.footer];
+                    // Two rows of warnings raise the title within the panel.
+                    let maxima = places.maxima.with_min_y(places.panel.top());
+                    let mut parts = vec![places.status, maxima, places.rows, places.footer];
                     if !is_large {
                         parts.extend(places.plates);
                     }
@@ -596,6 +602,68 @@ mod tests {
                         let inside =
                             (parts.iter()).any(|part| part.expand(1.0).contains_rect(place));
                         assert!(inside, "{font:?} {size:?}: {text} {place:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    fn longest_warnings() -> [String; 3] {
+        [
+            "Różne ramię: 0,525 m i 0,515 m",
+            "Różny bieg: 6 i 5",
+            "Różny łańcuch: 14/52 i 15/52",
+        ]
+        .map(str::to_owned)
+    }
+
+    #[test]
+    fn warnings_are_whole_and_cover_nothing() {
+        let screen = longest();
+        let [arm, gear, chain] = longest_warnings();
+        let all = [arm.clone(), gear.clone(), chain.clone()];
+        let sets = [
+            vec![arm.clone()],
+            vec![gear.clone()],
+            vec![chain.clone()],
+            vec![arm.clone(), gear.clone()],
+            vec![arm, chain.clone()],
+            vec![gear, chain],
+            all.to_vec(),
+        ];
+        for (font, size, pointer) in [windows_font(), None].into_iter().flat_map(|font| {
+            let sizes = [SMALLEST_WINDOW, [1280.0, 720.0]].into_iter();
+            sizes.flat_map(move |size| {
+                [None, Some(14_000.0)].map(|pointer| (font.clone(), size, pointer))
+            })
+        }) {
+            for warnings in &sets {
+                let window = Rect::from_min_size(Pos2::ZERO, size.into());
+                let places = Places::arrange(window, false);
+                let shapes = draw_shapes(size, font.clone(), |ui, _| {
+                    let maxima = screen.maxima.as_ref();
+                    let view = &mut Viewport::default();
+                    draw_maxima(ui, &places, maxima, maxima, warnings, pointer, view);
+                });
+                let texts = shapes.iter().filter_map(|shape| match shape {
+                    Shape::Text(text) => Some((text.visual_bounding_rect(), &text.galley)),
+                    _ => None,
+                });
+                let texts: Vec<_> = texts.collect();
+                for warning in warnings {
+                    let found = texts.iter().filter(|(_, galley)| galley.text() == warning);
+                    assert_eq!(found.count(), 1, "{warning}");
+                }
+                for (index, (place, galley)) in texts.iter().enumerate() {
+                    let text = galley.text();
+                    assert!(!galley.elided, "{font:?} {size:?}: {text}");
+                    assert!(places.panel.contains_rect(*place), "{size:?}: {text}");
+                    for (other, galley) in &texts[index + 1..] {
+                        let other_text = galley.text();
+                        assert!(
+                            !place.intersects(*other),
+                            "{font:?} {size:?}: {text} {place} i {other_text} {other}"
+                        );
                     }
                 }
             }

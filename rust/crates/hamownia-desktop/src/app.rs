@@ -491,7 +491,7 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
         let current = current.filter(|_| measuring.is_some());
         let is_beyond = current.is_some_and(|rpm| !scale.shows(rpm, &self.view));
         let reading = chart.draw(ui, places.chart, u, scale, &mut self.view);
-        let warning = comparison.warning(state);
+        let warnings = comparison.warnings(state);
         let mut maxima = screen.maxima.clone();
         let mut reference = comparison.maxima();
         if let Some(reading) = &reading {
@@ -508,7 +508,7 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
             places,
             maxima.as_ref(),
             reference.as_ref(),
-            warning.as_deref(),
+            &warnings,
             reading.map(|reading| reading.rpm),
             &mut self.view,
         );

@@ -3,6 +3,10 @@
 Temporary. Run by hand and remove after the decision to replace the Python
 application. Only typical valid data is in scope, see docs/adr/0011.
 
+Python knows only the torque on the pump and takes its power with the RPM of
+the engine. Rust divides both by the gear ratio, see docs/adr/0012. A file with
+a ratio is therefore compared after the same division, one without it directly.
+
     python tools/compare_with_python.py SESSION.krt [SESSION.krt ...]
 
 Exit codes: 0 no differences, 1 a difference, 2 the comparison of at least one
@@ -35,6 +39,9 @@ TOLERANCES = {
     "siła [N]": CALCULATED,
     "moment [N·m]": CALCULATED,
     "moc [KM]": CALCULATED,
+    "moment na pompie [N·m]": CALCULATED,
+    "moment na silniku [N·m]": CALCULATED,
+    "moc na silniku [KM]": CALCULATED,
 }
 
 
@@ -229,7 +236,11 @@ def find_first_difference(python, rust):
         if (sample is None) != (found is None):
             return f"{place}: brak próbki po stronie {'Pythona' if sample is None else 'Rusta'}"
         if sample:
-            difference = compare_fields(python_sample(sample), rust_sample(*found))
+            measurement, found = found
+            ratio = measurement["gear_ratio"]
+            difference = compare_fields(
+                python_sample(sample, ratio), rust_sample(measurement, found)
+            )
             if difference:
                 return f"{place}, próbka, {difference}"
     return compare_measurements(python, rust)
@@ -243,9 +254,10 @@ def compare_measurements(python, rust):
     for run, measurement in zip(runs, measurements):
         if run["run"] is None:
             return f"zdarzenie {run['event']}: Python nie rozpoczął pomiaru"
-        for name, field, attribute in (
-            ("max_torque", "moment [N·m]", "torque_nm"),
-            ("max_power", "moc [KM]", "power_km"),
+        ratio = measurement["gear_ratio"]
+        for name, field in (
+            ("max_torque", "moment [N·m]" if ratio is None else "moment na silniku [N·m]"),
+            ("max_power", "moc [KM]" if ratio is None else "moc na silniku [KM]"),
         ):
             ours, theirs = getattr(run["run"], name), measurement[name]
             if ours is None and theirs is None:
@@ -256,8 +268,8 @@ def compare_measurements(python, rust):
                 return f"{title} {field}: brak po stronie {side}"
             line = sources[id(ours)]
             difference = compare_fields(
-                {"zakres bajtów": line["bytes"], field: getattr(ours, attribute)},
-                {"zakres bajtów": source_of(theirs), field: theirs[attribute]},
+                {"zakres bajtów": line["bytes"], field: python_results(ours, ratio)[field]},
+                {"zakres bajtów": source_of(theirs), field: rust_results(theirs, ratio)[field]},
             )
             if difference:
                 return f"{describe_place(line)}, {title}, {difference}"
@@ -295,15 +307,24 @@ def rust_reading(line):
     }
 
 
-def python_sample(sample):
+def python_sample(sample, ratio):
     return {
         "czas pomiaru [s]": sample.time_s,
         "RPM": sample.rpm,
         "G [g]": sample.grams,
         "ramię [m]": sample.arm_length_m,
         "siła [N]": sample.force_n,
-        "moment [N·m]": sample.torque_nm,
-        "moc [KM]": sample.power_km,
+        **python_results(sample, ratio),
+    }
+
+
+def python_results(sample, ratio):
+    if ratio is None:
+        return {"moment [N·m]": sample.torque_nm, "moc [KM]": sample.power_km}
+    return {
+        "moment na pompie [N·m]": sample.torque_nm,
+        "moment na silniku [N·m]": sample.torque_nm / ratio,
+        "moc na silniku [KM]": sample.power_km / ratio,
     }
 
 
@@ -314,8 +335,17 @@ def rust_sample(measurement, sample):
         "G [g]": sample["load_g"],
         "ramię [m]": measurement["arm_m"],
         "siła [N]": sample["force_n"],
-        "moment [N·m]": sample["torque_nm"],
-        "moc [KM]": sample["power_km"],
+        **rust_results(sample, measurement["gear_ratio"]),
+    }
+
+
+def rust_results(sample, ratio):
+    if ratio is None:
+        return {"moment [N·m]": sample["torque_nm"], "moc [KM]": sample["power_km"]}
+    return {
+        "moment na pompie [N·m]": sample["pump_torque_nm"],
+        "moment na silniku [N·m]": sample["torque_nm"],
+        "moc na silniku [KM]": sample["power_km"],
     }
 
 

@@ -93,7 +93,7 @@ fn every_scenario_gives_the_live_results_at_any_pace_and_keeps_the_file() {
         }
         assert_eq!(fs::read(&path).unwrap(), before, "{name}");
     }
-    assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 4);
+    assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 5);
 }
 
 #[test]
@@ -574,5 +574,5 @@ fn handwritten_frames_have_the_layout_sent_by_the_sketches() {
             }
         }
     }
-    assert_eq!(checked, 22);
+    assert_eq!(checked, 27);
 }

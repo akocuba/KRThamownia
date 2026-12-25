@@ -161,7 +161,6 @@ impl Measurement {
         elapsed
     }
 
-    /// An exact tie keeps the earlier sample as the maximum.
     /// The same accepted samples with the torque and power on the engine shaft.
     /// The maxima are chosen again by the rule of a live measurement.
     pub fn recalculate(&self, drivetrain: Drivetrain) -> Result<Self, MeasurementError> {
@@ -183,6 +182,7 @@ impl Measurement {
         Ok(recalculated)
     }
 
+    /// An exact tie keeps the earlier sample as the maximum.
     fn add_sample(&mut self, sample: Sample) {
         let torque = |s: &Sample| s.reading.calculation.torque.newton_meters();
         let power = |s: &Sample| s.reading.calculation.power.metric_horsepower();

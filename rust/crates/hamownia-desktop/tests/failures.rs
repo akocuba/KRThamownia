@@ -1034,6 +1034,25 @@ fn compared_curve_and_another_arm_are_visible() {
 }
 
 #[test]
+fn another_gear_and_chain_are_visible() {
+    let mut window = Window::connected("comparison-gear");
+    window.measure(1);
+    window.choose_gear(5);
+    window.open_gears();
+    window.type_teeth("Zęby: silnik", "15");
+    window.close_gears();
+    // Only the next measurement has them.
+    assert!(!window.shows("Różny "));
+    window.harness.key_press(Key::F5);
+    window.wait_for("Pomiar 2 trwa");
+    assert!(window.shows("Różny bieg: 5 i 6"));
+    assert!(window.shows("Różny łańcuch: 15/52 i 14/52"));
+    window.stop(2);
+    window.compare_with("Bez porównania");
+    assert!(!window.shows("Różny "));
+}
+
+#[test]
 fn open_list_does_not_block_start_and_stop() {
     let mut window = Window::connected("comparison-keys");
     window.open_comparisons();

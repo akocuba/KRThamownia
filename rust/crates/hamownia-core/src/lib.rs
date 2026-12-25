@@ -10,7 +10,7 @@ mod session;
 mod units;
 
 pub use calculation::{Calculation, Force, Power, Torque, calculate};
-pub use comparison::{SettingDifference, choose_previous, find_difference};
+pub use comparison::{SettingDifference, choose_previous, find_differences};
 pub use drivetrain::{Chain, Drivetrain, Gear, GearRatio};
 pub use evaluation::{CalculatedReading, EvaluatedReading, MIN_SAMPLE_RPM, evaluate_reading};
 pub use measurement::{Measurement, MeasurementStatus, Sample, SkippedCounts, StreamCounts};

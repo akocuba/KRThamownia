@@ -2,7 +2,8 @@
 //! division into chunks and the disturbances belong to each scenario.
 
 use hamownia_core::{
-    DeviceCommand, DisconnectReason, Drivetrain, GearRatio, MeasurementError, Meters, Session,
+    Chain, DeviceCommand, DisconnectReason, Drivetrain, Gear, GearRatio, MeasurementError, Meters,
+    Session,
 };
 use hamownia_infrastructure::recording::{MemoryStore, Recording};
 use hamownia_infrastructure::session_file::{
@@ -19,8 +20,8 @@ pub struct Scenario {
     recording: Recording<MemoryStore>,
 }
 
-pub fn all() -> Result<[Scenario; 4], MeasurementError> {
-    Ok([typical()?, legacy()?, disturbed()?, unclosed()?])
+pub fn all() -> Result<[Scenario; 5], MeasurementError> {
+    Ok([typical()?, geared()?, legacy()?, disturbed()?, unclosed()?])
 }
 
 /// Correct data only. The common set for the comparison with Python.
@@ -36,6 +37,27 @@ pub fn typical() -> Result<Scenario, MeasurementError> {
     run.request(900, Request::Stop);
     run.receive(950, b"RPM:2950.0;G:-900.0;MS:1800;SEQ:8;STATE:OK\r\n");
     run.disconnect(1000, DisconnectReason::Requested);
+    Ok(run)
+}
+
+/// Correct data of two measurements with different settings. Also for the
+/// comparison with Python.
+pub fn geared() -> Result<Scenario, MeasurementError> {
+    let mut run = Scenario::with_arm("geared", 0.5)?;
+    let gear = |number, chain| Ok(Drivetrain::from_gear(Gear::new(number)?, chain));
+    run.request(20, Request::SetDrivetrain(gear(6, Chain::default())?));
+    run.receive(100, b"RPM:0.0;G:0.0;MS:1000;SEQ:4;STATE:OK\r\n");
+    run.start(200);
+    run.receive(300, b"RPM:6000.0;G:-6000.0;MS:1200;SEQ:5;STATE:OK\r\n");
+    run.receive(500, b"RPM:9000.0;G:-5000.0;MS:1400;SEQ:6;STATE:OK\r\n");
+    run.request(600, Request::Stop);
+    run.request(610, Request::SetArm(Meters::new(0.6)?));
+    run.request(620, Request::SetDrivetrain(gear(5, Chain::new(15, 52)?)?));
+    run.receive(700, b"RPM:0.0;G:0.0;MS:1600;SEQ:7;STATE:OK\r\n");
+    run.start(800);
+    run.receive(900, b"RPM:7000.0;G:-5500.0;MS:1800;SEQ:8;STATE:OK\r\n");
+    run.request(1000, Request::Stop);
+    run.disconnect(1100, DisconnectReason::Requested);
     Ok(run)
 }
 

@@ -1,6 +1,6 @@
 //! Which measurements are compared and what makes their results differ.
 
-use crate::{MeasurementStatus, Meters};
+use crate::{Chain, Drivetrain, Gear, MeasurementStatus, Meters};
 
 /// The position of the measurement to compare with the one that follows these,
 /// given as their statuses and numbers of samples in order of Start.
@@ -21,11 +21,29 @@ where
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SettingDifference {
     Arm { shown: Meters, reference: Meters },
+    Gear { shown: Gear, reference: Gear },
+    Chain { shown: Chain, reference: Chain },
 }
 
-/// Compares the settings of the shown measurement and of its reference.
-pub fn find_difference(shown: Meters, reference: Meters) -> Option<SettingDifference> {
-    (shown != reference).then_some(SettingDifference::Arm { shown, reference })
+/// Compares the settings of the shown measurement and of its reference. The gear
+/// and the chain are compared only when both measurements have them.
+pub fn find_differences(
+    shown: (Meters, Option<Drivetrain>),
+    reference: (Meters, Option<Drivetrain>),
+) -> Vec<SettingDifference> {
+    let ((shown, drivetrain), (reference, other)) = (shown, reference);
+    let arm = (shown != reference).then_some(SettingDifference::Arm { shown, reference });
+    let selections =
+        (drivetrain.and_then(Drivetrain::selection)).zip(other.and_then(Drivetrain::selection));
+    let gear = selections
+        .map(|((shown, _), (reference, _))| (shown, reference))
+        .filter(|(shown, reference)| shown != reference)
+        .map(|(shown, reference)| SettingDifference::Gear { shown, reference });
+    let chain = selections
+        .map(|((_, shown), (_, reference))| (shown, reference))
+        .filter(|(shown, reference)| shown != reference)
+        .map(|(shown, reference)| SettingDifference::Chain { shown, reference });
+    [arm, gear, chain].into_iter().flatten().collect()
 }
 
 #[cfg(test)]
@@ -52,11 +70,35 @@ mod tests {
     }
 
     #[test]
-    fn only_another_arm_length_is_a_difference() {
-        let meters = |value| Meters::new(value).unwrap();
-        assert_eq!(find_difference(meters(0.5), meters(0.50)), None);
-        let (shown, reference) = (meters(0.5), meters(0.51));
-        let expected = SettingDifference::Arm { shown, reference };
-        assert_eq!(find_difference(shown, reference), Some(expected));
+    fn every_different_setting_is_found_on_its_own() {
+        let settings = |arm, gear, engine| {
+            let (gear, chain) = (Gear::new(gear).unwrap(), Chain::new(engine, 52).unwrap());
+            let drivetrain = Drivetrain::from_gear(gear, chain);
+            (Meters::new(arm).unwrap(), Some(drivetrain))
+        };
+        let reference = settings(0.5, 5, 15);
+        let arm = SettingDifference::Arm {
+            shown: Meters::new(0.51).unwrap(),
+            reference: reference.0,
+        };
+        let gear = SettingDifference::Gear {
+            shown: Gear::new(6).unwrap(),
+            reference: Gear::new(5).unwrap(),
+        };
+        let chain = SettingDifference::Chain {
+            shown: Chain::new(14, 52).unwrap(),
+            reference: Chain::new(15, 52).unwrap(),
+        };
+        for (shown, expected) in [
+            (settings(0.50, 5, 15), vec![]),
+            (settings(0.51, 5, 15), vec![arm]),
+            (settings(0.5, 6, 15), vec![gear]),
+            (settings(0.5, 5, 14), vec![chain]),
+            (settings(0.51, 6, 14), vec![arm, gear, chain]),
+        ] {
+            assert_eq!(find_differences(shown, reference), expected);
+        }
+        let without_gear = (settings(0.51, 6, 14).0, None);
+        assert_eq!(find_differences(without_gear, reference), [arm]);
     }
 }

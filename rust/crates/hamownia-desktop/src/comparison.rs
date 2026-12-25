@@ -1,7 +1,9 @@
 //! The measurement drawn next to the shown one, as chosen by the operator.
 
 use crate::screen::{Maxima, decimal, describe_peak};
-use hamownia_core::{MeasurementStatus, SettingDifference, choose_previous, find_difference};
+use hamownia_core::{
+    Gear, MeasurementStatus, SettingDifference, choose_previous, find_differences,
+};
 use hamownia_infrastructure::live::{CurvePoint, MeasurementSummary, SessionState};
 use std::sync::Arc;
 
@@ -160,15 +162,32 @@ impl Comparison {
     }
 
     /// Why the curves may differ although the engine is the same.
-    pub fn warning(&self, state: Option<&SessionState>) -> Option<String> {
-        let shown = state?.measurements.last()?;
-        let Self::With { measurement, .. } = self else {
-            return None;
-        };
-        let SettingDifference::Arm { shown, reference } =
-            find_difference(shown.arm, measurement.arm)?;
-        let [shown, reference] = [shown, reference].map(|arm| decimal(arm.value()));
-        Some(format!("Różne ramię: {shown} m i {reference} m"))
+    pub fn warnings(&self, state: Option<&SessionState>) -> Vec<String> {
+        let shown = state.and_then(|state| state.measurements.last());
+        let settings = |one: &MeasurementSummary| (one.arm, one.drivetrain);
+        let differences = (shown.zip(self.measurement()))
+            .map(|(shown, reference)| find_differences(settings(shown), settings(&reference)));
+        (differences.into_iter().flatten())
+            .map(describe_difference)
+            .collect()
+    }
+}
+
+fn describe_difference(difference: SettingDifference) -> String {
+    match difference {
+        SettingDifference::Arm { shown, reference } => {
+            let [shown, reference] = [shown, reference].map(|arm| decimal(arm.value()));
+            format!("Różne ramię: {shown} m i {reference} m")
+        }
+        SettingDifference::Gear { shown, reference } => {
+            let [shown, reference] = [shown, reference].map(Gear::number);
+            format!("Różny bieg: {shown} i {reference}")
+        }
+        SettingDifference::Chain { shown, reference } => {
+            let [shown, reference] =
+                [shown, reference].map(|chain| format!("{}/{}", chain.engine(), chain.pump()));
+            format!("Różny łańcuch: {shown} i {reference}")
+        }
     }
 }
 
@@ -184,7 +203,7 @@ fn name_measurement(measurement: &MeasurementSummary) -> String {
 mod tests {
     use super::*;
     use MeasurementStatus::{Active, DeviceRestarted, Stopped};
-    use hamownia_core::Meters;
+    use hamownia_core::{Chain, Drivetrain, Meters};
     use std::time::Duration;
 
     /// Every measurement has its number as the torque of all its samples.
@@ -340,14 +359,32 @@ mod tests {
     }
 
     #[test]
-    fn different_arm_is_a_warning() {
+    fn different_settings_are_warnings() {
         let mut state = session(&[(Stopped, 64), (Active, 3)]);
-        let warning =
-            |state: &SessionState| Choice::Previous.find(Some(state)).warning(Some(state));
-        assert_eq!(warning(&state), None);
-        state.measurements[1].arm = Meters::new(0.51).unwrap();
-        let expected = "Różne ramię: 0,51 m i 0,5 m";
-        assert_eq!(warning(&state).as_deref(), Some(expected));
-        assert_eq!(Choice::Off.find(Some(&state)).warning(Some(&state)), None);
+        let warnings =
+            |state: &SessionState| Choice::Previous.find(Some(state)).warnings(Some(state));
+        for (arm, gear, engine, expected) in [
+            (0.5, 5, 15, &[][..]),
+            (0.51, 5, 15, &["Różne ramię: 0,51 m i 0,5 m"]),
+            (0.5, 6, 15, &["Różny bieg: 6 i 5"]),
+            (0.5, 5, 14, &["Różny łańcuch: 14/52 i 15/52"]),
+            (
+                0.51,
+                6,
+                15,
+                &["Różne ramię: 0,51 m i 0,5 m", "Różny bieg: 6 i 5"],
+            ),
+        ] {
+            let set = |one: &mut MeasurementSummary, arm, gear, engine| {
+                one.arm = Meters::new(arm).unwrap();
+                let (gear, chain) = (Gear::new(gear).unwrap(), Chain::new(engine, 52).unwrap());
+                one.drivetrain = Some(Drivetrain::from_gear(gear, chain));
+            };
+            set(&mut state.measurements[0], 0.5, 5, 15);
+            set(&mut state.measurements[1], arm, gear, engine);
+            assert_eq!(warnings(&state), expected);
+        }
+        let off = Choice::Off.find(Some(&state));
+        assert!(off.warnings(Some(&state)).is_empty());
     }
 }

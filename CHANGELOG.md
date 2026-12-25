@@ -32,3 +32,15 @@ Zmiany widoczne dla operatora i użytkownika CLI. Wersje aplikacji i firmware nu
 - Kod 4 oznacza problem z urządzeniem: niedostępny port, brak danych, brak gotowości do pomiaru, restart płytki podczas pomiaru lub utratę połączenia.
 - Odpowiedzi `--json` mają `schema_version` 2. `probe` nie podaje już zakończenia linii (`probe.line_ending`).
 - Kod 2 oznacza błędne argumenty, a 3 problem z plikiem, np. brak pliku, nowszy schemat lub zapis wymagający odzyskania.
+
+## Firmware stanowiska, nieopublikowane
+
+Nie sprawdzono jeszcze na płytce.
+
+### Dodano
+
+- Płytka wysyła każde zbocze czujnika obrotów i każdy surowy odczyt wagi, także pominięte w pomiarze. Utrata jest widoczna w numeracji. `hamownia-cli` i program z oknem na razie liczą te linie jako błędne.
+
+### Poprawiono
+
+- RPM wynika z całego obrotu. Fałszywe impulsy tuż po prawdziwym i pojedynczy zgubiony impuls nie zmieniają wskazania. Po starcie RPM pojawia się po pięciu impulsach.

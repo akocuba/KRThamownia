@@ -107,6 +107,15 @@ class Desktop(unittest.TestCase):
         self.feed(b"RPM:3000;G:nan\nRPM:3000;G:bad\nRPM:3000;G:2\n")
         self.assertEqual([float(r["grams"]) for r in self.rows()], [2])
 
+    def test_raw_sensor_lines_change_nothing(self):
+        self.call("start_measurement")
+        self.feed()
+        status, count = self.g["status_var"].get(), len(self.g["run"].samples)
+        self.feed(b"P0A3F-07BFA480+1148-52+32-8000*42\r\nW01C207BFB120 -182344*BE\r\n"
+                  b"Z07BFB120 -201133 214.4*D0\r\n")
+        self.assertEqual((self.g["status_var"].get(), len(self.g["run"].samples)), (status, count))
+        self.assertEqual(count, 1)
+
     def test_arm_validation(self):
         for value in ("", "abc", "0", "-1", "nan", "inf"):
             with self.subTest(value=value):

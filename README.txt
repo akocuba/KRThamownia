@@ -25,6 +25,8 @@ Pomiar i CSV
   Pole G zachowuje znak. Do wyliczenia siły domyślnie używana jest wartość bezwzględna.
   Nowy firmware wysyła MS (millis odczytu), SEQ (numer wysłanej ramki)
   oraz STATE (OK, TARING lub STALE). Do zapisu trafiają tylko ważne próbki.
+  Linie P, W i Z to surowe dane czujników (docs/protocol.md). Program w Pythonie
+  je pomija i pokazuje tylko w polu Raw.
   Dla pierwszej ramki czas pomiaru uwzględnia odstęp od Startu do odbioru na PC.
   Kolejne odstępy pochodzą z zegara urządzenia. Braki SEQ są zliczane.
   Stary format RPM/G pozostaje obsługiwany z czasem odbioru na PC.

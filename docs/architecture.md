@@ -37,7 +37,7 @@ flowchart TD
 
 W sesji zapisujemy dostępne informacje o sposobie wyznaczania RPM, w tym rodzaj czujnika, liczbę impulsów na obrót, metodę i parametry przetwarzania sygnału. W rozszerzonym protokole źródłem jest deklaracja firmware w odpowiedzi na `V` po połączeniu i po wykrytym restarcie. Deklaracja opisuje konfigurację firmware. Fizyczne wskazania sprawdzamy [na stanowisku](kryteria-pilota.md#weryfikacja-wskazań-rpm). Brak danych nie uprawnia do przypisania czujnika na podstawie samego pola RPM.
 
-Przerywane strzałki oznaczają niezależnie włączane źródła [diagnostyki szczegółowej](protocol.md#diagnostyka-szczegółowa). Domyślnie oba są wyłączone. Automatyczny zapis odebranych bajtów działa niezależnie od tego ustawienia. W pilocie zachowujemy tekst i 115200 bit/s. Na sprzęcie sprawdzimy kompletność danych, rozdzielczość czasową i wpływ diagnostyki na pomiar podstawowy przed ewentualną zmianą kodowania.
+Przerywane strzałki oznaczają niezależnie włączane źródła [diagnostyki szczegółowej](protocol.md#diagnostyka-szczegółowa). Docelowo oba są domyślnie wyłączone. Do czasu identyfikacji `V` szkic stanowiska wysyła je [zawsze](protocol.md#surowe-dane-czujników). Automatyczny zapis odebranych bajtów działa niezależnie od tego ustawienia. W pilocie zachowujemy tekst i 115200 bit/s. Na sprzęcie sprawdzimy kompletność danych, rozdzielczość czasową i wpływ diagnostyki na pomiar podstawowy przed ewentualną zmianą kodowania.
 
 Ryzyko zgodności wykryte w [szkicu stanowiska](../hamownia_arduino_gotowy/hamownia_arduino_gotowy.ino) i [symulatorze](../hamownia_arduino_mock/hamownia_arduino_mock.ino) dotyczy jednobajtowych komend. Oba rozpoznają R wewnątrz hipotetycznego zapytania VERSION? jako reset RPM. Reakcji starszego firmware na stanowisku nie znamy.
 

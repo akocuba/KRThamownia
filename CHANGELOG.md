@@ -15,6 +15,7 @@ Zmiany widoczne dla operatora i użytkownika CLI. Wersje aplikacji i firmware nu
 - Wykres w oknie można przybliżyć kółkiem myszy i przesunąć. „Całość” lub podwójne kliknięcie pokazuje wszystko. Gdy trwający pomiar jest poza widocznym zakresem, okno o tym informuje.
 - Po wskazaniu wykresu okno podaje najbliższą próbkę obu pomiarów: moment, RPM, moc i czas od Startu.
 - Moment lub moc można ukryć na wykresie. „Duży wykres” zajmuje miejsce liczb i listy pomiarów, Escape go zmniejsza.
+- Program z oknem pamięta port, ramię, rozmiar okna, ukrytą krzywą i duży wykres. Ramię pochodzi z ostatniego przyjętego Startu i ma dopisek „Wartość z poprzedniego razu”, dopóki operator go nie zmieni albo nie zacznie pomiaru. Gdy brakuje zapamiętanego portu, okno prosi o wybór i nie zaznacza innego.
 - `hamownia-cli devices` wypisuje porty szeregowe z identyfikatorami USB bez otwierania portów.
 - `hamownia-cli probe <PORT>` słucha urządzenia i podaje format danych, liczbę linii oraz odstęp między nimi. Niczego nie wysyła.
 - `hamownia-cli record <PORT> <PLIK>` nagrywa surowe dane do nowego pliku sesji. Kończy po `--duration` lub po Enter. Informuje o ciszy, utracie połączenia i chwili, od której można obciążyć tensometr. `--tare` wysyła jedną tarę. Nagrywanie sprawdzono na porcie testowym, jeszcze nie na płytce.

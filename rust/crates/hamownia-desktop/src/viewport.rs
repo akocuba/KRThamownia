@@ -1,6 +1,8 @@
 //! What the operator has chosen to see on the chart. It changes neither the
 //! measurement nor what is saved.
 
+use hamownia_infrastructure::settings::ChartSettings;
+
 /// The closest look. A few samples would fill a narrower one.
 const NARROWEST: f64 = 800.0;
 
@@ -48,6 +50,29 @@ impl Range {
 }
 
 impl Viewport {
+    /// A new window always shows the whole range.
+    pub fn restore(settings: ChartSettings) -> Self {
+        let hidden = match (settings.shows_torque, settings.shows_power) {
+            (false, true) => Some(Series::Torque),
+            (true, false) => Some(Series::Power),
+            _ => None,
+        };
+        Self {
+            zoomed: None,
+            hidden,
+            is_large: settings.is_large,
+        }
+    }
+
+    /// What stays for the next window.
+    pub fn preferences(&self) -> ChartSettings {
+        ChartSettings {
+            shows_torque: self.shows(Series::Torque),
+            shows_power: self.shows(Series::Power),
+            is_large: self.is_large,
+        }
+    }
+
     /// `whole` is the end of the range that shows everything.
     pub fn range(&self, whole: f64) -> Range {
         let everything = Range {
@@ -119,6 +144,24 @@ mod tests {
     fn ends(view: &Viewport) -> (f64, f64) {
         let range = view.range(WHOLE);
         (range.low.round(), range.high.round())
+    }
+
+    #[test]
+    fn next_window_remembers_everything_but_the_zoom() {
+        for hidden in [None, Some(Series::Torque), Some(Series::Power)] {
+            for is_large in [false, true] {
+                let view = Viewport {
+                    hidden,
+                    is_large,
+                    ..zoomed(4000.0, 8000.0)
+                };
+                let expected = Viewport {
+                    zoomed: None,
+                    ..view.clone()
+                };
+                assert_eq!(Viewport::restore(view.preferences()), expected);
+            }
+        }
     }
 
     #[test]

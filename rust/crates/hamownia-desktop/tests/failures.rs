@@ -3,8 +3,8 @@
 
 use eframe::egui::accesskit::{Role, Toggled};
 use eframe::egui::{
-    Color32, Event, Id, Key, Modifiers, MouseWheelSource, MouseWheelUnit, Popup, Shape, TouchPhase,
-    Ui, ViewportCommand, ViewportEvent, ViewportId, vec2,
+    Color32, Event, Id, Key, Modifiers, MouseWheelSource, MouseWheelUnit, Popup, Rect, Shape,
+    TouchPhase, Ui, ViewportCommand, ViewportEvent, ViewportId, pos2, vec2,
 };
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -15,9 +15,10 @@ use hamownia_infrastructure::serial::{DevicePort, PortDescription, PortError, Po
 use hamownia_infrastructure::session_file::{
     Entry, MeasurementResult, PortInfo, RecordedSession, SessionFileError, read_session,
 };
+use hamownia_infrastructure::settings::{SettingsFile, WindowSettings};
 use std::fs;
 use std::io::{self, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -44,6 +45,8 @@ enum Device {
 
 /// What the test changes while the window runs.
 struct Bench {
+    /// Names of the ports in the list.
+    listed: Vec<&'static str>,
     device: Device,
     sequence: u32,
     rpm: f64,
@@ -71,10 +74,12 @@ impl Ports for Shared {
     type Port = Self;
 
     fn list(&self) -> Result<Vec<PortDescription>, PortError> {
-        Ok(vec![PortDescription {
-            name: "TEST".to_owned(),
+        let listed = self.get().listed.clone();
+        let ports = listed.into_iter().map(|name| PortDescription {
+            name: name.to_owned(),
             usb_id: None,
-        }])
+        });
+        Ok(ports.collect())
     }
 
     fn open(&self, name: &str) -> Result<(Self, PortInfo), PortError> {
@@ -188,7 +193,13 @@ impl Window {
         // An interrupted test of an earlier process may have had the same number.
         let _ = fs::remove_dir_all(&directory);
         fs::create_dir(&directory).unwrap();
+        Self::open(directory)
+    }
+
+    /// The directory has also the settings, maybe from an earlier window.
+    fn open(directory: PathBuf) -> Self {
         let bench = Shared(Arc::new(Mutex::new(Bench {
+            listed: vec!["TEST"],
             device: Device::Sending,
             sequence: 0,
             rpm: 3000.0,
@@ -201,7 +212,18 @@ impl Window {
             disk_fails: false,
             disk_blocked: false,
         })));
-        let (files, disk) = (directory.clone(), bench.clone());
+        Self {
+            harness: Self::run(&directory, &bench),
+            bench,
+            directory,
+            close_requested: false,
+            closed: false,
+            clicked_at: f64::NEG_INFINITY,
+        }
+    }
+
+    fn run(directory: &Path, bench: &Shared) -> Harness<'static, App<Shared>> {
+        let (files, disk) = (directory.to_owned(), bench.clone());
         let app = App::new(Setup {
             ports: bench.clone(),
             create_file: Box::new(move |info| {
@@ -221,30 +243,82 @@ impl Window {
             banner: None,
             session_ended: Box::new(|_| {}),
             font: windows_font(),
+            settings: SettingsFile::open(directory.join("settings.toml")),
         });
         let draw = |ui: &mut Ui, app: &mut App<Shared>| {
             app.update(ui.ctx());
             app.draw(ui);
         };
         let builder = Harness::builder().with_size(vec2(1280.0, 720.0));
-        Self {
-            harness: builder.with_step_dt(PASS).build_ui_state(draw, app),
-            bench,
-            directory,
-            close_requested: false,
-            closed: false,
-            clicked_at: f64::NEG_INFINITY,
-        }
+        builder.with_step_dt(PASS).build_ui_state(draw, app)
+    }
+
+    /// The first window of a computer where the program has already left `text`.
+    fn with_settings(name: &str, text: &str) -> Self {
+        let mut window = Self::new(name);
+        window.harness.state_mut().close();
+        fs::write(window.directory.join("settings.toml"), text).unwrap();
+        window.run_again();
+        window
+    }
+
+    /// The operator closes the program and opens it again.
+    fn reopen(&mut self) {
+        self.harness.state_mut().close();
+        self.run_again();
+    }
+
+    fn run_again(&mut self) {
+        self.harness = Self::run(&self.directory, &self.bench);
+        self.clicked_at = f64::NEG_INFINITY;
+        self.pass();
+        self.pass();
+    }
+
+    /// What the field of the arm shows.
+    fn arm(&self) -> String {
+        let field = self.harness.get_by_role(Role::TextInput);
+        field.value().unwrap_or_default()
+    }
+
+    fn port(&self) -> String {
+        let list = (self.harness).get_by_role_and_label(Role::ComboBox, "Port");
+        list.value().unwrap_or_default()
+    }
+
+    fn type_arm(&mut self, text: &str) {
+        self.harness.get_by_role(Role::TextInput).click();
+        self.pass();
+        self.harness.get_by_role(Role::TextInput).type_text(text);
+        self.pass();
+    }
+
+    fn choose_port(&mut self, name: &str) {
+        (self.harness)
+            .get_by_role_and_label(Role::ComboBox, "Port")
+            .click();
+        self.pass();
+        self.pass();
+        (self.harness)
+            .get_by_role_and_label(Role::Button, name)
+            .click();
+        self.pass();
+        self.pass();
+    }
+
+    /// Until the thread of the settings has written this text.
+    fn wait_for_settings(&mut self, part: &str) {
+        self.wait_until(part, |window| {
+            let text = fs::read_to_string(window.directory.join("settings.toml"));
+            text.is_ok_and(|text| text.contains(part))
+        });
     }
 
     fn connected(name: &str) -> Self {
         let mut window = Self::new(name);
         window.click("Połącz");
         window.wait_for("Gotowy");
-        window.harness.get_by_role(Role::TextInput).click();
-        window.pass();
-        window.harness.get_by_role(Role::TextInput).type_text("0,5");
-        window.pass();
+        window.type_arm("0,5");
         window
     }
 
@@ -330,6 +404,14 @@ impl Window {
 
     fn measure(&mut self, number: u32) {
         self.start(number);
+        self.stop(number);
+    }
+
+    /// The torque is not 4,90 N·m when the arm is not 0,5 m.
+    fn measure_with_any_arm(&mut self, number: u32) {
+        self.harness.key_press(Key::F5);
+        self.wait_for(&format!("Pomiar {number} trwa"));
+        self.wait_for("N·m przy 3000 RPM");
         self.stop(number);
     }
 
@@ -1381,4 +1463,219 @@ fn closing_without_the_disk_names_the_results_that_will_be_lost() {
     window.wait_for("Zamknij mimo to");
     assert!(window.shows("Pomiar 1 nie jest zapisany i zniknie z ekranu."));
     assert!(window.shows("Dane, które jeszcze czekają na zapis"));
+}
+
+const REMEMBERED: &str = "Wartość z poprzedniego razu";
+
+#[test]
+fn arm_of_the_last_accepted_start_comes_back() {
+    let mut window = Window::new("arm-back");
+    assert_eq!(window.arm(), "");
+    assert!(window.shows("Podaj ramię w metrach") && !window.shows(REMEMBERED));
+    window.click("Połącz");
+    window.wait_for("Gotowy");
+    assert!(!window.can_click("Start (F5)"));
+    window.type_arm("0,6");
+    window.measure_with_any_arm(1);
+
+    window.reopen();
+    assert_eq!(window.arm(), "0,6");
+    assert!(window.shows(REMEMBERED) && !window.shows("Podaj ramię"));
+    // Typed, but no Start confirms it.
+    window.type_arm("5");
+    assert_ne!(window.arm(), "0,6");
+    assert!(!window.shows(REMEMBERED));
+    window.click("Połącz");
+    window.wait_for("Gotowy");
+    window.reopen();
+    assert_eq!(window.arm(), "0,6");
+
+    // The first Start after the opening needs no typing.
+    window.click("Połącz");
+    window.wait_for("Gotowy");
+    assert!(window.shows(REMEMBERED));
+    window.measure_with_any_arm(1);
+    assert!(!window.shows(REMEMBERED));
+    // 1000 g on 0,6 m.
+    assert!(window.shows("5,88 N·m przy 3000 RPM"));
+    window.harness.state_mut().close();
+    let recorded = window.read_file(3);
+    assert_eq!(recorded.results.len(), 1);
+    assert!(agrees_with_replay(&recorded));
+}
+
+#[test]
+fn only_an_accepted_start_or_typing_removes_the_note_of_the_arm() {
+    let mut window = Window::with_settings("arm-note", "arm_m = 0.6");
+    window.click("Połącz");
+    window.wait_for("Gotowy");
+    assert!(window.shows("ramię 0,6 m") && window.shows(REMEMBERED));
+    window.click("Tara");
+    window.wait_for("Nie obciążaj, trwa tara");
+    window.bench.get().confirms_tare = true;
+    window.wait_for("Gotowy");
+    assert!(window.shows(REMEMBERED));
+    window.click("Rozłącz");
+    window.wait_for("Sesja zapisana");
+    window.click("Połącz");
+    window.wait_for("Gotowy");
+    assert!(window.shows(REMEMBERED));
+
+    // This Start is not accepted.
+    window.bench.get().device = Device::Stale;
+    window.wait_for("Niegotowy");
+    window.harness.key_press(Key::F5);
+    window.wait_a_moment();
+    assert!(!window.shows("Pomiar 1") && window.shows(REMEMBERED));
+    window.bench.get().device = Device::Sending;
+    window.wait_for("Gotowy");
+    window.measure_with_any_arm(1);
+    assert!(!window.shows(REMEMBERED));
+    // Neither does it come back in the next session.
+    window.click("Rozłącz");
+    window.wait_for("Sesja zapisana");
+    window.click("Połącz");
+    window.wait_for("Gotowy");
+    assert!(!window.shows(REMEMBERED) && window.arm() == "0,6");
+}
+
+#[test]
+fn arm_that_cannot_be_read_must_be_typed_again() {
+    for (number, (text, warning)) in [
+        ("arm_m = 0", "Nie odczytano ramienia z poprzedniego razu"),
+        ("arm_m = -0.6", "Nie odczytano ramienia z poprzedniego razu"),
+        (
+            "arm_m = \"0,6\"",
+            "Nie odczytano ramienia z poprzedniego razu",
+        ),
+        ("arm_m = 0,6", "Nie odczytano ustawień z poprzedniego razu"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut window = Window::with_settings(&format!("arm-wrong-{number}"), text);
+        assert_eq!(window.arm(), "");
+        assert!(window.shows(warning) && window.shows("Podaj ramię w metrach"));
+        assert!(!window.shows(REMEMBERED));
+        window.click("Połącz");
+        window.wait_for("Gotowy");
+        assert!(!window.can_click("Start (F5)") && !window.shows(warning));
+        window.harness.key_press(Key::F5);
+        window.wait_a_moment();
+        assert!(!window.shows("Pomiar 1"));
+        // The connection has replaced the broken file.
+        window.reopen();
+        assert!(!window.shows("Nie odczytano") && window.arm().is_empty());
+    }
+}
+
+#[test]
+fn remembered_port_is_never_replaced_by_another_one() {
+    let missing = "Portu COM4 nie ma na liście. Wybierz port";
+    let mut window = Window::new("port");
+    // Without a remembered port only a single one is chosen.
+    for (listed, chosen) in [
+        (vec!["COM4", "COM7"], "Wybierz port"),
+        (vec!["COM4"], "COM4"),
+    ] {
+        window.bench.get().listed = listed;
+        window.reopen();
+        assert_eq!(window.port(), chosen);
+        assert!(!window.shows("nie ma na liście"));
+    }
+    // To be chosen is not enough, but the connection is.
+    window.bench.get().listed = vec!["COM4", "COM7"];
+    window.reopen();
+    assert_eq!(window.port(), "Wybierz port");
+    window.choose_port("COM4");
+    window.bench.get().port_opens = false;
+    window.click("Połącz");
+    window.wait_for("Nie połączono");
+    window.reopen();
+    assert_eq!(window.port(), "Wybierz port");
+    window.bench.get().port_opens = true;
+    window.choose_port("COM4");
+    window.click("Połącz");
+    window.wait_for("Gotowy");
+    window.wait_for_settings("COM4");
+    window.reopen();
+    assert_eq!(window.port(), "COM4");
+
+    window.bench.get().listed = vec!["COM7"];
+    window.reopen();
+    assert_eq!(window.port(), "Wybierz port");
+    assert!(window.shows(missing) && !window.can_click("Połącz"));
+    window.click("Odśwież");
+    assert!(window.shows(missing));
+    window.bench.get().listed = vec!["COM4", "COM7"];
+    window.click("Odśwież");
+    assert_eq!(window.port(), "COM4");
+    assert!(!window.shows(missing));
+
+    // The same when the port disappears later.
+    window.bench.get().listed = vec!["COM7"];
+    window.click("Odśwież");
+    assert!(window.shows(missing));
+    window.choose_port("COM7");
+    assert!(!window.shows(missing) && window.can_click("Połącz"));
+    // Not connected, so the next run still wants the previous one.
+    window.reopen();
+    assert!(window.shows(missing));
+    let opened = window.bench.get().opened;
+    assert_eq!(opened, 2);
+}
+
+#[test]
+fn settings_that_cannot_be_saved_disturb_neither_the_measurement_nor_its_file() {
+    let mut window = Window::new("settings-fail");
+    // No file can replace a directory with something inside.
+    fs::create_dir_all(window.directory.join("settings.toml").join("x")).unwrap();
+    window.click("Połącz");
+    window.wait_for("Gotowy");
+    window.type_arm("0,5");
+    window.measure(1);
+    window.wait_for("Nie zapisano ustawień. Następnym razem sprawdź ramię");
+    window.measure(2);
+    window.request_close();
+    window.wait_until("closed", |window| window.closed);
+    window.harness.state_mut().close();
+    let recorded = window.read_file(1);
+    assert_eq!(recorded.results.len(), 2);
+    assert!(agrees_with_replay(&recorded));
+}
+
+#[test]
+fn size_and_look_of_the_chart_come_back_without_the_zoom() {
+    let mut window = Window::connected("look");
+    window.measure(1);
+    let show = |window: &mut Window, size: Option<[f32; 2]>, maximized| {
+        let input = window.harness.input_mut();
+        let root = input.viewports.entry(ViewportId::ROOT).or_default();
+        root.inner_rect = size.map(|size| Rect::from_min_size(pos2(-5.0, 7.0), size.into()));
+        root.maximized = Some(maximized);
+        window.pass();
+    };
+    show(&mut window, Some([1000.0, 600.0]), false);
+    show(&mut window, Some([1920.0, 1050.0]), true);
+    // Minimized.
+    show(&mut window, None, true);
+    window.point_at_chart(0.5);
+    window.turn_wheel(4.0);
+    assert!(window.can_click("Całość"));
+    window.harness.get_by_label("Moment").click();
+    window.pass();
+    window.click("Duży wykres");
+    window.reopen();
+    let file = SettingsFile::open(window.directory.join("settings.toml"));
+    let expected = WindowSettings {
+        size: [1000.0, 600.0],
+        is_maximized: true,
+    };
+    assert_eq!(file.settings.window, Some(expected));
+    assert!(window.shows("Zmniejsz") && !window.shows("RPM teraz"));
+    assert!(!window.can_click("Całość"));
+    let torque = window.harness.get_by_label("Moment");
+    assert_eq!(torque.accesskit_node().toggled(), Some(Toggled::False));
+    // Every run compares with the previous measurement at first.
+    assert!(window.comparison().starts_with("Poprzedni pomiar"));
 }

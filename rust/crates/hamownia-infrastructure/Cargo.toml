@@ -10,6 +10,8 @@ hamownia-core = { path = "../hamownia-core" }
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
 # Without the default features Linux builds do not need the libudev library.
 serialport = { version = "4.10.1", default-features = false }
+# Only the settings of the program are in this format.
+toml = "1.2.3"
 uuid = { version = "1.29.3", features = ["v4"] }
 
 [lints]

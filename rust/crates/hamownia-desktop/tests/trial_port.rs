@@ -20,6 +20,7 @@ use hamownia_infrastructure::live::{
 };
 use hamownia_infrastructure::serial::{DevicePort, Ports};
 use hamownia_infrastructure::session_file::{Entry, MeasurementResult, SessionFileError};
+use hamownia_infrastructure::settings::SettingsFile;
 use port::TrialDevice;
 use std::cell::Cell;
 use std::io::{self, Read, Write};
@@ -260,6 +261,7 @@ fn every_trial_port_can_be_chosen_without_scrolling() {
         banner: None,
         session_ended: Box::new(|_| {}),
         font: windows_font(),
+        settings: SettingsFile::default(),
     });
     let draw = |ui: &mut Ui, app: &mut App<port::TrialPorts>| app.draw(ui);
     let builder = Harness::builder().with_size(vec2(1280.0, 720.0));
@@ -324,6 +326,7 @@ fn old_firmware_is_not_followed_by_an_invitation_to_start() {
         banner: None,
         session_ended: Box::new(|_| {}),
         font: windows_font(),
+        settings: SettingsFile::default(),
     });
     let draw = |ui: &mut Ui, app: &mut App<port::TrialPorts>| {
         app.update(ui.ctx());

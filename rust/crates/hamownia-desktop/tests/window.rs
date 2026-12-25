@@ -9,6 +9,7 @@ use hamownia_desktop::{App, SMALLEST_WINDOW, Setup, create_first_free, windows_f
 use hamownia_infrastructure::replay::replay_session;
 use hamownia_infrastructure::serial::{DevicePort, PortDescription, PortError, Ports};
 use hamownia_infrastructure::session_file::{PortInfo, Record, read_session};
+use hamownia_infrastructure::settings::SettingsFile;
 use std::cell::RefCell;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -108,6 +109,7 @@ impl Window {
                 reported.borrow_mut().push(file.to_owned());
             }),
             font: windows_font(),
+            settings: SettingsFile::default(),
         });
         let mut window = Self {
             app,

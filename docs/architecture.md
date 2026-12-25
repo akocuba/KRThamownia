@@ -61,7 +61,7 @@ Wybrana biblioteka trafia do manifestu pakietu dopiero wraz z pierwszą funkcją
 | Pakiet lub obszar | Biblioteki i ich rola |
 |---|---|
 | `hamownia-core` | Obliczenia i stan korzystają ze standardowej biblioteki Rusta. `thiserror` pomaga implementować standardowe kontrakty typowanych błędów w pakietach, które ich potrzebują. |
-| `hamownia-infrastructure` | `serialport` do synchronicznej obsługi portu i wyszukiwania urządzeń, `rusqlite` z opcją `bundled` do plików sesji, `uuid` do `SessionId`, `serde` i `toml` do ustawień. |
+| `hamownia-infrastructure` | `serialport` do synchronicznej obsługi portu i wyszukiwania urządzeń, `rusqlite` z opcją `bundled` do plików sesji, `uuid` do `SessionId`, `toml` do ustawień. |
 | `hamownia-desktop` | `eframe` do uruchomienia okna, `egui` do interakcji i `egui_plot` do wykresów. |
 | `hamownia-cli` | `clap` z opcją `derive` do argumentów, `serde` i `serde_json` do odpowiedzi. `try_parse()` umożliwia obsługę błędów zgodnie z kontraktem CLI. Pomoc i wyświetlenie wersji to poprawne wywołania. |
 | Logi obu programów | `tracing` rejestruje zdarzenia z polami, `tracing-subscriber` filtruje i formatuje wpisy, `tracing-appender` odpowiada za pliki i rotację. Konfigurację inicjujemy przy uruchomieniu programu. |
@@ -634,13 +634,17 @@ Moduły `views` grupują ekrany pomiaru, historii i diagnostyki. Współdzielone
 
 ### Ustawienia między uruchomieniami
 
-Zapamiętujemy ostatnio używany port COM, długość ramienia, katalog sesji, rozmiar i położenie okna, preferencje wykresu i tryb porównywania. Uruchomienie programu nie otwiera automatycznie portu i nie wznawia pomiaru. Zmiana preferencji nie modyfikuje ustawień zapisanych w historii pomiarów.
+Zapamiętujemy port ostatniego udanego połączenia, ramię ostatniego przyjętego Startu, rozmiar okna i jego maksymalizację, ukrytą krzywą oraz duży wykres. Po uruchomieniu wykres zawsze pokazuje cały zakres, a porównanie wraca do poprzedniego pomiaru. Katalog sesji i położenie okna odkładamy. Uruchomienie programu nie otwiera automatycznie portu i nie wznawia pomiaru. Zmiana preferencji nie modyfikuje ustawień zapisanych w historii pomiarów.
 
-Na Windows ustawienia użytkownika przechowujemy w `%LOCALAPPDATA%\Hamownia\settings.toml`, a logi w podkatalogu `logs`. Domyślny katalog sesji to `Hamownia\Sesje` w systemowym folderze Dokumenty. Operator może wskazać inny katalog docelowy w GUI. Aplikacja zapamiętuje wybór dla kolejnych sesji.
+Na Windows ustawienia użytkownika przechowujemy w `%LOCALAPPDATA%\Hamownia\settings.toml`, a logi w podkatalogu `logs`. Domyślny katalog sesji to `Hamownia\Sesje` w systemowym folderze Dokumenty. Docelowo operator może wskazać inny katalog w GUI, a aplikacja zapamięta wybór dla kolejnych sesji.
 
 Przy pierwszym uruchomieniu operator ustawia długość ramienia w metrach. Przed Startem widzi obowiązującą wartość. Jeżeli nie da się wczytać poprawnych ustawień, aplikacja ostrzega i stosuje zastępcze preferencje wyglądu. Parametry wpływające na wynik, których nie udało się odczytać, wymagają ponownego potwierdzenia przed Startem. Sprawdzamy to również przy uszkodzonym pliku TOML.
 
-Jeżeli zapamiętany port jest dostępny, GUI zaznacza go i czeka na polecenie Połącz. Gdy portu brakuje, informuje o tym i umożliwia wybór dostępnego portu. Nie wybiera samodzielnie innego urządzenia.
+Ramię z poprzedniego uruchomienia wpisujemy do pola z dopiskiem „Wartość z poprzedniego razu”. Start działa bez ponownego wpisywania. Dopisek znika po zmianie pola albo po przyjętym Starcie, a tara, rozłączenie i odrzucony Start go nie usuwają. Przykład: po Starcie z 0,60 m operator wpisuje 0,70 m i zamyka program bez Startu. Następnym razem zobaczy 0,6. Ramię 0, ujemne lub nieczytelne daje puste pole i ostrzeżenie.
+
+Odczyt i zapis są w `settings` w `hamownia-infrastructure`. Każdą wartość sprawdzamy osobno, więc zły port nie usuwa ramienia. Zapisuje osobny wątek: najpierw nowy plik obok, potem zamiana nazwy. Dlatego wolny dysk nie wstrzymuje okna ani pomiaru, a przerwany zapis nie psuje poprzednich ustawień. Zamykane okno najpierw kończy sesję, a potem czeka na ustawienia najwyżej 1 s. Nieudany zapis zgłasza czerwony tekst pod listą portów, bo następnym razem pole może mieć starsze ramię. Przykład `test_window` ma własne ustawienia obok plików próbnych.
+
+Jeżeli zapamiętany port jest dostępny, GUI zaznacza go i czeka na polecenie Połącz. Gdy portu brakuje, informuje o tym i umożliwia wybór dostępnego portu. Nie wybiera samodzielnie innego urządzenia. Tak samo działa Odśwież, gdy zniknie port wybrany w trakcie pracy. Jedyny port na liście zaznaczamy sam tylko wtedy, gdy żadnego jeszcze nie wybrano.
 
 ## Porównanie pomiarów
 

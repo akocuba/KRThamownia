@@ -10,6 +10,7 @@ mod shots;
 use faults::Fault;
 use hamownia_desktop::{NewFile, Setup, create_first_free, windows_font};
 use hamownia_infrastructure::session_file::SessionInfo;
+use hamownia_infrastructure::settings::SettingsFile;
 use port::TrialPorts;
 use std::env;
 use std::fs;
@@ -28,6 +29,8 @@ fn main() -> eframe::Result {
     let workspace = fs::canonicalize(&manifest).unwrap_or(manifest);
     let workspace = plain_path(workspace.parent().unwrap_or(Path::new(".")));
     let files = workspace.join("target").join("probne");
+    // Never those of the operator.
+    let settings = SettingsFile::open(files.join("settings.toml"));
     hamownia_desktop::run(Setup {
         ports: TrialPorts,
         create_file: Box::new(move |info| create_trial_file(&files, info)),
@@ -43,6 +46,7 @@ fn main() -> eframe::Result {
             );
         }),
         font: windows_font(),
+        settings,
     })
 }
 

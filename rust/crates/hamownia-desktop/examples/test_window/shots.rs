@@ -12,6 +12,7 @@ use eframe::icon_data::IconDataExt;
 use hamownia_desktop::{App, SMALLEST_WINDOW, Setup, create_first_free, windows_font};
 use hamownia_infrastructure::serial::{DevicePort, PortDescription, PortError, Ports};
 use hamownia_infrastructure::session_file::PortInfo;
+use hamownia_infrastructure::settings::SettingsFile;
 use std::collections::VecDeque;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -26,7 +27,8 @@ pub const USAGE: &str = "zrzuty KATALOG SCENA [1280x720] [skala=1.25] [czcionka-
 pub const SCENES: &str = "przebieg cisza odczyt awaria awaria-programu laczenie nieudane tara tara-bez-potwierdzenia \
     tara-niewyslana bez-pliku stary-program brak-danych utrata rozlaczenie skala wiele ramie \
     lista pytania zapisuje fokus porownanie lista-porownania rozne-ramie \
-    zblizenie poza-widokiem ukryty-moment duzy-wykres duzy-wykres-awaria";
+    zblizenie poza-widokiem ukryty-moment duzy-wykres duzy-wykres-awaria \
+    zapamietane brak-portu zle-ramie zle-ustawienia ustawienia-niezapisane";
 
 enum Step {
     /// Puts the focus on a button drawn by the window.
@@ -65,6 +67,9 @@ struct Scene {
     /// Multiplies RPM of the simulated engine.
     speed: f64,
     connects: bool,
+    /// What the program has remembered from its previous run.
+    settings: &'static str,
+    saves_settings: bool,
     plan: Plan,
 }
 
@@ -89,6 +94,17 @@ pub fn run(arguments: &[String]) -> Option<eframe::Result> {
             return None;
         }
     }
+    let settings = sessions.join("settings.toml");
+    if let Err(error) = fs::write(&settings, scene.settings) {
+        eprintln!("{}: {error}", settings.display());
+        return None;
+    }
+    let settings = if scene.saves_settings {
+        settings
+    } else {
+        // No directory can be made in a file.
+        settings.join("settings.toml")
+    };
     let (files, disk) = (sessions.clone(), scene.disk);
     let app = App::new(Setup {
         ports: ScenePorts {
@@ -104,6 +120,7 @@ pub fn run(arguments: &[String]) -> Option<eframe::Result> {
         banner: Some("DANE PRÓBNE, nie ze stanowiska".to_owned()),
         session_ended: Box::new(|_| {}),
         font: windows_font().filter(|_| !options.own_letters),
+        settings: SettingsFile::open(settings),
     });
     let shots = Shots {
         app,
@@ -170,7 +187,9 @@ fn complete_plan(arm: &'static str, connects: bool, rest: Plan) -> Plan {
     let mut plan = Vec::new();
     if connects {
         plan.push((0.8, Step::Choose("Połącz")));
-        plan.push((1.2, Step::TypeArm(arm)));
+        if !arm.is_empty() {
+            plan.push((1.2, Step::TypeArm(arm)));
+        }
     }
     let last = rest.last().map_or(0.0, |(at, _)| *at);
     plan.extend(rest);
@@ -191,6 +210,8 @@ fn choose_scene(name: &str) -> Option<Scene> {
         arm: "0,5",
         speed: 1.0,
         connects: true,
+        settings: "",
+        saves_settings: true,
         plan,
     };
     let failing = |fault, plan| Scene {
@@ -401,6 +422,41 @@ fn choose_scene(name: &str) -> Option<Scene> {
                     (33.5, Save("duzy-wykres-awaria")),
                 ]),
             )
+        },
+        "zapamietane" => Scene {
+            arm: "",
+            settings: "arm_m = 0.6\nport = \"PRÓBNY\"",
+            ..usual(vec![
+                (0.5, Save("zapamietane-po-uruchomieniu")),
+                (5.0, Save("zapamietane-gotowy")),
+                (5.3, start()),
+                (12.0, Save("zapamietane-w-pomiarze")),
+                (13.0, stop()),
+            ])
+        },
+        "brak-portu" => Scene {
+            lists_all_ports: true,
+            connects: false,
+            settings: "arm_m = 0.6\nport = \"COM4\"",
+            ..usual(vec![(1.0, Save("brak-portu"))])
+        },
+        "zle-ramie" => Scene {
+            connects: false,
+            settings: "arm_m = 0\nport = \"PRÓBNY\"",
+            ..usual(vec![(1.0, Save("zle-ramie"))])
+        },
+        "zle-ustawienia" => Scene {
+            connects: false,
+            settings: "arm_m = 0,6",
+            ..usual(vec![(1.0, Save("zle-ustawienia"))])
+        },
+        "ustawienia-niezapisane" => Scene {
+            saves_settings: false,
+            ..usual(vec![
+                (5.3, start()),
+                (12.0, Save("ustawienia-niezapisane")),
+                (13.0, stop()),
+            ])
         },
         _ => return None,
     };

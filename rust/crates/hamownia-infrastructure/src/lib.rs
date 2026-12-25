@@ -6,3 +6,4 @@ pub mod recording;
 pub mod replay;
 pub mod serial;
 pub mod session_file;
+pub mod settings;

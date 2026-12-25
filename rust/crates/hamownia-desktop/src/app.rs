@@ -4,7 +4,7 @@ use crate::comparison::{Choice, Comparison};
 use crate::link::{Attempt, CreateFile, Link, Progress};
 use crate::paint::{self, Button, announce, fit, put};
 use crate::screen::{
-    Connection, Maxima, Screen, Tone, describe, describe_sample, describe_unsaved,
+    Connection, Maxima, Screen, Tone, decimal, describe, describe_sample, describe_unsaved,
 };
 use crate::theme::{
     GROUND, Look, ORANGE, PANEL, PLATE_OFF, Places, RED_TEXT, TEXT, TEXT_DIM, YELLOW, bold, narrow,
@@ -23,6 +23,9 @@ use eframe::egui::{
 use hamownia_core::Meters;
 use hamownia_infrastructure::live::{OperatorRequest, SessionState};
 use hamownia_infrastructure::serial::{PortDescription, Ports};
+use hamownia_infrastructure::settings::{
+    Settings, SettingsFile, SettingsSaver, Unread, WindowSettings,
+};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -35,6 +38,8 @@ const CLOSING_WAIT: f64 = 5.0;
 /// The longest time between the clicks of a double one, in seconds. The same as
 /// the default of Windows.
 const DOUBLE_CLICK: f64 = 0.5;
+/// How long the closing window waits for its settings, after the session.
+const SETTINGS_WAIT: Duration = Duration::from_secs(1);
 const START_KEY: Key = Key::F5;
 const STOP_KEY: Key = Key::F8;
 
@@ -50,6 +55,8 @@ pub struct Setup<P> {
     pub session_ended: Box<dyn FnMut(&Path)>,
     /// The letters of the window. Without this file it uses those of egui.
     pub font: Option<PathBuf>,
+    /// What is remembered from the previous run and where it will be saved.
+    pub settings: SettingsFile,
 }
 
 pub struct App<P> {
@@ -61,7 +68,11 @@ pub struct App<P> {
     /// The answer of the system to the last request for the list.
     listed: Result<Vec<PortDescription>, String>,
     port: Option<String>,
+    /// The last chosen port, also when it is no longer in the list.
+    wanted_port: Option<String>,
     arm_text: String,
+    /// The arm is from the previous run. Nobody has changed or used it yet.
+    is_arm_remembered: bool,
     attempt: Option<Attempt>,
     link: Option<Link>,
     /// The measurement to compare with.
@@ -78,6 +89,13 @@ pub struct App<P> {
     /// When Connect or Disconnect was last used, in the time of the window.
     connection_clicked_at: f64,
     closing: Closing,
+    /// As they will be saved. The port and the arm are not what the fields show,
+    /// but what has worked.
+    settings: Settings,
+    /// `None` after the end of the program.
+    saver: Option<SettingsSaver>,
+    /// Measurements of the current session whose arm is already remembered.
+    remembered_starts: usize,
 }
 
 /// The way from a request to close the window to its end.
@@ -98,6 +116,7 @@ enum Closing {
 
 impl<P: Ports + Send + Sync + 'static> App<P> {
     pub fn new(setup: Setup<P>) -> Self {
+        let settings = setup.settings.settings.clone();
         let mut app = Self {
             look: Look::new(setup.font),
             ports: Arc::new(setup.ports),
@@ -106,17 +125,22 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
             session_ended: setup.session_ended,
             listed: Ok(Vec::new()),
             port: None,
-            arm_text: String::new(),
+            wanted_port: settings.port.clone(),
+            arm_text: (settings.arm).map_or_else(String::new, |arm| decimal(arm.value())),
+            is_arm_remembered: settings.arm.is_some(),
             attempt: None,
             link: None,
             choice: Choice::default(),
-            view: Viewport::default(),
+            view: Viewport::restore(settings.chart),
             broken: false,
             end_reported: false,
-            problem: None,
+            problem: setup.settings.unread.map(describe_unread),
             confirms_reconnection: false,
             connection_clicked_at: f64::NEG_INFINITY,
             closing: Closing::NotRequested,
+            settings,
+            saver: Some(setup.settings.start_saver()),
+            remembered_starts: 0,
         };
         app.list_ports();
         app
@@ -126,6 +150,7 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
     /// window is minimized and nothing is drawn.
     pub fn update(&mut self, ctx: &Context) {
         self.follow_session();
+        self.follow_window(ctx);
         self.follow_closing(ctx);
         if self.attempt.is_some() || self.has_open_session() {
             ctx.request_repaint_after(REFRESH);
@@ -161,9 +186,16 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
     /// Stops the measurement and waits until the session is saved, unless the
     /// operator chose not to wait.
     pub fn close(&mut self) {
-        if self.closing == (Closing::Allowed { waits: false }) {
-            return;
+        self.save_settings();
+        if self.closing != (Closing::Allowed { waits: false }) {
+            self.finish_session();
         }
+        if let Some(saver) = self.saver.take() {
+            saver.finish(SETTINGS_WAIT);
+        }
+    }
+
+    fn finish_session(&mut self) {
         if let Some(attempt) = self.attempt.take() {
             attempt.finish();
         }
@@ -185,6 +217,8 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
                         .leave_session(previous.state(), previous.started());
                 }
                 self.end_reported = false;
+                self.settings.port.clone_from(&self.port);
+                self.save_settings();
                 if self.closing == Closing::NotRequested {
                     self.apply_arm();
                 } else {
@@ -206,6 +240,49 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
                     (self.session_ended)(file);
                 }
             }
+        }
+        self.remember_arm();
+    }
+
+    /// Only an accepted Start confirms the arm. The list of measurements tells
+    /// about it also when Stop came before this pass of the window.
+    fn remember_arm(&mut self) {
+        let measurements = (self.link.as_ref()).map_or(&[][..], |link| &link.state().measurements);
+        if measurements.len() == self.remembered_starts {
+            return;
+        }
+        self.remembered_starts = measurements.len();
+        if let Some(last) = measurements.last() {
+            self.settings.arm = Some(last.arm);
+            self.is_arm_remembered = false;
+            self.save_settings();
+        }
+    }
+
+    /// The size of a maximized or minimized window is not the chosen one.
+    fn follow_window(&mut self, ctx: &Context) {
+        let zoom = ctx.zoom_factor();
+        let (size, is_maximized) = ctx.input(|input| {
+            let window = input.viewport();
+            let size = window.inner_rect.map(|place| (zoom * place.size()).into());
+            (size, window.maximized == Some(true))
+        });
+        let previous = self.settings.window.map(|window| window.size);
+        let size = if is_maximized {
+            previous.or(size)
+        } else {
+            size
+        };
+        // A minimized window has no size.
+        if let Some(size) = size {
+            self.settings.window = Some(WindowSettings { size, is_maximized });
+        }
+    }
+
+    fn save_settings(&mut self) {
+        self.settings.chart = self.view.preferences();
+        if let Some(saver) = &self.saver {
+            saver.save(self.settings.clone());
         }
     }
 
@@ -433,8 +510,8 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
         });
         let arm = controls.inner;
         // What is wrong with a field stands below it.
-        let mut explain = |text: &str, from: f32, to: f32| {
-            let galley = fit(ui.painter(), text, &narrow(1.3 * u), RED_TEXT, to - from);
+        let mut explain = |text: &str, color: Color32, from: f32, to: f32| {
+            let galley = fit(ui.painter(), text, &narrow(1.3 * u), color, to - from);
             put(
                 ui,
                 pos2(from, place.bottom()),
@@ -443,17 +520,32 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
                 galley,
             );
         };
-        if let Err(reason) = &self.listed {
-            explain(reason, place.left(), arm.left() - u);
+        if let Some(text) = self.describe_port_problem() {
+            explain(&text, RED_TEXT, place.left(), arm.left() - u);
         }
         let storage_left = arm.right() + 3.0 * u;
         if self.typed_arm().is_none() && screen.locked_arm.is_none() {
             let text = "Podaj ramię w metrach, np. 0,5";
-            explain(text, arm.left(), storage_left - 0.8 * u);
+            explain(text, RED_TEXT, arm.left(), storage_left - 0.8 * u);
+        } else if self.is_arm_remembered {
+            let text = "Wartość z poprzedniego razu";
+            explain(text, YELLOW, arm.left(), storage_left - 0.8 * u);
         }
         let place = Rect::from_min_max(pos2(storage_left, place.top()), place.max);
         let file = self.link.as_ref().and_then(Link::file);
         draw_storage(ui, place, u, screen.storage.as_ref(), file);
+    }
+
+    /// The place below the list of ports has room for one of them.
+    fn describe_port_problem(&self) -> Option<String> {
+        if let Err(reason) = &self.listed {
+            return Some(reason.clone());
+        }
+        if let (None, Some(missing)) = (&self.port, &self.wanted_port) {
+            return Some(format!("Portu {missing} nie ma na liście. Wybierz port"));
+        }
+        let failed = self.saver.as_ref().is_some_and(SettingsSaver::has_failed);
+        failed.then(|| "Nie zapisano ustawień. Następnym razem sprawdź ramię".to_owned())
     }
 
     fn draw_ports(&mut self, ui: &mut Ui, u: f32, screen: &Screen) {
@@ -529,6 +621,9 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
             .min_size(vec2(0.0, 2.4 * u))
             .desired_width(5.0 * u);
         let field = ui.add_enabled(enabled, field).labelled_by(label.id);
+        if enabled && field.changed() {
+            self.is_arm_remembered = false;
+        }
         // Enter also takes the focus away.
         if enabled && field.lost_focus() {
             self.apply_arm();
@@ -540,13 +635,16 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
         self.listed = (self.ports.list())
             .map_err(|error| format!("Nie udało się odczytać listy portów: {}", error.0));
         let ports = self.listed.as_deref().unwrap_or_default();
-        self.port = (self.port.take())
-            .filter(|chosen| ports.iter().any(|port| port.name == *chosen))
+        self.wanted_port = self.port.take().or(self.wanted_port.take());
+        self.port = match (&self.wanted_port, ports) {
+            // Another device is never chosen instead of the missing one.
+            (Some(wanted), _) => {
+                (ports.iter().any(|port| port.name == *wanted)).then(|| wanted.clone())
+            }
             // A single port needs no choice.
-            .or_else(|| match ports {
-                [only] => Some(only.name.clone()),
-                _ => None,
-            });
+            (None, [only]) => Some(only.name.clone()),
+            (None, _) => None,
+        };
     }
 
     fn connect(&mut self) {
@@ -593,6 +691,15 @@ impl<P: Ports + Send + Sync + 'static> eframe::App for App<P> {
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.close();
     }
+}
+
+fn describe_unread(unread: Unread) -> String {
+    let text = match unread {
+        Unread::Everything => "Nie odczytano ustawień z poprzedniego razu. Podaj ramię",
+        Unread::Arm => "Nie odczytano ramienia z poprzedniego razu. Podaj je",
+        Unread::Other => "Nie odczytano części ustawień. Sprawdź port i wykres",
+    };
+    text.to_owned()
 }
 
 enum Answer {
@@ -723,8 +830,13 @@ mod tests {
     use crate::paint::tests::{colors_of, draw_shapes};
     use crate::theme::{SMALLEST_WINDOW, windows_font};
     use eframe::egui::{Pos2, Shape};
+    use egui_kittest::Harness;
     use hamownia_core::MeasurementStatus;
     use hamownia_infrastructure::live::MeasurementSummary;
+    use hamownia_infrastructure::serial::{DevicePort, PortError};
+    use hamownia_infrastructure::session_file::PortInfo;
+    use std::io;
+    use std::time::Instant;
 
     #[test]
     fn answer_that_loses_nothing_stands_out() {
@@ -768,6 +880,115 @@ mod tests {
                         if text.galley.text() == name && !text.galley.elided)
                 });
                 assert!(whole, "{name} {font:?}");
+            }
+        }
+    }
+
+    struct Listed;
+
+    struct NoPort;
+
+    impl Ports for Listed {
+        type Port = NoPort;
+
+        fn list(&self) -> Result<Vec<PortDescription>, PortError> {
+            let ports = ["COM11", "COM12"].map(|name| PortDescription {
+                name: name.to_owned(),
+                usb_id: None,
+            });
+            Ok(ports.into())
+        }
+
+        fn open(&self, _: &str) -> Result<(NoPort, PortInfo), PortError> {
+            Err(PortError(String::new()))
+        }
+    }
+
+    impl io::Read for NoPort {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Ok(0)
+        }
+    }
+
+    impl io::Write for NoPort {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Ok(0)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl DevicePort for NoPort {
+        fn is_present(&mut self) -> bool {
+            false
+        }
+    }
+
+    /// All notes about the settings at once, next to a failure of the port.
+    #[test]
+    fn notes_of_the_settings_are_whole_and_cover_nothing() {
+        let everything = [
+            "Portu COM10 nie ma na liście. Wybierz port",
+            "Nie zapisano ustawień. Następnym razem sprawdź ramię",
+        ];
+        for font in [windows_font(), None] {
+            for size in [SMALLEST_WINDOW, [1280.0, 720.0], [1024.0, 768.0]] {
+                for (note, unread) in everything.into_iter().flat_map(|note| {
+                    [Unread::Everything, Unread::Arm, Unread::Other].map(|unread| (note, unread))
+                }) {
+                    // Nothing can be written below a file.
+                    let file = std::env::current_exe().unwrap().join("settings.toml");
+                    let mut settings = SettingsFile::open(file);
+                    settings.settings.arm = Meters::new(0.525).ok();
+                    settings.unread = Some(unread);
+                    if note == everything[0] {
+                        settings.settings.port = Some("COM10".to_owned());
+                    }
+                    let mut app = App::new(Setup {
+                        ports: Listed,
+                        create_file: Box::new(|_| unreachable!()),
+                        banner: None,
+                        session_ended: Box::new(|_| {}),
+                        font: font.clone(),
+                        settings,
+                    });
+                    app.save_settings();
+                    let started = Instant::now();
+                    while !app.saver.as_ref().unwrap().has_failed() {
+                        assert!(started.elapsed() < Duration::from_secs(10));
+                        std::thread::yield_now();
+                    }
+                    let failure = "Nie połączono: zajęty";
+                    app.problem = Some(format!("{failure}. {}", describe_unread(unread)));
+                    let mut harness = Harness::builder()
+                        .with_size(vec2(size[0], size[1]))
+                        .build_ui_state(|ui, app: &mut App<Listed>| app.draw(ui), app);
+                    harness.run_steps(3);
+                    let mut places: Vec<Rect> = Vec::new();
+                    let mut shown = String::new();
+                    for clipped in &harness.output().shapes {
+                        let Shape::Text(text) = &clipped.shape else {
+                            continue;
+                        };
+                        let place = text.visual_bounding_rect();
+                        assert!(
+                            !text.galley.elided,
+                            "{font:?} {size:?} {}",
+                            text.galley.text()
+                        );
+                        let covers = places
+                            .iter()
+                            .any(|other| other.shrink(1.0).intersects(place));
+                        assert!(!covers, "{font:?} {size:?} {}", text.galley.text());
+                        places.push(place);
+                        shown += text.galley.text();
+                    }
+                    for text in [note, "Wartość z poprzedniego razu", failure] {
+                        assert!(shown.contains(text), "{font:?} {size:?} {text}: {shown}");
+                    }
+                }
             }
         }
     }

@@ -77,6 +77,12 @@ pub fn fit_path(
     }
 }
 
+/// For the first line of an open list. A row as wide as the list may be rounded up
+/// to a whole pixel, and egui would then make the list wider in every pass.
+pub fn keep_list_width(ui: &mut Ui) {
+    ui.set_max_width(ui.available_width() - 1.0 / ui.pixels_per_point());
+}
+
 /// Draws the text and makes it known to screen readers. `text` is its full form.
 pub fn put(ui: &mut Ui, at: Pos2, align: Align2, text: &str, galley: Arc<Galley>) -> Rect {
     let place = align.anchor_size(at, galley.size());

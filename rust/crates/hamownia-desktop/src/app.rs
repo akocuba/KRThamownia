@@ -3,7 +3,7 @@ use crate::chart::Chart;
 use crate::comparison::{Choice, Comparison};
 use crate::gear::{GearChoice, mark_wrong};
 use crate::link::{Attempt, CreateFile, Link, Progress};
-use crate::paint::{self, Button, announce, fit, put};
+use crate::paint::{self, Button, announce, fit, keep_list_width, put};
 use crate::screen::{
     Connection, Maxima, Screen, Tone, decimal, describe, describe_sample, describe_unsaved,
 };
@@ -587,6 +587,7 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
                 .height(43.0 * u)
                 .selected_text(selected.to_owned())
                 .show_ui(ui, |ui| {
+                    keep_list_width(ui);
                     for port in self.listed.iter().flatten() {
                         let name = Some(port.name.clone());
                         ui.selectable_value(&mut self.port, name, &port.name);
@@ -783,6 +784,7 @@ fn draw_choice(
             .height(24.0 * u)
             .selected_text(RichText::new(&selected).color(color));
         let list = list.show_ui(ui, |ui| {
+            keep_list_width(ui);
             for one in choice.list(state) {
                 let name = one.name(state);
                 ui.selectable_value(choice, one, name);
@@ -871,8 +873,9 @@ mod tests {
     use super::*;
     use crate::paint::tests::{colors_of, draw_shapes};
     use crate::theme::{SMALLEST_WINDOW, windows_font};
-    use eframe::egui::{Pos2, Shape};
+    use eframe::egui::{Order, Pos2, Shape, Vec2};
     use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
     use hamownia_core::{Chain, Gear, MeasurementStatus};
     use hamownia_infrastructure::live::MeasurementSummary;
     use hamownia_infrastructure::serial::{DevicePort, PortError};
@@ -967,6 +970,64 @@ mod tests {
         fn is_present(&mut self) -> bool {
             false
         }
+    }
+
+    /// egui makes an open list at least as wide as in the previous pass.
+    #[test]
+    fn open_list_keeps_its_place_and_size() {
+        for size in [
+            SMALLEST_WINDOW,
+            [1280.0, 720.0],
+            [1391.0, 771.0],
+            [1428.0, 788.0],
+            [950.55, 537.05],
+            [1613.0, 873.0],
+            [1587.27, 899.37],
+            [2094.0, 1094.0],
+        ] {
+            for scale in [1.0, 1.25, 1.3333, 1.5] {
+                let mut harness = Harness::builder()
+                    .with_size(Vec2::from(size))
+                    .with_pixels_per_point(scale)
+                    .build_ui_state(|ui, app: &mut App<Listed>| app.draw(ui), open_app());
+                for name in ["Port", "Bieg", "Porównanie"] {
+                    let places = follow_open_list(&mut harness, name);
+                    let moved = places.iter().find(|place| **place != places[0]);
+                    assert_eq!(moved, None, "{name} {size:?} {scale}: {}", places[0]);
+                }
+            }
+        }
+    }
+
+    fn open_app() -> App<Listed> {
+        App::new(Setup {
+            ports: Listed,
+            create_file: Box::new(|_| unreachable!()),
+            banner: None,
+            session_ended: Box::new(|_| {}),
+            font: windows_font(),
+            settings: SettingsFile::default(),
+        })
+    }
+
+    /// The place of the list in every pass while the mouse moves.
+    fn follow_open_list(harness: &mut Harness<App<Listed>>, name: &str) -> Vec<Rect> {
+        harness.run_steps(3);
+        harness.get_by_role_and_label(Role::ComboBox, name).click();
+        harness.run_steps(4);
+        let places = (0..60_u8).map(|pass| {
+            harness.hover_at(pos2(300.0 + f32::from(pass), 200.0));
+            harness.step();
+            harness.ctx.memory(|memory| {
+                let layers = memory.areas().visible_layer_ids();
+                let list = layers.iter().find(|layer| layer.order == Order::Foreground);
+                memory.area_rect(list.unwrap().id).unwrap()
+            })
+        });
+        let places = places.collect();
+        harness.key_press(Key::Escape);
+        harness.run_steps(2);
+        places
     }
 
     /// All notes about the settings at once, next to a failure of the port.

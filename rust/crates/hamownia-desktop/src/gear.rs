@@ -1,5 +1,6 @@
 //! The choice of the gear and of the chain, which together give the ratio.
 
+use crate::paint::keep_list_width;
 use crate::screen::rounded;
 use crate::theme::{PLATE_OFF, RED_TEXT, narrow};
 use eframe::egui::accesskit::Role;
@@ -110,6 +111,7 @@ impl GearChoice {
 
     fn draw_list(&mut self, ui: &mut Ui, u: f32) -> bool {
         let mut finished = false;
+        keep_list_width(ui);
         // The row of the teeth is wider than the names and would be cut.
         ui.set_min_width(20.0 * u);
         // Wrong teeth give no ratio, but a gear can still be chosen.

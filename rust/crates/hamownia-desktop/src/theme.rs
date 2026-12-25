@@ -3,6 +3,7 @@
 //! All sizes are in units. A window of 1600×900 has 100×56.25 of them, and a
 //! smaller or larger one shows the same picture scaled.
 
+use eframe::egui::emath::GuiRounding as _;
 use eframe::egui::epaint::text::{FontTweak, VariationCoords};
 use eframe::egui::{
     Color32, ColorImage, Context, FontData, FontDefinitions, FontFamily, FontId, Rect, Stroke,
@@ -168,7 +169,9 @@ fn apply_style(ctx: &Context, unit: f32) {
         let visuals = &mut style.visuals;
         visuals.menu_corner_radius = 0.0.into();
         visuals.window_fill = PANEL;
-        visuals.window_stroke = Stroke::new(0.12 * unit, LINE);
+        // egui rounds the size of an open list to this step and uses it in the
+        // next pass. The rest of any other width would make the list grow.
+        visuals.window_stroke = Stroke::new((0.12 * unit).round_ui(), LINE);
         visuals.override_text_color = Some(TEXT);
         visuals.selection.bg_fill = ORANGE;
         visuals.selection.stroke = Stroke::new(0.15 * unit, ORANGE);

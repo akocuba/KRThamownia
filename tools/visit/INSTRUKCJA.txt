@@ -222,10 +222,9 @@ Przykłady używają portu COM6. Wpisz numer, który pokaże devices.
 
 8. CO ZOSTAJE NA PŁYTCE
    Decyzję podejmij po nagraniach, nie wcześniej. Nowy program zostaje, gdy
-   każdy ciężar z kroku 5c różni się od masy najwyżej o 2%, zbocza reagują na
-   magnes i hamownia.exe odbiera dane. Przykład: przy 1000 g dozwolone
-   980-1020 g.
-   Inaczej przywróć stary program:
+   zbocza reagują na magnes i hamownia.exe odbiera dane. Złe wskazanie wagi,
+   np. 700 przy 1000 g, tylko zapisz na kartce.
+   Gdy któryś z tych dwóch warunków nie jest spełniony, przywróć stary program:
      .\avrdude -C avrdude.conf -p atmega328p -c arduino -P COM6 -b 115200 -D -U flash:w:stary-program.hex:i
      .\hamownia-cli probe COM6
    Ma być zapis bez "Error" i format RPM/G. Inaczej postąp według "GDY ZAPIS

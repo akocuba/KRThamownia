@@ -92,7 +92,8 @@ Przykłady używają portu COM6. Wpisz numer, który pokaże devices.
      programy używające portu, przełóż kabel, uruchom devices i powtórz zapis
      stary-program.hex oraz probe, najwyżej 3 razy. Bez poprawy zostaw płytkę
      podłączoną do przewodów, zapisz komunikat i nie uruchamiaj stanowiska.
-     Nie próbuj innych plików. W obu przypadkach przejdź do "NA KONIEC".
+     Nie próbuj innych plików. Czy powtórka się uda, czy nie, przejdź do
+     "NA KONIEC".
 
 5. BEZ SILNIKA
    Co 5 s program pokazuje liczbę zboczy, utracone dane i ostatnie RPM i G.
@@ -119,8 +120,9 @@ Przykłady używają portu COM6. Wpisz numer, który pokaże devices.
         2. Zdejmij ciężar. G ma wrócić blisko 0.
         3. Opuść rurkę na tensometr. Po dwóch nowych liniach zapisz G rurki
            i naciśnij Enter.
-      Drugi ciężar, nazwa ciezar-2.krt: znów odłącz kabel, unieś rurkę
-      i podłącz kabel. Zrób punkty 1 i 2, naciśnij Enter i opuść rurkę.
+      Drugi ciężar, nazwa ciezar-2.krt: znów odłącz kabel, unieś
+      i podeprzyj rurkę jak wyżej, podłącz kabel. Zrób punkty 1 i 2, naciśnij
+      Enter i opuść rurkę.
 
       GRANICA G. Tensometr jest do 10 kg, więc kończymy przy 8 kg. Nacisk
       rurki trzeba odjąć, bo tara go zeruje i potem go nie widać:
@@ -136,6 +138,7 @@ Przykłady używają portu COM6. Wpisz numer, który pokaże devices.
       NIE OBCIĄŻAJ SILNIKA i zrób tylko 7a i 7b, gdy nie masz granicy:
       rurki nie da się unieść, jej G się nie ustala albo ma inny znak niż
       przy ciężarze. Tak samo, gdy granica wychodzi 500 lub mniej.
+      Gdy rurki nie da się unieść, pomiń ważenie i porównania znaku G.
 
    d) Kierunek. Po "Można obciążyć" naciśnij lekko ręką ramię w tę stronę,
       w którą pcha je silnik. Wystarczy kilkaset G:
@@ -236,7 +239,7 @@ NARZĘDZIA ZAPASOWE
    Podgląd linii bez surowych danych, t zeruje wagę, q kończy:
      .\podglad-portu.cmd -Port COM6
 
-NA KONIEC
+NA KONIEC, także gdy kończysz wcześniej
    Wyłącz silnik i zdejmij ciężar.
    Zapisz na kartce, który program jest na płytce i na którym kroku
    skończono. Skopiuj na pendrive katalog nagrania i zdjęcia, także kartki.

@@ -8,12 +8,13 @@ use hamownia_core::{
     Chain, Command, DeviceCommand, DisconnectReason, Drivetrain, Gear, GearRatio, MIN_SAMPLE_RPM,
     MeasurementStatus, Meters, Rejection,
 };
+use hamownia_infrastructure::raw_stream::RawCounts;
 use hamownia_infrastructure::recording::{MemoryStore, Recording};
 use hamownia_infrastructure::replay::replay_session;
 use hamownia_infrastructure::session_file::{
-    ApplicationInfo, Entry, EntryProblem, MeasurementResult, PortInfo, Record, RecoveryError,
-    Request, SessionFileError, SessionInfo, SessionWriter, StartSettings, UsbId, read_session,
-    recover_session,
+    ApplicationInfo, Entry, EntryProblem, MeasurementResult, PortInfo, Record, RecordedSession,
+    RecoveryError, Request, ResultSample, SessionFileError, SessionInfo, SessionWriter,
+    StartSettings, UsbId, read_session, recover_session,
 };
 use rusqlite::Connection;
 use std::fs;
@@ -298,6 +299,91 @@ fn measurement_from_schema_2_keeps_its_exact_result() {
         ]
     );
     assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+/// As if the program had been killed in the measurement, before its result.
+#[test]
+fn interrupted_measurement_from_schema_2_keeps_its_numbers() {
+    let directory = TestDirectory::new();
+    let recorded = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files/schema-2.krt");
+    let [cut, copy, restored] =
+        ["cut.krt", "copy.krt", "restored.krt"].map(|name| directory.file(name));
+    fs::copy(&recorded, &cut).unwrap();
+    change(
+        &cut,
+        "DELETE FROM events WHERE number > 8; DELETE FROM measurements; DELETE FROM samples;",
+    );
+    // Real output of the sketch without 12 edges and one conversion, then a
+    // damaged line and an unfinished one.
+    let raw = [
+        "P0048-002735CC+452-52+32-3336+452-52+32-3336+448-52+32*02",
+        "W00190027AC44 -308333*BF",
+        "P0060-00279088+448-52+32-3336+452-52+32-3336+452-52+32*EF",
+        "W001B002ABB0C -308333*DD",
+        "P0138-002AC110+452-52+32-3336+452-52+32-3336+448-52+32*D0",
+        "W001C",
+    ]
+    .join("\r\n");
+    let connection = Connection::open(&cut).unwrap();
+    let sql = "UPDATE events SET bytes = ?1 WHERE number = 8";
+    assert_eq!(connection.execute(sql, [raw.as_bytes()]).unwrap(), 1);
+    drop(connection);
+    let before = fs::read(&cut).unwrap();
+
+    assert!(!recover_session(&cut, &copy).unwrap().rolled_back);
+    for path in [&cut, &copy] {
+        check_interrupted(&read_session(path).unwrap());
+    }
+    // The beginning of a journal left by a transaction that never ended.
+    let mut journal = vec![0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
+    journal.resize(512, 0);
+    fs::write(directory.file("cut.krt-journal"), journal).unwrap();
+    let result = read_session(&cut);
+    assert!(
+        matches!(result, Err(SessionFileError::NeedsRecovery)),
+        "{result:?}"
+    );
+    let recovered = recover_session(&cut, &restored).unwrap();
+    assert!(recovered.rolled_back);
+    check_interrupted(&recovered.session);
+    assert_eq!(fs::read(&cut).unwrap(), before);
+}
+
+/// The program of the commit 2373c90 gives the same numbers.
+fn check_interrupted(session: &RecordedSession) {
+    assert!(!session.is_closed());
+    assert_eq!(
+        (session.entries.len(), session.info.algorithm_version),
+        (8, 1)
+    );
+    assert_eq!(session.results, []);
+    let replay = replay_session(session);
+    assert_eq!(replay.mismatches(), []);
+    let [measurement] = replay.session().measurements() else {
+        panic!("{:?}", replay.session().measurements());
+    };
+    assert_eq!(measurement.status(), MeasurementStatus::Active);
+    assert_eq!(measurement.drivetrain(), None);
+    let (_, result) = replay.results().next().unwrap();
+    let numbers = |sample: &ResultSample| (sample.rpm, sample.load, sample.torque, sample.power);
+    let samples: Vec<_> = result.samples.iter().map(numbers).collect();
+    let expected = [
+        (3000.0, -7500.0, 44.129925, 18.849544386701787),
+        (9000.0, -5000.0, 29.41995, 37.699088773403574),
+    ];
+    assert_eq!(samples, expected);
+    assert_eq!(result.max_torque.as_ref().map(numbers), Some(expected[0]));
+    assert_eq!(result.max_power.as_ref().map(numbers), Some(expected[1]));
+    let expected = RawCounts {
+        edges: 24,
+        lost_edges: 12,
+        loads: 2,
+        lost_loads: 1,
+        zeros: 0,
+        damaged_lines: 1,
+    };
+    assert_eq!(replay.raw_counts(), expected);
+    assert!(replay.unfinished_line().is_some());
 }
 
 /// The file was recorded once by the released form of schema 1. Never create it

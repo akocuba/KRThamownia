@@ -353,7 +353,7 @@ Domyślnie `replay` podaje podsumowanie. `--details` dodaje próbki i ocenę ka�
 | `replay` | Wersja algorytmu użyta do odtworzenia, próg i lista `mismatches`. Każda niezgodność ma `kind`, numer zdarzenia `event`, wartość `recorded` i `replayed` |
 | `measurements` | Status, ramię, `gear`, `chain`, `gear_ratio`, granice, powody pominięcia ramek, `stream` pomiaru oraz pełne próbki `max_torque` i `max_power`. Bez próbek oba maksima mają `null` |
 | `measurements[].original` | Wynik pierwotny: `start_event`, `matches`, `status`, `ended_at_us`, `sample_count`, `differing_samples`, `skipped`, `stream`, `max_torque`, `max_power`. `null`, gdy nie ma go w pliku |
-| `unmatched_results` | Zapisane wyniki pomiarów, których Start bieżące reguły odrzucają. Te same pola, a `matches` i `differing_samples` mają `null` |
+| `unmatched_results` | Zapisane wyniki pomiarów, których Start bieżące reguły odrzucają. Te same pola, a `matches` i `differing_samples` mają `null`. Do tego `gear`, `chain` i `gear_ratio` z zapisanego Startu, o znaczeniu jak w `measurements` |
 | `recalculated` | Tylko z `--gear` lub `--ratio`. `gear`, `chain` (`engine_teeth`, `pump_teeth`), `gear_ratio` i `measurements` z `number`, `max_torque`, `max_power`, a z `--details` także `samples`. Tu `torque_nm` dotyczy wału silnika, a `pump_torque_nm` pompy. `gear` i `chain` mają `null` przy `--ratio` |
 | `measurements[].samples`, `lines` | Tylko z `--details`. Linia ma `kind` równe `frame`, `legacy_reading`, `confirmation`, `raw_edges`, `raw_load`, `raw_zero` albo `invalid`. Ramka ma `decision`, a błędna linia `error`. Pole `error` ma też ramka z decyzją `calculation_failed`, dlatego błędne linie rozpoznajemy po `kind` |
 

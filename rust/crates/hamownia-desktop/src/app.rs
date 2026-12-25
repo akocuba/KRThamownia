@@ -900,6 +900,8 @@ mod tests {
     use hamownia_infrastructure::serial::{DevicePort, PortError};
     use hamownia_infrastructure::session_file::PortInfo;
     use std::io;
+    use std::sync::mpsc::channel;
+    use std::thread::sleep;
     use std::time::Instant;
 
     #[test]
@@ -989,6 +991,33 @@ mod tests {
         fn is_present(&mut self) -> bool {
             false
         }
+    }
+
+    #[test]
+    fn closing_waits_for_the_settings_but_not_for_a_blocked_disk() {
+        let mut app = open_app();
+        let (report, written) = channel();
+        app.saver = Some(SettingsSaver::start(move |settings| {
+            sleep(Duration::from_millis(200));
+            let _ = report.send(settings.clone());
+            Ok(())
+        }));
+        app.view.is_large = true;
+        app.close();
+        let saved = written.try_recv().expect("closed before the writing");
+        assert!(saved.chart.is_large);
+
+        let mut app = open_app();
+        let (release, blocked) = channel::<()>();
+        app.saver = Some(SettingsSaver::start(move |_| {
+            // Only so long that an endless waiting fails and does not hang.
+            let _ = blocked.recv_timeout(Duration::from_secs(30));
+            Ok(())
+        }));
+        let started = Instant::now();
+        app.close();
+        assert!(started.elapsed() < Duration::from_secs(15));
+        drop(release);
     }
 
     /// egui makes an open list at least as wide as in the previous pass.

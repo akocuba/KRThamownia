@@ -27,7 +27,7 @@ struct Response {
     replay: Comparison,
     measurements: Vec<MeasurementReport>,
     /// Recorded results of measurements that the current rules do not start.
-    unmatched_results: Vec<Original>,
+    unmatched_results: Vec<UnmatchedResult>,
     /// Only for a gear given by the user.
     #[serde(skip_serializing_if = "Option::is_none")]
     recalculated: Option<recalculation::Report>,
@@ -169,6 +169,15 @@ struct Original {
     max_power: Option<OriginalSample>,
 }
 
+/// There is no measurement next to it that would tell its gear.
+#[derive(Serialize)]
+struct UnmatchedResult {
+    #[serde(flatten)]
+    drivetrain: DrivetrainReport,
+    #[serde(flatten)]
+    result: Original,
+}
+
 #[derive(Serialize)]
 struct OriginalSample {
     elapsed_us: u128,
@@ -305,7 +314,10 @@ pub fn render(
             .collect(),
         unmatched_results: replay
             .unmatched_results(recorded)
-            .map(|original| original_report(original, None, replay))
+            .map(|original| UnmatchedResult {
+                drivetrain: recorded.drivetrain_of(original).into(),
+                result: original_report(original, None, replay),
+            })
             .collect(),
         recalculated: recalculation.map(|recalculation| recalculation.report(details)),
         lines: details.then(|| {

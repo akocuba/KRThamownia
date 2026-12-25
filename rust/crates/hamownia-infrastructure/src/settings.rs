@@ -106,7 +106,8 @@ pub struct SettingsSaver {
 }
 
 impl SettingsSaver {
-    fn start(write: impl Fn(&Settings) -> io::Result<()> + Send + 'static) -> Self {
+    /// With another way of writing than the one of [`SettingsFile`].
+    pub fn start(write: impl Fn(&Settings) -> io::Result<()> + Send + 'static) -> Self {
         let (waiting, received) = channel::<Settings>();
         let (end, ended) = channel();
         let failed = Arc::new(AtomicBool::new(false));

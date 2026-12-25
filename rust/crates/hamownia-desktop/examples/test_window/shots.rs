@@ -33,7 +33,8 @@ pub const SCENES: &str = "przebieg cisza odczyt awaria awaria-programu laczenie 
     tara-niewyslana bez-pliku stary-program brak-danych utrata rozlaczenie skala wiele ramie \
     lista pytania zapisuje fokus porownanie lista-porownania otwarte-listy rozne-ramie \
     zblizenie poza-widokiem ukryty-moment duzy-wykres duzy-wykres-awaria \
-    zapamietane brak-portu zle-ramie zle-ustawienia ustawienia-niezapisane";
+    zapamietane brak-portu zle-ramie zle-ustawienia ustawienia-niezapisane \
+    bez-biegu lista-biegow rozny-bieg wszystkie-uwagi zapamietane-bez-portu";
 
 enum Step {
     /// Puts the focus on a button drawn by the window.

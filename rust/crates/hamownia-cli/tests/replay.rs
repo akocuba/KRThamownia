@@ -358,6 +358,44 @@ Przeliczono dla 6. biegu";
     assert!(text.contains(expected), "{text}");
 }
 
+#[test]
+fn unmatched_result_in_json_has_the_gear_of_its_start() {
+    let directory = TestDirectory::new();
+    let scenario = scenarios::geared().unwrap();
+    let whole = replay(&save(&directory, &scenario), &["--json"]).json();
+    // Without the ready frame the current rules reject the first Start.
+    let mut entries = scenario.entries().to_vec();
+    entries[3].record = Record::BytesReceived(b"\n".to_vec());
+    let file = save_with_results(&directory, &scenario, &entries, |_| {});
+    let response = replay(&file, &["--json"]).json();
+    let [unmatched] = &response["unmatched_results"].as_array().unwrap()[..] else {
+        panic!("{response}");
+    };
+    let measurement = &whole["measurements"][0];
+    assert_eq!(unmatched["gear"], 6);
+    for field in ["gear", "chain", "gear_ratio", "status", "sample_count"] {
+        assert_eq!(unmatched[field], measurement[field], "{field}");
+    }
+    let power = |report: &Value| report["max_power"]["power_km"].clone();
+    assert_eq!(power(unmatched), power(measurement));
+
+    // The same in a file that knows no gears.
+    let mut content = fs::read(schema_2()).unwrap();
+    for ready in ["MS:1000;SEQ:10;STATE:OK", "MS:1200;SEQ:11;STATE:OK"] {
+        let found = |bytes: &[u8]| bytes == ready.as_bytes();
+        let start = content.windows(ready.len()).position(found).unwrap();
+        content[start..start + 2].copy_from_slice(b"XX");
+    }
+    let file = directory.file("old.krt");
+    fs::write(&file, content).unwrap();
+    let response = replay(&file, &["--json"]).json();
+    let unmatched = &response["unmatched_results"][0];
+    assert_eq!(unmatched["max_power"]["power_km"], 37.699088773403574);
+    for field in ["gear", "chain", "gear_ratio"] {
+        assert_eq!(unmatched.get(field), Some(&Value::Null), "{field}");
+    }
+}
+
 /// Recorded at 0.6 m with negative and positive loads.
 fn schema_2() -> &'static Path {
     Path::new(concat!(

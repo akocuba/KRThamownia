@@ -59,8 +59,8 @@ Program z oknem (hamownia-desktop, Rust)
     cargo run --locked -p hamownia-desktop --example test_window
 
 Wizyta na stanowisku
-  Komplet bez instalacji: python tools\build_visit_folder.py --old-sketch SZKIC.ino
-  Wynik: dist\wizyta. Kroki opisuje INSTRUKCJA.txt w tym folderze.
+  Komplet bez instalacji: python tools\build_visit_folder.py --board-copy ODCZYT.hex
+  ODCZYT.hex to pamięć płytki z pierwszej wizyty. Wynik: dist\wizyta-2. Kroki opisuje INSTRUKCJA.txt w tym folderze.
 
 Testy w katalogu projektu
     python -m unittest discover -s tests -v

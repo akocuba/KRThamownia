@@ -1,6 +1,6 @@
 """Build the folder for the visit at the stand. It needs no installation there.
 
-    python tools/build_visit_folder.py --old-sketch SKETCH.ino [--output DIRECTORY]
+    python tools/build_visit_folder.py --board-copy FLASH.hex [--output DIRECTORY]
 
 Uses only tools installed on this Windows computer: Cargo, PyInstaller, the
 Arduino IDE with arduino:avr and the HX711 library. Downloads nothing and opens
@@ -23,7 +23,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = ROOT / "tools" / "visit"
 SAMPLE = ROOT / "rust/crates/hamownia-infrastructure/tests/files/schema-1.krt"
-OLD_SKETCH_SHA256 = "7ab71ffb0042106e1a2e7c93d0c6745a8494c69c21975648b1fa0dbb1c0bc94e"
+# Read from the board during the first visit. Not in the repository, its author is unknown.
+BOARD_COPY_SHA256 = "4510263bbd8587eb8724249e6b6b519588f9e5bb58547d264f7de3dd9bf7ac6b"
 ARDUINO_CLI = Path(r"C:\Program Files\Arduino IDE\resources\app\lib\backend\resources\arduino-cli.exe")
 AVR_VERSION = "1.8.8"
 AVRDUDE_VERSION = "8.0.0-arduino1"
@@ -41,11 +42,11 @@ class Refused(Exception):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--old-sketch", type=Path, required=True)
-    parser.add_argument("--output", type=Path, default=ROOT / "dist" / "wizyta")
+    parser.add_argument("--board-copy", type=Path, required=True)
+    parser.add_argument("--output", type=Path, default=ROOT / "dist" / "wizyta-2")
     arguments = parser.parse_args()
     try:
-        build(arguments.old_sketch, arguments.output)
+        build(arguments.board_copy, arguments.output)
     except (Refused, OSError, subprocess.CalledProcessError) as error:
         print(f"Folder nie powstał: {error}", file=sys.stderr)
         return 1
@@ -53,13 +54,13 @@ def main():
     return 0
 
 
-def build(old_sketch, output):
+def build(board_copy, output):
     if output.exists():
         raise Refused(f"{output} już istnieje")
     if run("git", "status", "--porcelain", cwd=ROOT):
         raise Refused("repozytorium ma niezatwierdzone zmiany")
-    if hashlib.sha256(old_sketch.read_bytes()).hexdigest() != OLD_SKETCH_SHA256:
-        raise Refused(f"{old_sketch} nie jest znanym starym szkicem")
+    if hashlib.sha256(board_copy.read_bytes()).hexdigest() != BOARD_COPY_SHA256:
+        raise Refused(f"{board_copy} nie jest kopią pamięci płytki z 24.12.2026")
     # A failed build leaves no folder that looks ready.
     with tempfile.TemporaryDirectory(prefix="hamownia-wizyta-", ignore_cleanup_errors=True) as temporary:
         work = Path(temporary)
@@ -73,7 +74,8 @@ def build(old_sketch, output):
         versions += add_cli(folder, licenses)
         versions += add_python_application(folder, licenses, work)
         versions += add_avrdude(folder, licenses)
-        versions += add_firmware(folder, licenses, work, old_sketch)
+        versions += add_firmware(folder, licenses, work)
+        versions += add_board_copy(folder, board_copy)
         for program in folder.glob("*.exe"):
             check_libraries(program)
         write_text(folder / "WERSJE.txt", versions)
@@ -169,34 +171,45 @@ def add_avrdude(folder, licenses):
     return [f"avrdude {AVRDUDE_VERSION}"]
 
 
-def add_firmware(folder, licenses, work, old_sketch):
+def add_board_copy(folder, board_copy):
+    """Add the program that the board had, without its bootloader."""
+    # The whole memory only serves for a comparison. Kept apart from the files to write.
+    directory = folder / "kopia-24-12"
+    directory.mkdir()
+    shutil.copy2(board_copy, directory / "stary-1.hex")
+    program = folder / "stary-program.hex"
+    subprocess.run(["cmd", "/c", str(folder / "przygotuj-przywracanie.cmd"),
+                    "-Odczyt", str(directory / "stary-1.hex"), "-Wynik", str(program)],
+                   check=True, stdin=subprocess.DEVNULL)
+    check_boot_section(program)
+    return [f"program płytki sprzed zmiany: kopia pamięci SHA-256 {BOARD_COPY_SHA256}"]
+
+
+def add_firmware(folder, licenses, work):
     library = Path.home() / "Documents" / "Arduino" / "libraries" / "HX711_Arduino_Library"
     if f"version={HX711_VERSION}" not in (library / "library.properties").read_text(encoding="utf-8").split():
         raise Refused(f"biblioteka HX711 ma inną wersję niż {HX711_VERSION}")
     # No installed library, exactly like on a laptop with a new Arduino IDE.
     no_libraries = work / "arduino"
     no_libraries.mkdir()
-    for name, source in [
-        ("nowy-szkic", ROOT / "hamownia_arduino_gotowy" / "hamownia_arduino_gotowy.ino"),
-        ("stary-szkic", old_sketch),
-    ]:
-        # Arduino requires a directory named like the sketch. With the library
-        # inside, the IDE needs nothing else than the support for the board.
-        sketch = folder / "szkice-arduino" / name
-        sketch.mkdir(parents=True)
-        shutil.copy2(source, sketch / f"{name}.ino")
-        for file in ("HX711.cpp", "HX711.h"):
-            shutil.copy2(library / "src" / file, sketch)
-        shutil.copy2(library / "LICENSE", sketch / "HX711-LICENSE.txt")
-        built = work / f"{name}-build"
-        # Exact versions, so that the memory of the board can be compared later.
-        report = run(str(ARDUINO_CLI), "compile", "--fqbn", "arduino:avr:uno", "--json",
-                     "--output-dir", str(built), str(sketch),
-                     env=os.environ | {"ARDUINO_DIRECTORIES_USER": str(no_libraries)})
-        check_firmware_versions(json.loads(report))
-        firmware = built / f"{name}.ino.hex"
-        check_boot_section(firmware)
-        shutil.copy2(firmware, folder / f"{name}.hex")
+    name = "nowy-szkic"
+    # Arduino requires a directory named like the sketch. With the library
+    # inside, the IDE needs nothing else than the support for the board.
+    sketch = folder / "szkice-arduino" / name
+    sketch.mkdir(parents=True)
+    shutil.copy2(ROOT / "hamownia_arduino_gotowy" / "hamownia_arduino_gotowy.ino", sketch / f"{name}.ino")
+    for file in ("HX711.cpp", "HX711.h"):
+        shutil.copy2(library / "src" / file, sketch)
+    shutil.copy2(library / "LICENSE", sketch / "HX711-LICENSE.txt")
+    built = work / "firmware"
+    # Exact versions, so that the memory of the board can be compared later.
+    report = run(str(ARDUINO_CLI), "compile", "--fqbn", "arduino:avr:uno", "--json",
+                 "--output-dir", str(built), str(sketch),
+                 env=os.environ | {"ARDUINO_DIRECTORIES_USER": str(no_libraries)})
+    check_firmware_versions(json.loads(report))
+    firmware = built / f"{name}.ino.hex"
+    check_boot_section(firmware)
+    shutil.copy2(firmware, folder / f"{name}.hex")
     core = arduino_packages() / "hardware" / "avr" / AVR_VERSION
     target = licenses / "firmware"
     target.mkdir()
@@ -204,11 +217,11 @@ def add_firmware(folder, licenses, work, old_sketch):
     # LGPL: whoever gets the program can rebuild it with a changed core.
     shutil.copytree(core / "cores" / "arduino", target / "rdzen-arduino")
     write_text(target / "ZRODLA.txt", [
-        "Źródła obu szkiców i HX711 leżą w szkice-arduino. Kompilacja: arduino-cli compile --fqbn arduino:avr:uno.",
+        "Źródła szkicu i HX711 leżą w szkice-arduino. Kompilacja: arduino-cli compile --fqbn arduino:avr:uno.",
         f"Rdzeń Arduino AVR {AVR_VERSION}, LGPL-2.1: https://github.com/arduino/ArduinoCore-avr/tree/{AVR_VERSION}",
         f"HX711 Arduino Library {HX711_VERSION}, MIT: https://github.com/bogde/HX711/tree/{HX711_VERSION}",
     ])
-    return [f"szkice: arduino:avr {AVR_VERSION}, HX711 {HX711_VERSION}, stary szkic SHA-256 {OLD_SKETCH_SHA256}"]
+    return [f"szkic: arduino:avr {AVR_VERSION}, HX711 {HX711_VERSION}"]
 
 
 def check_firmware_versions(report):

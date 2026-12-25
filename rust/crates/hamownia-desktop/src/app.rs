@@ -1,5 +1,5 @@
 use crate::arm;
-use crate::chart::Chart;
+use crate::chart::{Chart, Scale};
 use crate::comparison::{Choice, Comparison};
 use crate::gear::{GearChoice, mark_wrong};
 use crate::link::{Attempt, CreateFile, Link, Progress};
@@ -15,14 +15,14 @@ use crate::view::{
     draw_chart_buttons, draw_maxima, draw_numbers, draw_rows, draw_status, draw_storage,
     place_choice,
 };
-use crate::viewport::Viewport;
+use crate::viewport::{Series, Viewport};
 use eframe::egui::accesskit::Role;
 use eframe::egui::{
     self, Align, Align2, Color32, ComboBox, Context, Frame, Id, Key, Layout, Modal, Popup, Rect,
     RichText, Stroke, TextEdit, Ui, UiBuilder, ViewportCommand, WidgetInfo, pos2, vec2,
 };
 use hamownia_core::{Drivetrain, Meters};
-use hamownia_infrastructure::live::{OperatorRequest, SessionState};
+use hamownia_infrastructure::live::{MeasurementSummary, OperatorRequest, SessionState};
 use hamownia_infrastructure::serial::{PortDescription, Ports};
 use hamownia_infrastructure::settings::{
     Settings, SettingsFile, SettingsSaver, Unread, WindowSettings,
@@ -81,6 +81,8 @@ pub struct App<P> {
     choice: Choice,
     /// What is visible on the chart. It stays also in the next session.
     view: Viewport,
+    /// The axes of the measurement that lasts, with what they were chosen for.
+    scale: Option<(ScaleBasis, Scale)>,
     broken: bool,
     /// Whether the end of the current session has been reported.
     end_reported: bool,
@@ -99,6 +101,14 @@ pub struct App<P> {
     /// Measurements of the current session whose arm and gear are already
     /// remembered.
     remembered_starts: usize,
+}
+
+/// The axes only grow in a measurement as long as all this stays the same.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ScaleBasis {
+    compared: Option<MeasurementSummary>,
+    shows_torque: bool,
+    shows_power: bool,
 }
 
 /// The way from a request to close the window to its end.
@@ -136,6 +146,7 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
             link: None,
             choice: Choice::default(),
             view: Viewport::restore(settings.chart),
+            scale: None,
             broken: false,
             end_reported: false,
             problem: setup.settings.unread.map(describe_unread),
@@ -465,13 +476,21 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
                 .then_some(note)
                 .filter(|_| screen.status.tone != Tone::Error),
         };
+        let basis = measuring.map(|_| ScaleBasis {
+            compared: comparison.measurement(),
+            shows_torque: self.view.shows(Series::Torque),
+            shows_power: self.view.shows(Series::Power),
+        });
+        let shown = (self.scale).filter(|(shown_for, _)| Some(*shown_for) == basis);
+        let scale = chart.choose_scale(&self.view, shown.map(|(_, scale)| scale));
+        self.scale = basis.map(|basis| (basis, scale));
         // Before the first sample the engine may already be beyond the range.
         let current = unmeasured_until
             .or_else(|| curve.last().map(|point| point.rpm))
             .or_else(|| measuring.and_then(|state| state.rpm.now));
         let current = current.filter(|_| measuring.is_some());
-        let is_beyond = current.is_some_and(|rpm| !chart.shows(rpm, &self.view));
-        let reading = chart.draw(ui, places.chart, u, &mut self.view);
+        let is_beyond = current.is_some_and(|rpm| !scale.shows(rpm, &self.view));
+        let reading = chart.draw(ui, places.chart, u, scale, &mut self.view);
         let warning = comparison.warning(state);
         let mut maxima = screen.maxima.clone();
         let mut reference = comparison.maxima();

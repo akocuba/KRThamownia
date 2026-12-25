@@ -3,22 +3,28 @@
 
 use crate::cursor::{Pointer, find_nearest};
 use crate::paint::{announce, put};
+use crate::screen::rounded;
 use crate::theme::{self, GRID, PANEL, POWER, TEXT, TORQUE, YELLOW};
-use crate::viewport::{Range, Series, Viewport};
+use crate::viewport::{Range, Series, USUAL_RPM, Viewport};
 use eframe::egui::{
     Align2, Color32, PointerButton, Pos2, Rect, Response, Shape, Stroke, StrokeKind, Ui, UiBuilder,
     pos2, vec2,
 };
 use egui_plot::{
-    AxisHints, GridInput, GridMark, HPlacement, Line, LineStyle, Plot, PlotBounds, PlotPoint,
-    PlotPoints, PlotTransform, Points,
+    AxisHints, GridMark, HPlacement, Line, LineStyle, Plot, PlotBounds, PlotPoint, PlotPoints,
+    PlotTransform, Points,
 };
 use hamownia_infrastructure::live::CurvePoint;
 use std::ops::RangeInclusive;
 
-/// The axes show at least this much. They grow only when a run goes beyond it.
-const RPM_RANGE: f64 = 14_000.0;
-const VALUE_RANGE: f64 = 5.0;
+/// The end of the axis of torque and power without samples.
+const EMPTY_VALUES: f64 = 5.0;
+/// The axes of samples show at least this much, so that noise stays small.
+const LEAST_RPM: f64 = 2000.0;
+const LEAST_VALUES: f64 = 1.0;
+/// The place above the highest number, as a part of the range. The line of a
+/// curve that reaches this number is whole.
+const ABOVE_VALUES: f64 = 0.01;
 /// A small negative torque is only noise and does not need its own axis.
 const NEGATIVE_NOISE: f64 = -0.5;
 const MOST_INTERVALS: f64 = 8.0;
@@ -45,14 +51,45 @@ pub struct Reading {
 }
 
 impl Chart<'_> {
-    pub fn shows(&self, rpm: f64, view: &Viewport) -> bool {
-        view.range(self.rpm_axis().high).contains(rpm)
+    /// Fits the axes to what is visible. They may only grow from those `shown`
+    /// before, so that they do not jump back in a measurement.
+    pub fn choose_scale(&self, view: &Viewport, shown: Option<Scale>) -> Scale {
+        let points = || self.curve.iter().chain(self.reference);
+        if points().next().is_none() {
+            let farthest = (self.unmeasured_until).map_or(USUAL_RPM, |rpm| rpm.max(USUAL_RPM));
+            return Scale {
+                rpm: Axis::new(0.0, farthest),
+                value: Axis::new(0.0, EMPTY_VALUES),
+                is_empty: true,
+            };
+        }
+        let shown = shown.filter(|shown| !shown.is_empty);
+        let rpm = (points().map(|point| point.rpm))
+            .chain(self.unmeasured_until)
+            .fold(LEAST_RPM, f64::max);
+        // One scale for torque and power.
+        let values = || visible_series(view).flat_map(|(_, value)| points().map(value));
+        let lowest = values().fold(0.0, f64::min);
+        let low = if lowest < NEGATIVE_NOISE { lowest } else { 0.0 };
+        let high = values().fold(LEAST_VALUES, f64::max);
+        Scale {
+            rpm: Axis::grow(shown.map(|shown| shown.rpm), 0.0, rpm),
+            value: Axis::grow(shown.map(|shown| shown.value), low, high),
+            is_empty: false,
+        }
     }
 
     /// Returns the samples under the pointer, if it is over the chart.
-    pub fn draw(&self, ui: &mut Ui, area: Rect, u: f32, view: &mut Viewport) -> Option<Reading> {
-        let value = self.value_axis();
-        let whole = self.rpm_axis().high;
+    pub fn draw(
+        &self,
+        ui: &mut Ui,
+        area: Rect,
+        u: f32,
+        scale: Scale,
+        view: &mut Viewport,
+    ) -> Option<Reading> {
+        let value = scale.value;
+        let whole = scale.rpm.high;
         let range = view.range(whole);
         let rpm = Axis::exact(range);
         // The names of the axes are above the plot and below it.
@@ -67,7 +104,10 @@ impl Chart<'_> {
         let shown = build_plot(u, rpm, value).show(&mut inside, |plot| {
             plot.set_plot_bounds(PlotBounds::from_min_max(
                 [rpm.low, value.low],
-                [rpm.high, value.high],
+                [
+                    rpm.high,
+                    value.high + ABOVE_VALUES * (value.high - value.low),
+                ],
             ));
             for line in reference.into_iter().chain(lines) {
                 plot.line(line);
@@ -76,13 +116,19 @@ impl Chart<'_> {
                 plot.points(points);
             }
         });
-        let frame = *shown.transform.frame();
         let position =
             |rpm, value| (shown.transform).position_from_point(&PlotPoint::new(rpm, value));
+        let frame =
+            Rect::from_two_pos(position(rpm.low, value.low), position(rpm.high, value.high));
 
-        // The grid may lose its lines exactly at the edges.
-        let edge = Stroke::new(1.0, GRID);
-        let mut shapes = vec![Shape::rect_stroke(frame, 0.0, edge, StrokeKind::Middle)];
+        let line = Stroke::new(1.0, GRID);
+        let mut shapes = vec![Shape::rect_stroke(frame, 0.0, line, StrokeKind::Middle)];
+        for rpm in rpm.lines() {
+            shapes.push(Shape::vline(position(rpm, 0.0).x, frame.y_range(), line));
+        }
+        for value in value.lines() {
+            shapes.push(Shape::hline(frame.x_range(), position(0.0, value).y, line));
+        }
         for (from, to) in self.gaps() {
             let band = position(from, 0.0).x..=position(to, 0.0).x;
             let band = Rect::from_x_y_ranges(band, frame.y_range()).intersect(frame);
@@ -177,26 +223,6 @@ impl Chart<'_> {
             .map(|(from, to)| (from.min(to), from.max(to)))
             .collect()
     }
-
-    fn rpm_axis(&self) -> Axis {
-        let points = self.curve.iter().chain(self.reference);
-        let points = points.map(|point| point.rpm);
-        Axis::new(
-            0.0,
-            points
-                .chain(self.unmeasured_until)
-                .fold(RPM_RANGE, f64::max),
-        )
-    }
-
-    /// One scale for torque and power.
-    fn value_axis(&self) -> Axis {
-        let points = || self.curve.iter().chain(self.reference);
-        let values = || points().flat_map(|point| [point.torque, point.power]);
-        let lowest = values().fold(0.0, f64::min);
-        let low = if lowest < NEGATIVE_NOISE { lowest } else { 0.0 };
-        Axis::new(low, values().fold(VALUE_RANGE, f64::max))
-    }
 }
 
 /// A drag that began on the chart is reported also outside of it.
@@ -280,6 +306,22 @@ fn reference_points(curve: &[CurvePoint], u: f32, view: &Viewport) -> Vec<Points
     points.collect()
 }
 
+/// Both axes of the chart when everything is visible.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Scale {
+    rpm: Axis,
+    /// Torque and power.
+    value: Axis,
+    /// Without samples the ranges are only usual ones.
+    is_empty: bool,
+}
+
+impl Scale {
+    pub fn shows(&self, rpm: f64, view: &Viewport) -> bool {
+        view.range(self.rpm.high).contains(rpm)
+    }
+}
+
 /// From one line of the grid to another.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Axis {
@@ -298,6 +340,15 @@ impl Axis {
         }
     }
 
+    /// Keeps the axis that was `shown` as long as everything fits in it.
+    fn grow(shown: Option<Self>, low: f64, high: f64) -> Self {
+        match shown {
+            Some(shown) if shown.low <= low && high <= shown.high => shown,
+            Some(shown) => Self::new(low.min(shown.low), high.max(shown.high)),
+            None => Self::new(low, high),
+        }
+    }
+
     /// Begins and ends between the lines of the grid, too.
     fn exact(range: Range) -> Self {
         Self {
@@ -305,6 +356,20 @@ impl Axis {
             high: range.high,
             step: choose_step(range.high - range.low),
         }
+    }
+
+    /// Where the grid has its lines.
+    fn lines(self) -> impl Iterator<Item = f64> {
+        // Adding zero takes the sign from a negative one.
+        let first = (self.low / self.step - 0.01).ceil() + 0.0;
+        let numbers = std::iter::successors(Some(first), |number| Some(number + 1.0));
+        numbers
+            .map(move |number| number * self.step)
+            .take_while(move |line| *line <= self.high + 0.01 * self.step)
+    }
+
+    fn describe(self, line: f64) -> String {
+        rounded(line, usize::from(self.step < 1.0))
     }
 }
 
@@ -332,10 +397,10 @@ fn build_plot(u: f32, rpm: Axis, value: Axis) -> Plot<'static> {
         if mark.value == value.low {
             String::new()
         } else {
-            mark.value.to_string()
+            value.describe(mark.value)
         }
     };
-    let name_rpm = |mark: GridMark, _: &RangeInclusive<f64>| mark.value.to_string();
+    let name_rpm = move |mark: GridMark, _: &RangeInclusive<f64>| rpm.describe(mark.value);
     // The right axis also leaves the place for a half of the last number of RPM.
     let right = style(AxisHints::new_y(), 3.2).placement(HPlacement::Right);
     Plot::new("curve")
@@ -348,10 +413,10 @@ fn build_plot(u: f32, rpm: Axis, value: Axis) -> Plot<'static> {
         .allow_axis_zoom_drag(false)
         .allow_double_click_reset(false)
         .label_formatter(|_| None)
-        .grid_color(GRID)
-        .grid_fade(0.0)
-        .x_grid_spacer(move |input| mark_lines(input, rpm.step))
-        .y_grid_spacer(move |input| mark_lines(input, value.step))
+        // Its lines would go beyond the highest number.
+        .show_grid(false)
+        .x_grid_spacer(move |_| mark_lines(rpm))
+        .y_grid_spacer(move |_| mark_lines(value))
         .custom_x_axes(vec![style(AxisHints::new_x(), 1.8).formatter(name_rpm)])
         .custom_y_axes(vec![
             style(AxisHints::new_y(), 3.2).formatter(name_value),
@@ -359,18 +424,12 @@ fn build_plot(u: f32, rpm: Axis, value: Axis) -> Plot<'static> {
         ])
 }
 
-fn mark_lines(input: GridInput, step: f64) -> Vec<GridMark> {
-    let mut marks = Vec::new();
-    // Adding zero takes the sign from a negative one.
-    let mut number = (input.bounds.0 / step - 0.01).ceil() + 0.0;
-    while number * step <= input.bounds.1 + 0.01 * step {
-        marks.push(GridMark {
-            value: number * step,
-            step_size: step,
-        });
-        number += 1.0;
-    }
-    marks
+fn mark_lines(axis: Axis) -> Vec<GridMark> {
+    let marks = axis.lines().map(|value| GridMark {
+        value,
+        step_size: axis.step,
+    });
+    marks.collect()
 }
 
 /// Slanted lines cut to the band. egui cannot fill a shape with a pattern.
@@ -400,6 +459,8 @@ mod tests {
         Context, Event, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, RawInput, TouchPhase,
     };
     use eframe::epaint::ColorMode;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
     use std::time::Duration;
 
     fn point(rpm: f64, starts_line: bool) -> CurvePoint {
@@ -450,51 +511,154 @@ mod tests {
         assert_eq!(chart(&[], Some(4000.0)).gaps(), []);
     }
 
-    #[test]
-    fn axes_grow_with_the_run_to_a_round_number() {
-        let axis = |low, high, step| Axis { low, high, step };
-        assert_eq!(chart(&[], None).rpm_axis(), axis(0.0, 14_000.0, 2000.0));
-        assert_eq!(chart(&[], None).value_axis(), axis(0.0, 5.0, 1.0));
-        for (power, high) in [(5.0, 5.0), (5.01, 6.0)] {
-            let curve = [CurvePoint {
-                power,
-                ..point(9000.0, true)
-            }];
-            assert_eq!(chart(&curve, None).value_axis(), axis(0.0, high, 1.0));
+    fn sample(rpm: f64, torque: f64, power: f64) -> CurvePoint {
+        CurvePoint {
+            torque,
+            power,
+            ..point(rpm, true)
         }
-        // The whole chart ends with a line of the grid.
-        let slightly_beyond = [point(14_350.0, true)];
-        let axis_beyond = chart(&slightly_beyond, None).rpm_axis();
-        assert_eq!(axis_beyond, axis(0.0, 16_000.0, 2000.0));
-        let curve = [
-            CurvePoint {
-                torque: -3.0,
-                ..point(0.0, true)
-            },
-            CurvePoint {
-                power: 61.0,
-                ..point(17_000.0, false)
-            },
-        ];
-        assert_eq!(chart(&curve, None).rpm_axis(), axis(0.0, 20_000.0, 5000.0));
-        assert_eq!(chart(&curve, None).value_axis(), axis(-10.0, 70.0, 10.0));
+    }
+
+    /// The ends of both axes: RPM, the lowest and the highest value.
+    fn ends(scale: Scale) -> (f64, f64, f64) {
+        assert_eq!(scale.rpm.low, 0.0);
+        (scale.rpm.high, scale.value.low, scale.value.high)
+    }
+
+    fn scale_of(curve: &[CurvePoint]) -> (f64, f64, f64) {
+        ends(chart(curve, None).choose_scale(&Viewport::default(), None))
     }
 
     #[test]
-    fn both_curves_share_the_axes() {
-        let high = |rpm, power| CurvePoint {
-            power,
-            ..point(rpm, true)
-        };
-        let (low, high) = ([high(9000.0, 5.0)], [high(15_000.0, 8.0)]);
-        for (curve, reference) in [(&low, &high), (&high, &low)] {
+    fn axes_end_with_the_first_line_of_the_grid_above_the_samples() {
+        assert_eq!(scale_of(&[]), (14_000.0, 0.0, 5.0));
+        for (rpm, power, expected) in [
+            (11_000.0, 2.17, (12_000.0, 0.0, 2.5)),
+            (10_000.0, 2.0, (10_000.0, 0.0, 2.0)),
+            (10_001.0, 2.01, (12_000.0, 0.0, 2.5)),
+            (600.0, 0.03, (2000.0, 0.0, 1.0)),
+            (2000.0, 1.0, (2000.0, 0.0, 1.0)),
+            (14_350.0, 5.01, (16_000.0, 0.0, 6.0)),
+            (17_000.0, 61.0, (20_000.0, 0.0, 70.0)),
+        ] {
+            assert_eq!(scale_of(&[sample(rpm, 0.02, power)]), expected);
+            assert_eq!(scale_of(&[sample(rpm, power, 0.02)]), expected);
+        }
+        // A small negative torque is only noise.
+        assert_eq!(scale_of(&[sample(600.0, -0.5, 0.0)]), (2000.0, 0.0, 1.0));
+        let negative = scale_of(&[sample(600.0, -3.0, 61.0)]);
+        assert_eq!(negative, (2000.0, -10.0, 70.0));
+    }
+
+    #[test]
+    fn axes_cover_both_curves_but_only_the_visible_series() {
+        let (low, high) = ([sample(9000.0, 1.0, 0.5)], [sample(15_000.0, 3.0, 8.0)]);
+        for (curve, reference) in [(&low[..], &high[..]), (&high, &low), (&[], &high)] {
             let chart = Chart {
                 reference,
                 ..chart(curve, None)
             };
-            assert!(chart.rpm_axis().high >= 15_000.0);
-            assert!(chart.value_axis().high >= 8.0);
+            let mut view = Viewport::default();
+            assert_eq!(ends(chart.choose_scale(&view, None)), (16_000.0, 0.0, 8.0));
+            view.toggle(Series::Power);
+            assert_eq!(ends(chart.choose_scale(&view, None)), (16_000.0, 0.0, 3.0));
         }
+    }
+
+    #[test]
+    fn axes_only_grow_in_a_measurement() {
+        let view = Viewport::default();
+        let mut shown = None;
+        let mut follow = |curve: &[CurvePoint], unmeasured_until| {
+            let scale = chart(curve, unmeasured_until).choose_scale(&view, shown);
+            shown = Some(scale);
+            ends(scale)
+        };
+        // The usual ranges make place for the first sample.
+        assert_eq!(follow(&[], None), (14_000.0, 0.0, 5.0));
+        assert_eq!(follow(&[], Some(15_000.0)), (16_000.0, 0.0, 5.0));
+        let mut curve = vec![sample(1500.0, 1.41, 0.2)];
+        assert_eq!(follow(&curve, None), (2000.0, 0.0, 1.6));
+        // The engine slows down again while nothing is measured.
+        assert_eq!(follow(&curve, Some(5000.0)), (5000.0, 0.0, 1.6));
+        assert_eq!(follow(&curve, Some(3000.0)), (5000.0, 0.0, 1.6));
+        // Without the axes shown before, this grid would end with 1.5.
+        curve.push(sample(3000.0, -0.6, 0.2));
+        assert_eq!(scale_of(&curve).2, 1.5);
+        assert_eq!(follow(&curve, None), (5000.0, -1.0, 2.0));
+        curve.push(sample(5100.0, 2.01, 0.2));
+        assert_eq!(follow(&curve, None), (6000.0, -1.0, 2.5));
+    }
+
+    #[test]
+    fn every_growth_ends_with_a_line_of_the_grid() {
+        let mut shown = Axis::new(0.0, 1.0);
+        for hundredths in 100..3000_u32 {
+            let high = f64::from(hundredths) / 100.0;
+            let next = Axis::grow(Some(shown), 0.0, high);
+            assert_eq!(next, Axis::new(0.0, high));
+            assert!(next.high >= shown.high && next.high >= high, "{high}");
+            assert!(next.high - high < next.step, "{high}");
+            shown = next;
+        }
+    }
+
+    #[test]
+    fn highest_line_of_a_curve_is_whole() {
+        // Both the grid and the samples end with 2.
+        let last = CurvePoint {
+            starts_line: false,
+            ..sample(6000.0, 2.0, 0.1)
+        };
+        let curve = [sample(1000.0, 2.0, 0.1), last];
+        let mut look = Look::new(None);
+        let mut harness = Harness::builder()
+            .with_size(vec2(1280.0, 720.0))
+            .build_ui(|ui| {
+                if look.prepare(ui.ctx(), 12.8) {
+                    draw(&chart(&curve, None), ui, 12.8, &mut Viewport::default());
+                }
+            });
+        harness.run_steps(3);
+        let mut lines = 0;
+        let top = harness.get_by_label("Wykres momentu i mocy").rect().top();
+        for clipped in &harness.output().shapes {
+            // The grid ends with the highest number.
+            if let Shape::LineSegment { points, .. } = &clipped.shape {
+                assert!(points.iter().all(|point| point.y >= top - 0.01));
+            }
+            if let Shape::Path(path) = &clipped.shape
+                && path.stroke.color == ColorMode::Solid(TORQUE)
+            {
+                let highest = path.points[0].y - path.stroke.width / 2.0;
+                assert!(highest >= clipped.clip_rect.top(), "{highest}");
+                lines += 1;
+            }
+        }
+        assert_eq!(lines, 1);
+    }
+
+    #[test]
+    fn numbers_of_a_small_scale_have_a_comma() {
+        let curve = [sample(11_000.0, 2.17, 0.1)];
+        let shapes = draw_shapes([1280.0, 720.0], None, |ui, u| {
+            draw(&chart(&curve, None), ui, u, &mut Viewport::default());
+        });
+        let texts = shapes.iter().filter_map(|shape| match shape {
+            Shape::Text(text) => Some(text.galley.text()),
+            _ => None,
+        });
+        let texts: Vec<_> = texts.collect();
+        for number in ["0,5", "1,0", "1,5", "2,0", "2,5"] {
+            let both = texts.iter().filter(|text| **text == number).count();
+            assert_eq!(both, 2, "{number} {texts:?}");
+        }
+        assert!(texts.contains(&"12000") && !texts.contains(&"14000"));
+    }
+
+    fn draw(chart: &Chart, ui: &mut Ui, u: f32, view: &mut Viewport) -> Option<Reading> {
+        let scale = chart.choose_scale(view, None);
+        chart.draw(ui, ui.max_rect(), u, scale, view)
     }
 
     #[test]
@@ -507,7 +671,7 @@ mod tests {
                     reference,
                     ..chart(curve, None)
                 };
-                chart.draw(ui, ui.max_rect(), u, &mut Viewport::default());
+                draw(&chart, ui, u, &mut Viewport::default());
             });
             let is_power = |color: &Color32| *color == POWER;
             let dashes = (shapes.iter()).filter(
@@ -543,7 +707,7 @@ mod tests {
             };
             let mut output = ctx.run_ui(input, |ui| {
                 if look.prepare(ui.ctx(), 12.8) {
-                    reading = chart.draw(ui, window, 12.8, view);
+                    reading = draw(chart, ui, 12.8, view);
                 }
             });
             output.textures_delta.clear();
@@ -551,9 +715,10 @@ mod tests {
         reading
     }
 
+    /// On a chart up to 12 000 RPM.
     fn at(rpm: f64) -> Pos2 {
         // The frame lies between the numbers of both axes.
-        let share = rpm as f32 / 14_000.0;
+        let share = rpm as f32 / 12_000.0;
         pos2(3.2 * 12.8 + share * (1280.0 - 6.4 * 12.8), 300.0)
     }
 
@@ -590,8 +755,8 @@ mod tests {
         };
         let before = follow(&chart, &mut view, [move_to(8000.0)]).unwrap();
         follow(&chart, &mut view, wheel(3.0));
-        let near = view.range(14_000.0);
-        assert!(near.low > 1000.0 && near.high < 13_000.0, "{near:?}");
+        let near = view.range(12_000.0);
+        assert!(near.low > 1000.0 && near.high < 11_500.0, "{near:?}");
         let after = follow(&chart, &mut view, [move_to(8000.0)]).unwrap();
         assert!((before.rpm - after.rpm).abs() < 5.0, "{before:?} {after:?}");
 
@@ -604,7 +769,7 @@ mod tests {
             ]
         };
         follow(&chart, &mut view, drag(8000.0, 9000.0));
-        let moved = view.range(14_000.0);
+        let moved = view.range(12_000.0);
         assert!(moved.low < near.low - 300.0, "{near:?} {moved:?}");
         assert!((moved.high - moved.low - near.high + near.low).abs() < 0.01);
 
@@ -627,7 +792,7 @@ mod tests {
     #[test]
     fn pointer_reads_both_curves_and_nothing_outside() {
         let curve = [point(6900.0, true), point(7050.0, false)];
-        let reference = [point(6990.0, true), point(9000.0, false)];
+        let reference = [point(6990.0, true), point(12_000.0, false)];
         let chart = Chart {
             reference: &reference,
             ..chart(&curve, None)
@@ -662,7 +827,7 @@ mod tests {
                     reference: &reference,
                     ..chart(&curve, None)
                 };
-                chart.draw(ui, ui.max_rect(), u, &mut view);
+                draw(&chart, ui, u, &mut view);
             });
             let count = |color: Color32| {
                 let drawn = shapes.iter().filter(|shape| match shape {
@@ -692,9 +857,15 @@ mod tests {
             (8001.0, false),
         ] {
             let curve = [point(rpm, true)];
-            assert_eq!(chart(&curve, None).shows(rpm, &view), visible, "{rpm}");
+            assert_eq!(
+                chart(&curve, None)
+                    .choose_scale(&view, None)
+                    .shows(rpm, &view),
+                visible,
+                "{rpm}"
+            );
             let shapes = draw_shapes([1280.0, 720.0], None, |ui, u| {
-                chart(&curve, None).draw(ui, ui.max_rect(), u, &mut view);
+                draw(&chart(&curve, None), ui, u, &mut view);
             });
             let drawn = shapes.iter().any(|shape| matches!(shape, Shape::Circle(_)));
             assert_eq!(drawn, visible, "{rpm}");
@@ -704,7 +875,7 @@ mod tests {
     #[test]
     fn whole_axis_begins_with_zero_without_a_sign() {
         let shapes = draw_shapes([1280.0, 720.0], None, |ui, u| {
-            chart(&[], None).draw(ui, ui.max_rect(), u, &mut Viewport::default());
+            draw(&chart(&[], None), ui, u, &mut Viewport::default());
         });
         let texts = shapes.iter().filter_map(|shape| match shape {
             Shape::Text(text) => Some(text.galley.text()),
@@ -719,7 +890,7 @@ mod tests {
         let mut view = Viewport::default();
         view.zoom(14_000.0, 7000.0, 0.21);
         let shapes = draw_shapes([1280.0, 720.0], None, |ui, u| {
-            chart(&[], None).draw(ui, ui.max_rect(), u, &mut view);
+            draw(&chart(&[], None), ui, u, &mut view);
         });
         let texts = shapes.iter().filter_map(|shape| match shape {
             Shape::Text(text) => text.galley.text().parse::<f64>().ok(),
@@ -751,7 +922,7 @@ mod tests {
     fn only_a_chart_with_a_break_is_hatched() {
         let count = |curve: &[CurvePoint], until| {
             let shapes = draw_shapes([1280.0, 720.0], None, |ui, u| {
-                chart(curve, until).draw(ui, ui.max_rect(), u, &mut Viewport::default());
+                draw(&chart(curve, until), ui, u, &mut Viewport::default());
             });
             let color = YELLOW.gamma_multiply(0.7);
             let stripes = shapes.iter().filter(

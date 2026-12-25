@@ -135,6 +135,13 @@ impl Comparison {
         }
     }
 
+    pub fn measurement(&self) -> Option<MeasurementSummary> {
+        match self {
+            Self::With { measurement, .. } => Some(*measurement),
+            _ => None,
+        }
+    }
+
     /// The results of the reference, without a title of their own.
     pub fn maxima(&self) -> Option<Maxima> {
         match self {

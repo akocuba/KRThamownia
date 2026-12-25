@@ -529,6 +529,20 @@ impl Window {
         texts.filter(|(number, _)| *number >= 1000).collect()
     }
 
+    /// The highest number of the power, on the right of the chart.
+    fn highest_value(&self) -> f64 {
+        let chart = self.harness.get_by_label("Wykres momentu i mocy").rect();
+        let axis = Rect::from_min_size(chart.right_top(), vec2(40.0, chart.height())).expand(12.0);
+        let shapes = self.harness.output().shapes.iter();
+        let numbers = shapes.filter_map(|clipped| match &clipped.shape {
+            Shape::Text(text) if axis.contains(text.pos) => {
+                text.galley.text().replace(',', ".").parse().ok()
+            }
+            _ => None,
+        });
+        numbers.fold(0.0, f64::max)
+    }
+
     /// Over the chart, on this share of its width.
     fn point_at_chart(&mut self, share: f32) {
         let chart = self.harness.get_by_label("Wykres momentu i mocy").rect();
@@ -1038,10 +1052,10 @@ fn zoom_stays_with_the_next_start_and_tells_what_is_beyond() {
     let beyond = "Pomiar poza widokiem";
     let mut window = Window::connected("zoom");
     assert!(!window.can_click("Całość"));
-    window.measure(1);
     // About 10 000 RPM, and the engine has 3000.
     window.point_at_chart(0.7);
     window.turn_wheel(5.0);
+    window.measure(1);
     assert!(window.can_click("Całość"));
     // Nothing is measured now.
     assert!(!window.shows(beyond));
@@ -1058,6 +1072,85 @@ fn zoom_stays_with_the_next_start_and_tells_what_is_beyond() {
     window.click("Całość");
     assert!(!window.shows(beyond) && !window.can_click("Całość"));
     window.stop(2);
+}
+
+#[test]
+fn chosen_range_stays_when_the_axis_grows_and_the_whole_one_follows_it() {
+    let beyond = "Pomiar poza widokiem";
+    let numbers = |window: &Window| {
+        let numbers = window.rpm_axis().into_iter().map(|(number, _)| number);
+        numbers.collect::<Vec<_>>()
+    };
+    let mut window = Window::connected("axis-grows");
+    window.start(1);
+    window.wait_for("przy 3000 RPM");
+    assert_eq!(numbers(&window), [1000, 1500, 2000, 2500, 3000]);
+    window.bench.get().rpm = 2100.0;
+    window.wait_a_moment();
+    window.point_at_chart(0.7);
+    window.turn_wheel(5.0);
+    let chosen = window.rpm_axis();
+    assert!(!window.shows(beyond));
+    window.bench.get().rpm = 6500.0;
+    window.wait_for("przy 6500 RPM");
+    assert_eq!(window.rpm_axis(), chosen);
+    assert!(window.shows(beyond));
+    window.click("Całość");
+    assert_eq!(numbers(&window), [1000, 2000, 3000, 4000, 5000, 6000, 7000]);
+    // The same samples, so the axis stays also when the engine slows down.
+    window.bench.get().rpm = 2000.0;
+    window.wait_a_moment();
+    assert_eq!(numbers(&window), [1000, 2000, 3000, 4000, 5000, 6000, 7000]);
+    window.stop(1);
+}
+
+#[test]
+fn axes_shrink_in_a_measurement_only_when_something_disappears() {
+    let last_rpm = |window: &Window| window.rpm_axis().last().unwrap().0;
+    let mut window = Window::connected("axis-shrinks");
+    window.bench.get().rpm = 14_000.0;
+    window.harness.get_by_role(Role::TextInput).click();
+    window.pass();
+    (window.harness).key_press_modifiers(Modifiers::COMMAND, Key::A);
+    window.pass();
+    window.type_and_start("2");
+    window.wait_for("KM przy 14000 RPM");
+    window.stop(1);
+    assert_eq!((last_rpm(&window), window.highest_value()), (14_000, 3.0));
+
+    window.bench.get().rpm = 3000.0;
+    window.wait_a_moment();
+    window.harness.key_press(Key::F5);
+    window.wait_for("Pomiar 2 trwa");
+    window.wait_for("KM przy 3000 RPM");
+    assert_eq!((last_rpm(&window), window.highest_value()), (14_000, 3.0));
+    let toggle = |window: &mut Window, series| {
+        (window.harness)
+            .get_by_role_and_label(Role::CheckBox, series)
+            .click();
+        window.pass();
+        window.pass();
+    };
+    toggle(&mut window, "Moc");
+    assert_eq!((last_rpm(&window), window.highest_value()), (14_000, 1.6));
+    toggle(&mut window, "Moc");
+    assert_eq!(window.highest_value(), 3.0);
+    window.compare_with("Bez porównania");
+    assert_eq!((last_rpm(&window), window.highest_value()), (3000, 1.6));
+    toggle(&mut window, "Moment");
+    assert_eq!(window.highest_value(), 1.0);
+
+    // The hatched place without samples stays, too.
+    window.bench.get().device = Device::Stale;
+    window.wait_a_moment();
+    window.bench.get().rpm = 6000.0;
+    window.wait_until("a longer axis", |window| last_rpm(window) == 6000);
+    window.bench.get().rpm = 3000.0;
+    window.wait_a_moment();
+    assert_eq!(last_rpm(&window), 6000);
+    window.stop(2);
+    window.pass();
+    assert_eq!(last_rpm(&window), 3000);
 }
 
 #[test]
@@ -1138,7 +1231,8 @@ fn pointer_reads_both_measurements() {
     let mut window = Window::connected("pointer");
     window.measure(1);
     window.point_at_chart(0.5);
-    assert!(window.shows("Przy kursorze, 7") && window.shows("0,36 N·m przy 3000 RPM"));
+    // The axis ends with 3000 RPM.
+    assert!(window.shows("Przy kursorze, 1") && window.shows("0,36 N·m przy 3000 RPM"));
     assert!(window.shows("0,15 KM po "));
     // There is nothing to compare with yet.
     assert_eq!(

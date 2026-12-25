@@ -28,7 +28,7 @@ Zmiany widoczne dla operatora i użytkownika CLI. Wersje aplikacji i firmware nu
 - `record --arm` bez biegu kończy się kodem 2 przed otwarciem portu. Tak samo bieg bez `--arm`.
 - `replay --gear <BIEG>` przelicza na wał silnika dawne nagrania bez biegu albo z biegiem podanym przez pomyłkę. `--chain 15/52` podaje inny łańcuch, a `--ratio` samo przełożenie. Plik pozostaje bez zmian. Straty w napędzie nie są uwzględnione.
 - Dla dawnych nagrań bez biegu `replay` opisuje moment jako moment na pompie, a zapisaną moc jako nieznaną bez biegu.
-- Osie momentu i mocy zaczynają się od zakresu 5 zamiast 35 i rosną, gdy przebieg je przekroczy.
+- Osie RPM, momentu i mocy dopasowują się do największych widocznych wartości obu pomiarów. W trakcie pomiaru tylko rosną.
 - `--details` pokazuje próbki i ocenę każdej odebranej linii. `--json` podaje ten sam wynik dla skryptów.
 - Różnice między zapisanymi a odtworzonymi ustawieniami, decyzjami i wersją algorytmu są jawnie wymienione.
 - Plik sesji (schemat 3) przechowuje bieg, łańcuch i przełożenie oraz wynik każdego zakończonego pomiaru, tak jak policzono go na żywo. `replay` porównuje go z odtworzonym i wymienia różnice. Pliki ze schematem 1 i 2 nadal się otwierają, a wcześniejsze wersje programu nie otworzą nowych plików.

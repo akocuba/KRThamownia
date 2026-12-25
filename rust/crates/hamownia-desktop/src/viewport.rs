@@ -5,6 +5,9 @@ use hamownia_infrastructure::settings::ChartSettings;
 
 /// The closest look. A few samples would fill a narrower one.
 const NARROWEST: f64 = 800.0;
+/// The end of the chart without samples. A chosen range up to it stays also when
+/// the samples of the next measurement end earlier.
+pub const USUAL_RPM: f64 = 14_000.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Series {
@@ -79,7 +82,7 @@ impl Viewport {
             low: 0.0,
             high: whole,
         };
-        (self.zoomed).map_or(everything, |range| range.fit(whole))
+        (self.zoomed).map_or(everything, |range| range.fit(whole.max(USUAL_RPM)))
     }
 
     pub fn is_zoomed(&self) -> bool {
@@ -90,21 +93,22 @@ impl Viewport {
     pub fn zoom(&mut self, whole: f64, pointer: f64, scale: f64) {
         let range = self.range(whole);
         let span = (range.span() * scale).max(NARROWEST);
-        if span >= whole {
+        // A closer look never shows more, also beyond the samples.
+        if span >= whole && scale > 1.0 {
             self.zoomed = None;
             return;
         }
         let low = pointer - (pointer - range.low) * span / range.span();
         let high = low + span;
-        self.zoomed = Some(Range { low, high }.fit(whole));
+        self.zoomed = Some(Range { low, high }.fit(whole.max(range.high)));
     }
 
-    /// Nothing is beyond the ends of the whole range.
+    /// Moves no farther beyond the ends of the whole range.
     pub fn shift(&mut self, whole: f64, rpm: f64) {
         if self.is_zoomed() {
-            let Range { low, high } = self.range(whole);
-            let (low, high) = (low + rpm, high + rpm);
-            self.zoomed = Some(Range { low, high }.fit(whole));
+            let range = self.range(whole);
+            let (low, high) = (range.low + rpm, range.high + rpm);
+            self.zoomed = Some(Range { low, high }.fit(whole.max(range.high)));
         }
     }
 
@@ -219,6 +223,36 @@ mod tests {
         let view = zoomed(14_500.0, 15_500.0);
         assert_eq!(ends(&view), (13_000.0, 14_000.0));
         assert_eq!(view.range(16_000.0).low, 14_500.0);
+    }
+
+    #[test]
+    fn chosen_range_stays_over_samples_that_end_earlier() {
+        let ends = |view: &Viewport, whole| {
+            let range = view.range(whole);
+            (range.low.round(), range.high.round())
+        };
+        // Chosen in an earlier run. The next one has just begun.
+        let chosen = zoomed(4000.0, 8000.0);
+        for whole in [2000.0, 6000.0, WHOLE] {
+            assert_eq!(ends(&chosen, whole), (4000.0, 8000.0));
+        }
+        let mut view = chosen.clone();
+        view.zoom(2000.0, 6000.0, 0.5);
+        assert_eq!(ends(&view, 2000.0), (5000.0, 7000.0));
+        let mut view = chosen.clone();
+        view.zoom(6000.0, 8000.0, 1.25);
+        assert_eq!(ends(&view, 6000.0), (3000.0, 8000.0));
+        // As much as the whole chart has.
+        view.zoom(6000.0, 8000.0, 1.25);
+        assert!(!view.is_zoomed());
+        // It can come back to the samples, but not go farther from them.
+        let mut view = chosen.clone();
+        view.shift(6000.0, 500.0);
+        assert_eq!(ends(&view, 6000.0), (4000.0, 8000.0));
+        view.shift(6000.0, -2500.0);
+        assert_eq!(ends(&view, 6000.0), (1500.0, 5500.0));
+        view.shift(6000.0, 2500.0);
+        assert_eq!(ends(&view, 6000.0), (2000.0, 6000.0));
     }
 
     #[test]

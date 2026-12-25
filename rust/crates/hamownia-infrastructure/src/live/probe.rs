@@ -68,7 +68,7 @@ pub fn probe(port: &mut impl DevicePort, mut now: impl FnMut() -> Duration) -> P
         last_data = at;
         bytes += count as u64;
         for line in decoder.feed(&buffer[..count]) {
-            raw.receive(&line);
+            raw.receive(at, &line);
             match line.content {
                 // Only readings show that the device works.
                 Ok(Message::Raw(_)) => {}

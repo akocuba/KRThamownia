@@ -316,6 +316,32 @@ fn damaged_raw_lines_are_counted_with_the_data_they_held() {
 }
 
 #[test]
+fn a_pause_and_a_restart_of_the_board_are_no_loss() {
+    let lines = [
+        // The board has worked for 40 minutes, then no raw data for 20 s.
+        (0, "W00058F0D1800 -182344*D6"),
+        (20_000, "W0006903E4500 -182344*58"),
+        // Restarted.
+        (22_000, "W000000061A80 -182344*57"),
+    ];
+    let stream = Stream(
+        lines
+            .map(|(at, line)| (1000 * at, line.to_owned()))
+            .to_vec(),
+    );
+    let (_, session) = operate(&stream, &[(23_000, OperatorRequest::Disconnect)]);
+    let expected = RawCounts {
+        loads: 3,
+        ..RawCounts::default()
+    };
+    assert_eq!(replay_session(&session).raw_counts(), expected);
+
+    // Without frames it ends only after 30 s.
+    let recorded = record_measurement(&stream, 60);
+    assert_eq!(recorded.report.progress.raw, expected);
+}
+
+#[test]
 fn raw_lines_between_frames_do_not_delay_the_readiness() {
     let with_raw = Stream::regular((1000, 3000), (0, 3000));
     let without_raw = Stream::regular((1000, 3000), (1, 0));

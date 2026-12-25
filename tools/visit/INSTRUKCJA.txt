@@ -163,15 +163,16 @@ Przykłady używają portu COM6. Wpisz numer, który pokaże devices.
 
    b) Z silnikiem, pierwszy raz krótko i lekko. Uruchom polecenie, a silnik
       włącz dopiero po "Pomiar rozpoczęty":
-        .\hamownia-cli record COM6 nagrania\silnik-1.krt --arm 0.60 --duration 60
+        .\hamownia-cli record COM6 nagrania\silnik-1.krt --arm 0.60 --duration 600
         .\hamownia-cli replay nagrania\silnik-1.krt
-      Wyłącz silnik przed końcem czasu. Podsumowanie ma pokazać zbocza większe
-      od 0 i "utracone 0". Gdy coś utracono, zapisz liczbę i zachowaj
-      nagranie. Nie powtarzaj z tego powodu pomiaru.
+      Masz 10 minut na rozruch i krótką pracę. Najpierw wyłącz silnik, potem
+      naciśnij Enter. Podsumowanie ma pokazać zbocza większe od 0
+      i "utracone 0". Gdy coś utracono, zapisz liczbę i zachowaj nagranie.
+      Nie powtarzaj z tego powodu pomiaru.
 
-   c) Z silnikiem, właściwy przebieg. Czas dobierz tak, żeby objął całą
-      procedurę razem z wyłączeniem silnika. Enter kończy wcześniej:
-        .\hamownia-cli record COM6 nagrania\silnik-2.krt --arm 0.60 --duration 60
+   c) Z silnikiem, właściwy przebieg. Masz 30 minut na rozruch, rozgrzanie,
+      obciążanie i wyłączenie silnika. Potem naciśnij Enter:
+        .\hamownia-cli record COM6 nagrania\silnik-2.krt --arm 0.60 --duration 1800
         .\hamownia-cli replay nagrania\silnik-2.krt
       Obciążaj STOPNIOWO. Program pokazuje G tylko co 5 s, więc po każdym
       zwiększeniu poczekaj na nową linię. Przestań zwiększać i odciąż, gdy
@@ -206,8 +207,9 @@ Przykłady używają portu COM6. Wpisz numer, który pokaże devices.
 
 NARZĘDZIA ZAPASOWE
    Nagrywarka zawodzi, a port działa: zapisz same bajty. Ten program nie
-   rozpoznaje tary, więc obciąż lub włącz silnik dopiero po 15 s:
-     .\zapis-awaryjny.cmd -Port COM6 -Plik nagrania\silnik.txt -Sekundy 60
+   rozpoznaje tary, więc obciąż lub włącz silnik dopiero po 15 s. Ctrl+C
+   kończy wcześniej, a zapisane dane zostają:
+     .\zapis-awaryjny.cmd -Port COM6 -Plik nagrania\silnik.txt -Sekundy 1800
    Podgląd linii bez surowych danych, t zeruje wagę, q kończy:
      .\podglad-portu.cmd -Port COM6
    Zapis nowego programu przez avrdude zawodzi, a stary program działa: możesz

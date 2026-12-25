@@ -112,7 +112,7 @@ impl<S: EntryStore> Recording<S> {
         let lines = self.decoder.feed(bytes).into_iter();
         let lines = lines
             .map(|line| {
-                self.raw.receive(&line);
+                self.raw.receive(at, &line);
                 let event = line.event();
                 ReceivedLine {
                     line,

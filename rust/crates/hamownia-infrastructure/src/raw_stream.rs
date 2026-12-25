@@ -2,6 +2,7 @@
 //! revolution sensor, every HX711 conversion and the zero after a tare.
 
 use crate::arduino_protocol::{DecodedLine, FrameError, Message};
+use std::time::Duration;
 
 /// A line without its checksum. Times are microseconds of the device clock,
 /// which wraps after about 71 minutes. Numbers wrap after 65 535.
@@ -43,14 +44,19 @@ impl RawCounts {
 }
 
 /// The clock may go back by less than this between lines, because edges wait on
-/// the board for a full line. A longer step back means a restart.
-const LONGEST_WAIT_US: i32 = 1_000_000;
+/// the board for a full line.
+const LONGEST_WAIT_US: u32 = 1_000_000;
+
+/// Lines delayed on their way to the program come faster than they were sent,
+/// so the clock may get ahead of the program by less than this.
+const LONGEST_DELAY: Duration = Duration::from_secs(10);
 
 /// Finds gaps in the numbers of edges and conversions.
 #[derive(Debug, Default, PartialEq)]
 pub struct RawMonitor {
     counts: RawCounts,
-    last_at_us: Option<u32>,
+    /// When the last line came and its device time.
+    last: Option<(Duration, u32)>,
     next_edge: Option<u16>,
     next_load: Option<u16>,
 }
@@ -61,9 +67,9 @@ impl RawMonitor {
     }
 
     /// Skips lines without raw data.
-    pub fn receive(&mut self, line: &DecodedLine) {
+    pub fn receive(&mut self, at: Duration, line: &DecodedLine) {
         match line.content {
-            Ok(Message::Raw(line)) => self.count(line),
+            Ok(Message::Raw(line)) => self.count(at, line),
             Err(FrameError::DamagedRawData) => self.counts.damaged_lines += 1,
             _ => {}
         }
@@ -71,15 +77,16 @@ impl RawMonitor {
 
     /// Data lost before the first line is unknown. After a restart the sketch
     /// numbers from zero, so a gap is then counted from there.
-    fn count(&mut self, line: RawLine) {
+    fn count(&mut self, at: Duration, line: RawLine) {
         let (RawLine::Edges {
             first_at_us: at_us, ..
         }
         | RawLine::Load { at_us, .. }
         | RawLine::Zero { at_us, .. }) = line;
-        let restarted = (self.last_at_us.replace(at_us))
-            .is_some_and(|last| (at_us.wrapping_sub(last).cast_signed()) < -LONGEST_WAIT_US);
-        if restarted {
+        let last = self.last.replace((at, at_us));
+        if last.is_some_and(|(last, last_us)| {
+            is_restart(at.saturating_sub(last), at_us.wrapping_sub(last_us))
+        }) {
             self.next_edge = Some(0);
             self.next_load = Some(0);
         }
@@ -102,6 +109,14 @@ impl RawMonitor {
             RawLine::Zero { .. } => counts.zeros += 1,
         }
     }
+}
+
+/// `step_us` is the change of the device clock. The clock wraps, so a restart
+/// looks like a step forward too long for the time that has passed.
+fn is_restart(passed: Duration, step_us: u32) -> bool {
+    let went_back_a_little = step_us > u32::MAX - LONGEST_WAIT_US;
+    let step = Duration::from_micros(step_us.into());
+    !went_back_a_little && step > passed + LONGEST_DELAY
 }
 
 fn count_missing(expected: Option<u16>, number: u16) -> u64 {
@@ -209,9 +224,14 @@ mod tests {
 
     /// Received and lost edges, then received and lost conversions.
     fn count(lines: &[RawLine]) -> [u64; 4] {
+        count_timed(&lines.iter().map(|line| (0, *line)).collect::<Vec<_>>())
+    }
+
+    /// With the second in which each line came.
+    fn count_timed(lines: &[(u64, RawLine)]) -> [u64; 4] {
         let mut monitor = RawMonitor::default();
-        for line in lines {
-            monitor.count(*line);
+        for (second, line) in lines {
+            monitor.count(Duration::from_secs(*second), *line);
         }
         let counts = monitor.counts();
         [
@@ -334,5 +354,35 @@ mod tests {
         assert_eq!(count(&[before, after].concat()), [7, 0, 2, 0]);
         let after = [load(2, 600_000), edges(6, 3, 700_000)];
         assert_eq!(count(&[before, after].concat()), [7, 6, 2, 2]);
+    }
+
+    #[test]
+    fn a_restart_is_noticed_at_any_time_of_the_clock() {
+        for minute in [1, 10, 35, 36, 40, 70, 71] {
+            let clock = minute * 60_000_000;
+            let before = [(0, edges(900, 4, clock)), (0, load(500, clock))];
+            let after = [(2, load(0, 400_000)), (2, edges(0, 3, 500_000))];
+            let counts = count_timed(&[before, after].concat());
+            assert_eq!(counts, [7, 0, 2, 0], "{minute} min");
+        }
+    }
+
+    #[test]
+    fn time_without_lines_and_late_lines_are_no_restart() {
+        for minutes in [1, 40, 71] {
+            let clock = minutes * 60_000_000;
+            let lines = [
+                (0, load(7, 1000)),
+                (60 * u64::from(minutes), load(8, 1000 + clock)),
+            ];
+            assert_eq!(count_timed(&lines), [0, 0, 2, 0], "{minutes} min");
+        }
+        // The program stood still for 9 s and then got all lines at once.
+        let clock = u32::MAX - 4_000_000;
+        let lines = (0..10).map(|number| {
+            let line = load(number, clock.wrapping_add(1_000_000 * u32::from(number)));
+            (if number == 0 { 0 } else { 9 }, line)
+        });
+        assert_eq!(count_timed(&lines.collect::<Vec<_>>()), [0, 0, 10, 0]);
     }
 }

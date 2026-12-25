@@ -170,7 +170,7 @@ impl Replay {
 
     fn receive(&mut self, at: Duration, bytes: &[u8]) {
         for line in self.decoder.feed(bytes) {
-            self.raw.receive(&line);
+            self.raw.receive(at, &line);
             let report = (line.event()).and_then(|event| self.session.apply(at, event));
             self.lines.push(ReplayedLine {
                 entry: self.applied,

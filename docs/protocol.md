@@ -85,7 +85,7 @@ Z07BFB120 -201133 214.4*D0
 **Odbiornik Rust** zapisuje linie bez zmian, sprawdza sumę kontrolną i układ, a potem liczy odebrane, utracone i uszkodzone dane. Linię rozpoznaje po literze `P`, `W` lub `Z` i cyfrze szesnastkowej. Nie używa jej w decyzjach: sama nie pozwala na Start, nie przerywa ciszy i nie wpływa na koniec tary.
 
 - Strat sprzed pierwszej odebranej linii i po ostatniej nie zna.
-- Cofnięcie zegara o ponad sekundę oznacza restart płytki. Numery liczy wtedy od zera. Gdy płytka działała ponad 35 min i zginęły pierwsze linie po restarcie, liczba utraconych może być błędna. Sam restart pokazuje też SEQ.
+- Restart płytki poznaje po zegarze i numery liczy wtedy od zera. Zegar się zawija, więc cofnięcie wygląda jak skok do przodu. Restart to skok dłuższy o ponad 10 s od czasu, który minął na komputerze. Zapas obejmuje linie dostarczone z opóźnieniem. Cofnięcie do 1 s jest zwykłe, bo zbocza czekają na pełną linię. Restart w pierwszej sekundzie pracy płytki albo tuż przed zawinięciem zegara nie zostanie więc zauważony, a liczba utraconych będzie błędna. Restart pokazuje też SEQ.
 - Zbocza utracone na płytce i w uszkodzonej linii mają wspólny licznik.
 
 ### Zapis liczb w odbiorniku Rust

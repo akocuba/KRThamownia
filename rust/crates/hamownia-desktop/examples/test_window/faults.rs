@@ -1,6 +1,7 @@
-//! Failures of the device and of the disk, one for each trial port.
+//! Failures of the device and of the disk, one for each trial port, and a load
+//! near the limit.
 
-use crate::port::{Line, Lines, PORT_NAME, lines};
+use crate::port::{Line, Lines, PORT_NAME, lines, lines_with_large_load};
 use hamownia_desktop::NewFile;
 use hamownia_infrastructure::live::BatchWriter;
 use hamownia_infrastructure::session_file::{Entry, MeasurementResult, SessionFileError};
@@ -18,6 +19,8 @@ const SLOW_SAVING: Duration = Duration::from_secs(8);
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Fault {
     None,
+    /// Not a failure. Every other port has a load below 5 kg.
+    LargeLoad,
     Silence,
     Restart,
     LostPort,
@@ -33,8 +36,9 @@ pub enum Fault {
 }
 
 impl Fault {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::None,
+        Self::LargeLoad,
         Self::Silence,
         Self::Restart,
         Self::LostPort,
@@ -52,6 +56,7 @@ impl Fault {
     pub fn port_name(self) -> String {
         let fault = match self {
             Self::None => return PORT_NAME.to_owned(),
+            Self::LargeLoad => "duży nacisk",
             Self::Silence => "cisza",
             Self::Restart => "restart płytki",
             Self::LostPort => "utrata portu",
@@ -86,6 +91,7 @@ impl Fault {
             | Self::UnconfirmedTare
             | Self::FailedTare
             | Self::StaleLoad => Box::new(lines()),
+            Self::LargeLoad => Box::new(lines_with_large_load()),
             Self::Silence => Box::new(lines().filter(|(at, _)| !is_silence(*at))),
             Self::ProgramError => {
                 Box::new(before(DEVICE_FAILURE).chain(std::iter::once_with(|| {

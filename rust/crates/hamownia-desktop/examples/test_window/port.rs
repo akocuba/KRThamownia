@@ -171,6 +171,27 @@ impl Ports for TrialPorts {
 
 /// Every line with its time since the connection. They never end.
 pub fn lines() -> impl Iterator<Item = (Duration, Line)> {
+    repeat_runs(|run, index| {
+        let strength = if run.is_multiple_of(2) { 1.0 } else { 1.1 };
+        reading(index, strength)
+    })
+}
+
+/// The first run ends with 7.4 kg and the second one with 9.3 kg.
+pub fn lines_with_large_load() -> impl Iterator<Item = (Duration, Line)> {
+    repeat_runs(|run, index| {
+        let largest = if run.is_multiple_of(2) {
+            7400.0
+        } else {
+            9300.0
+        };
+        let (rpm, _) = reading(index, 1.0);
+        (rpm, large_load(index, largest))
+    })
+}
+
+/// `read` gives RPM and grams at one frame of a run. Runs are counted from 0.
+fn repeat_runs(read: fn(u32, u32) -> (f64, f64)) -> impl Iterator<Item = (Duration, Line)> {
     let frame = |device_ms, sequence, taring, (rpm, load)| {
         Line::Frame(Frame {
             device_ms,
@@ -186,14 +207,10 @@ pub fn lines() -> impl Iterator<Item = (Duration, Line)> {
     );
     let tare = (0..TARE_FRAMES).map(|sequence| (sequence, true, (0.0, 0.0)));
     let confirmed = RESTARTED + TARE_FRAMES * FRAME_INTERVAL;
-    let runs = (TARE_FRAMES..).map(|sequence| {
+    let runs = (TARE_FRAMES..).map(move |sequence| {
         let index = sequence - TARE_FRAMES;
-        let strength = if (index / RUN_FRAMES).is_multiple_of(2) {
-            1.0
-        } else {
-            1.1
-        };
-        (sequence, false, reading(index % RUN_FRAMES, strength))
+        let reading = read(index / RUN_FRAMES, index % RUN_FRAMES);
+        (sequence, false, reading)
     });
     let numbered = move |(sequence, taring, reading)| {
         let since_restart = sequence * FRAME_INTERVAL;
@@ -225,6 +242,18 @@ fn reading(index: u32, strength: f64) -> (f64, f64) {
         // The engine slows down without a load.
         61..=75 => (11_000.0 - 700.0 * f64::from(index - 60), -50.0),
         _ => (0.0, 0.0),
+    }
+}
+
+/// Grams, positive unlike in the usual run. The last seconds of the load are
+/// without the engine, which stands from the frame 76.
+fn large_load(index: u32, largest: f64) -> f64 {
+    match index {
+        10..=40 => 2000.0 + (largest - 2000.0) * f64::from(index - 10) / 30.0,
+        41..=60 => largest,
+        61..=85 => 7400.0,
+        86..=95 => 740.0 * f64::from(95 - index),
+        _ => 0.0,
     }
 }
 

@@ -9,8 +9,8 @@ mod storage;
 mod tare;
 
 pub use control::{
-    CurvePoint, FailedRequest, Indication, MeasurementSummary, OperatorRequest, Peak, Phase,
-    SessionState, SharedState, StorageState, control,
+    CurvePoint, FailedRequest, Indication, LOAD_LIMIT, MeasurementSummary, OperatorRequest, Peak,
+    Phase, SessionState, SharedState, StorageState, control,
 };
 pub use gate::{NotReady, StartGate};
 pub use probe::{ProbeReport, ProbeResult, probe};

@@ -202,7 +202,7 @@ pub struct Places {
     pub tare: Rect,
     pub start: Rect,
     pub stop: Rect,
-    pub plates: [Rect; 3],
+    pub plates: [Rect; 4],
     /// The dark ground under the three following parts.
     pub panel: Rect,
     pub maxima: Rect,
@@ -255,9 +255,9 @@ impl Places {
 
         let footer = Rect::from_min_max(pos2(area.left(), area.bottom() - 5.0 * u), area.max);
         let (top, bottom) = (header.end() + 1.2 * u, footer.top() - 1.1 * u);
-        let plate = (bottom - top - 2.0 * u) / 3.0;
-        let plates = [0.0, 1.0, 2.0].map(|number| {
-            let corner = pos2(area.left(), top + number * (plate + u));
+        let plate = (bottom - top - 2.4 * u) / 4.0;
+        let plates = [0.0, 1.0, 2.0, 3.0].map(|number| {
+            let corner = pos2(area.left(), top + number * (plate + 0.8 * u));
             Rect::from_min_size(corner, vec2(25.0 * u, plate))
         });
 

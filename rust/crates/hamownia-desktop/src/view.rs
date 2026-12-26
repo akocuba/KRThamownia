@@ -86,34 +86,18 @@ fn fit_status(
 }
 
 pub fn draw_numbers(ui: &mut Ui, places: &Places, screen: &Screen) {
-    let maximum = |of: fn(&Maxima) -> &String| {
-        let maximum = screen.maxima.as_ref().map(of);
-        maximum
-            .filter(|text| *text != NO_VALUE)
-            .map(|text| format!("maks. {text}"))
-    };
-    let settings = screen.settings.as_deref();
     let plates = [
-        ("RPM teraz", &screen.rpm, None, None),
-        (
-            "Moment teraz, N·m",
-            &screen.torque,
-            settings,
-            maximum(|maxima| &maxima.torque),
-        ),
-        (
-            "Moc teraz, KM",
-            &screen.power,
-            settings,
-            maximum(|maxima| &maxima.power),
-        ),
+        ("RPM teraz", &screen.rpm, None),
+        ("Moment teraz, N·m", &screen.torque, None),
+        ("Moc teraz, KM", &screen.power, None),
+        ("Nacisk teraz, kg", &screen.load, Some(&screen.load_limit)),
     ];
-    for (place, (title, number, settings, maximum)) in places.plates.into_iter().zip(plates) {
+    for (place, (title, number, limit)) in places.plates.into_iter().zip(plates) {
         let plate = Plate {
             title,
             number,
-            settings,
-            maximum,
+            limit,
+            warns: limit.is_some() && screen.warns_of_load,
             measuring: screen.can_stop,
         };
         plate.draw(ui, place, places.unit);
@@ -123,9 +107,8 @@ pub fn draw_numbers(ui: &mut Ui, places: &Places, screen: &Screen) {
 struct Plate<'a> {
     title: &'a str,
     number: &'a Number,
-    /// The gear and the arm with which the number was calculated.
-    settings: Option<&'a str>,
-    maximum: Option<String>,
+    limit: Option<&'a String>,
+    warns: bool,
     measuring: bool,
 }
 
@@ -134,6 +117,8 @@ impl Plate<'_> {
         let missing = self.number.now == NO_VALUE;
         let (fill, color) = if missing {
             (PLATE_OFF, TEXT)
+        } else if self.warns {
+            (YELLOW, PANEL)
         } else {
             (ORANGE, PANEL)
         };
@@ -147,20 +132,7 @@ impl Plate<'_> {
             color,
             inside.width(),
         );
-        let title = put(ui, inside.left_top(), Align2::LEFT_TOP, self.title, title);
-        let mut left = inside.left();
-        if let Some(settings) = self.settings {
-            let font = narrow(1.35 * u);
-            let galley = if missing {
-                fit(ui.painter(), settings, &font, color, inside.width())
-            } else {
-                // Two short lines leave more room for the number beside them.
-                let lines = settings.replace(", ", ",\n");
-                ui.painter().layout_no_wrap(lines, font, color)
-            };
-            let at = pos2(inside.left(), title.bottom());
-            left = put(ui, at, Align2::LEFT_TOP, settings, galley).right() + 0.4 * u;
-        }
+        put(ui, inside.left_top(), Align2::LEFT_TOP, self.title, title);
 
         if missing {
             // A shape and not a letter, so that it stands level with the text.
@@ -178,33 +150,22 @@ impl Plate<'_> {
             }
         } else {
             let now = &self.number.now;
-            // A comma reaches low, almost to the maximum.
-            let at = inside.right_center() - vec2(0.0, 0.2 * u);
+            // Lower than the middle, because the title is above.
+            let at = inside.right_center() + vec2(0.0, 0.75 * u);
             // A number is never cut, only smaller.
             let lay_out =
                 |size: f32| (ui.painter()).layout_no_wrap(now.clone(), narrow_bold(size), color);
-            let natural = lay_out(7.8 * u);
-            let scale = (0.98 * (inside.right() - left) / natural.size().x).min(1.0);
-            let galley = lay_out(7.8 * u * scale);
+            let natural = lay_out(6.6 * u);
+            let scale = (0.98 * inside.width() / natural.size().x).min(1.0);
+            let galley = lay_out(6.6 * u * scale);
             put(ui, at, Align2::RIGHT_CENTER, now, galley);
         }
 
-        if let Some(maximum) = self.maximum {
+        if let Some(limit) = self.limit {
             let font = regular(1.45 * u);
-            let galley = fit(
-                ui.painter(),
-                &maximum,
-                &font,
-                color,
-                inside.width() - 0.4 * u,
-            );
-            put(
-                ui,
-                inside.left_bottom(),
-                Align2::LEFT_BOTTOM,
-                &maximum,
-                galley,
-            );
+            let galley = fit(ui.painter(), limit, &font, color, inside.width());
+            let at = inside.left_bottom();
+            put(ui, at, Align2::LEFT_BOTTOM, limit, galley);
         }
     }
 }
@@ -528,7 +489,7 @@ mod tests {
             },
             torque: missing(),
             power: missing(),
-            settings: Some("6. bieg, ramię 0,525 m".to_owned()),
+            load: missing(),
             maxima: Some(Maxima {
                 title: "Pomiar 12, przerwany: restart płytki albo uszkodzona linia".to_owned(),
                 torque: "101,25 N·m przy 10000 RPM".to_owned(),
@@ -671,13 +632,21 @@ mod tests {
     }
 
     #[test]
-    fn number_does_not_cover_its_gear_and_arm() {
+    fn numbers_are_whole_and_cover_no_other_text() {
         let mut screen = longest();
-        for now in ["0,75", "12,34", "-12,34"] {
-            for number in [&mut screen.torque, &mut screen.power] {
-                number.now = now.to_owned();
-                number.last = None;
-            }
+        for (rpm, value, load) in [
+            ("0", "0,75", "0,0"),
+            ("9000", "19,61", "-7,4"),
+            ("12345", "-12,34", "-10,2"),
+        ] {
+            let now = |text: &str| Number {
+                now: text.to_owned(),
+                last: None,
+            };
+            screen.rpm = now(rpm);
+            screen.torque = now(value);
+            screen.power = now(value);
+            screen.load = now(load);
             for font in [windows_font(), None] {
                 for size in [SMALLEST_WINDOW, [1280.0, 720.0]] {
                     let window = Rect::from_min_size(Pos2::ZERO, size.into());
@@ -685,21 +654,89 @@ mod tests {
                     let shapes = draw_shapes(size, font.clone(), |ui, _| {
                         draw_numbers(ui, &places, &screen);
                     });
-                    let find = |part: &str| -> Vec<(Rect, bool)> {
-                        let texts = shapes.iter().filter_map(|shape| match shape {
-                            Shape::Text(text) if text.galley.text().starts_with(part) => {
-                                Some((text.visual_bounding_rect(), text.galley.elided))
-                            }
-                            _ => None,
+                    let texts = shapes.iter().filter_map(|shape| match shape {
+                        Shape::Text(text) => Some((text.visual_bounding_rect(), &text.galley)),
+                        _ => None,
+                    });
+                    let texts: Vec<_> = texts.collect();
+                    // Four titles, four numbers and the limit.
+                    assert_eq!(texts.len(), 9);
+                    for (index, (place, galley)) in texts.iter().enumerate() {
+                        let text = galley.text();
+                        assert!(!galley.elided, "{font:?} {size:?}: {text}");
+                        let mut plates = places.plates.iter();
+                        assert!(plates.any(|plate| plate.contains_rect(*place)), "{text}");
+                        if [rpm, value, load].contains(&text) {
+                            assert!(place.height() > 2.0 * places.unit, "{text} {place:?}");
+                        }
+                        for (other, galley) in &texts[index + 1..] {
+                            let other_text = galley.text();
+                            let covers = place.intersects(*other);
+                            assert!(!covers, "{font:?} {size:?}: {text} i {other_text}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_current_load_near_the_limit_is_yellow() {
+        let ground = |now: &str, warns| {
+            let mut screen = longest();
+            screen.load.now = now.to_owned();
+            screen.warns_of_load = warns;
+            let shapes = draw_shapes([1280.0, 720.0], None, |ui, _| {
+                draw_numbers(ui, &Places::new(ui.max_rect()), &screen);
+            });
+            let plates = shapes.iter().filter_map(|shape| match shape {
+                Shape::Path(path) => Some(path.fill),
+                _ => None,
+            });
+            plates.collect::<Vec<_>>()
+        };
+        let usual = [ORANGE, PLATE_OFF, PLATE_OFF];
+        let with = |last| [&usual[..], &[last]].concat();
+        assert_eq!(ground("6,9", false), with(ORANGE));
+        assert_eq!(ground("7,0", true), with(YELLOW));
+        // The bar still warns after one frame without a load.
+        assert_eq!(ground(NO_VALUE, true), with(PLATE_OFF));
+    }
+
+    #[test]
+    fn warning_about_the_load_leaves_room_for_every_other_state() {
+        let mut screen = longest();
+        screen.status = Message {
+            tone: Tone::Warning,
+            text: "Nacisk osiągnął granicę: 10,2 z 9 kg".to_owned(),
+        };
+        let failed = "Tara odrzucona: płytka nie potwierdziła polecenia";
+        let lost = "Polecenie nie dotarło do pomiaru, powtórz je";
+        for displaced in [
+            "Pomiar 12 trwa",
+            "Brak potwierdzenia tary. Odciąż i ponów Tarę",
+            "Pomiar przerwany: restart płytki albo uszkodzona linia. Odciąż i poczekaj na tarę",
+        ] {
+            let all = [displaced, lost, failed];
+            for problems in [&all[..1], &all[..2], &all[..]] {
+                for font in [windows_font(), None] {
+                    for size in [SMALLEST_WINDOW, [1280.0, 720.0]] {
+                        let places = Places::new(Rect::from_min_size(Pos2::ZERO, size.into()));
+                        let shapes = draw_shapes(size, font.clone(), |ui, _| {
+                            draw_status(ui, &places, &screen, problems);
                         });
-                        texts.collect()
-                    };
-                    let (numbers, settings) = (find(now), find("6. bieg"));
-                    assert_eq!((numbers.len(), settings.len()), (2, 2));
-                    for ((number, is_cut), (settings, _)) in numbers.into_iter().zip(settings) {
-                        assert!(!is_cut, "{font:?} {size:?}: {now}");
-                        assert!(!number.intersects(settings), "{font:?} {size:?}: {now}");
-                        assert!(number.height() > 2.0 * places.unit, "{number:?}");
+                        assert!(has_ground(&shapes, YELLOW));
+                        let mut count = 0;
+                        for shape in &shapes {
+                            if let Shape::Text(text) = shape {
+                                let place = text.visual_bounding_rect();
+                                let inside = places.status.expand(1.0).contains_rect(place);
+                                let shown = text.galley.text();
+                                assert!(inside && !text.galley.elided, "{size:?}: {shown}");
+                                count += 1;
+                            }
+                        }
+                        assert_eq!(count, 1 + problems.len());
                     }
                 }
             }

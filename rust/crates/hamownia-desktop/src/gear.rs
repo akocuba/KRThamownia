@@ -189,14 +189,6 @@ pub fn describe(drivetrain: Drivetrain) -> String {
             let gear = gear.number();
             format!("{gear}. bieg, {}/{}", chain.engine(), chain.pump())
         }
-        None => describe_briefly(drivetrain),
-    }
-}
-
-/// Without the chain, for the place next to the numbers.
-pub fn describe_briefly(drivetrain: Drivetrain) -> String {
-    match drivetrain.selection() {
-        Some((gear, _)) => format!("{}. bieg", gear.number()),
         None => format!("przełożenie {}", rounded(drivetrain.ratio().value(), 3)),
     }
 }

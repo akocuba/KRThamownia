@@ -4,8 +4,8 @@ mod state;
 mod store;
 
 pub use state::{
-    CurvePoint, FailedRequest, Indication, MeasurementSummary, Peak, Phase, SessionState,
-    SharedState, StorageState,
+    CurvePoint, FailedRequest, Indication, LOAD_LIMIT, MeasurementSummary, Peak, Phase,
+    SessionState, SharedState, StorageState,
 };
 
 use super::gate::{NotReady, StartGate};
@@ -137,7 +137,7 @@ impl Control<'_> {
             return;
         }
         if stored(self.recording.request(at, Request::SetArm(arm))).is_ok() {
-            self.indicators.forget_load();
+            self.indicators.forget_calculations();
         }
     }
 
@@ -148,7 +148,7 @@ impl Control<'_> {
         }
         let request = Request::SetDrivetrain(drivetrain);
         if stored(self.recording.request(at, request)).is_ok() {
-            self.indicators.forget_load();
+            self.indicators.forget_calculations();
         }
     }
 

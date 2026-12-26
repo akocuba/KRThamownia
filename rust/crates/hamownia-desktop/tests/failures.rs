@@ -50,6 +50,8 @@ struct Bench {
     device: Device,
     sequence: u32,
     rpm: f64,
+    /// In grams.
+    load: f64,
     /// Sent before the next frame.
     confirms_tare: bool,
     tares: u32,
@@ -120,8 +122,9 @@ impl Read for Shared {
             }
         };
         bench.sequence += 1;
-        let (sequence, ms, rpm) = (bench.sequence, 10 * bench.sequence, bench.rpm);
-        let line = format!("RPM:{rpm:.1};G:-1000.0;MS:{ms};SEQ:{sequence};STATE:{state}\r\n");
+        let (sequence, ms) = (bench.sequence, 10 * bench.sequence);
+        let (rpm, load) = (bench.rpm, bench.load);
+        let line = format!("RPM:{rpm:.1};G:{load:.1};MS:{ms};SEQ:{sequence};STATE:{state}\r\n");
         buffer[..line.len()].copy_from_slice(line.as_bytes());
         Ok(line.len())
     }
@@ -203,6 +206,7 @@ impl Window {
             device: Device::Sending,
             sequence: 0,
             rpm: 3000.0,
+            load: -1000.0,
             confirms_tare: false,
             tares: 0,
             takes_requests: true,
@@ -1602,6 +1606,59 @@ fn missing_load_is_shown_in_the_measurement_and_does_not_end_it() {
     assert!(!window.shows(missing));
 }
 
+const NEAR_LIMIT: &str = "Nacisk blisko granicy: 7,4 z 9 kg";
+
+#[test]
+fn load_near_the_limit_warns_in_every_state_of_a_session() {
+    let mut window = Window::new("load");
+    {
+        let mut bench = window.bench.get();
+        bench.rpm = 0.0;
+        bench.load = 7400.0;
+    }
+    // Without the arm, the gear and the engine.
+    window.click("Połącz");
+    window.wait_for(NEAR_LIMIT);
+    assert!(window.shows("Nacisk teraz, kg") && window.shows("granica 9 kg"));
+    assert!(window.harness.query_by_label("7,4").is_some());
+    window.type_arm("0,5");
+    window.choose_gear(6);
+    window.wait_until("start", |window| window.can_click("Start (F5)"));
+    assert!(window.shows(NEAR_LIMIT) && !window.shows("Gotowy"));
+
+    window.bench.get().rpm = 3000.0;
+    window.harness.key_press(Key::F5);
+    window.wait_for("Pomiar 1 trwa");
+    assert!(window.shows(NEAR_LIMIT) && window.can_click("Stop (F8)"));
+    window.bench.get().load = 9300.0;
+    window.wait_for("Nacisk osiągnął granicę: 9,3 z 9 kg");
+    window.click("Duży wykres");
+    assert!(window.shows("9,3 z 9 kg") && window.shows("Pomiar 1 trwa"));
+    assert!(!window.shows("Nacisk teraz"));
+    window.click("Zmniejsz");
+    window.bench.get().load = 7400.0;
+    window.wait_for(NEAR_LIMIT);
+
+    window.bench.get().device = Device::Stale;
+    window.wait_for("ostatnio 7,4");
+    window.wait_for("Pomiar 1 trwa, brak odczytu wagi");
+    assert!(!window.shows(NEAR_LIMIT));
+    window.bench.get().device = Device::Sending;
+    window.wait_for(NEAR_LIMIT);
+    window.stop(1);
+    assert!(window.shows(NEAR_LIMIT));
+    window.bench.get().load = 6400.0;
+    window.wait_for("Gotowy");
+    window.bench.get().load = 7400.0;
+    window.wait_for(NEAR_LIMIT);
+    window.click("Rozłącz");
+    window.wait_for("Sesja zapisana");
+    assert!(!window.shows(NEAR_LIMIT) && window.shows("ostatnio 7,4"));
+    let recorded = window.read_file(1);
+    assert_eq!(recorded.results.len(), 1);
+    assert!(agrees_with_replay(&recorded));
+}
+
 #[test]
 fn second_click_of_a_double_one_does_not_reverse_the_first() {
     let mut window = Window::connected("double-click");
@@ -1718,7 +1775,7 @@ fn only_an_accepted_start_or_a_change_removes_the_notes() {
     let mut window = Window::with_settings("arm-note", &format!("arm_m = 0.6\n{SIXTH_GEAR}"));
     window.click("Połącz");
     window.wait_for("Gotowy");
-    assert!(window.shows("6. bieg, ramię 0,6 m") && window.notes() == 2);
+    assert!(window.arm() == "0,6" && window.notes() == 2);
     window.click("Tara");
     window.wait_for("Nie obciążaj, trwa tara");
     window.bench.get().confirms_tare = true;
@@ -1972,7 +2029,6 @@ fn gear_of_the_last_accepted_start_comes_back() {
     // The first Start needs no choice and uses what the window shows.
     window.click("Połącz");
     window.wait_for("Gotowy");
-    assert!(window.shows("5. bieg, ramię 0,5 m"));
     window.measure_with_any_arm(1);
     assert_eq!(window.notes(), 0);
     window.click("Rozłącz");
@@ -2076,7 +2132,7 @@ fn start_uses_the_gear_chosen_just_before() {
     window.pass();
     window.wait_for("Pomiar 2 trwa");
     window.wait_for("0,32 N·m przy 3000 RPM");
-    assert!(window.shows("5. bieg, ramię 0,5 m"));
+    assert_eq!(window.gear(), "5. bieg, 14/52");
     window.stop(2);
     window.click("Rozłącz");
     window.wait_for("Sesja zapisana");
@@ -2123,11 +2179,8 @@ fn gear_chosen_without_a_connection_goes_to_the_next_session() {
     window.click("Rozłącz");
     window.wait_for("Sesja zapisana");
     window.choose_gear(5);
-    // The numbers of the closed session still have their gear.
-    assert!(window.shows("6. bieg, ramię 0,5 m"));
     window.click("Połącz");
     window.wait_for("Gotowy");
-    window.wait_for("5. bieg, ramię 0,5 m");
     window.bench.get().device = Device::Stale;
     window.wait_for("Niegotowy");
     window.harness.key_press(Key::F5);

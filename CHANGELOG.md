@@ -15,6 +15,7 @@ Zmiany widoczne dla operatora i użytkownika CLI. Wersje aplikacji i firmware nu
 - Wykres w oknie można przybliżyć kółkiem myszy i przesunąć. „Całość” lub podwójne kliknięcie pokazuje wszystko. Gdy trwający pomiar jest poza widocznym zakresem, okno o tym informuje.
 - Po wskazaniu wykresu okno podaje najbliższą próbkę obu pomiarów: moment, RPM, moc i czas od Startu.
 - Moment lub moc można ukryć na wykresie. „Duży wykres” zajmuje miejsce liczb i listy pomiarów, Escape go zmniejsza.
+- Okno pokazuje „Nacisk teraz, kg” ze znakiem, także przed wybraniem ramienia i biegu, przy stojącym silniku i po Stopie. Od 7,0 kg kafelek i pasek są żółte: „Nacisk blisko granicy: 7,4 z 9 kg”, a od 9,0 kg „Nacisk osiągnął granicę: 9,3 z 9 kg”. Ostrzeżenie gaśnie poniżej 6,5 kg, widać je też przy dużym wykresie, a stan pomiaru stoi pod nim mniejszym pismem. Okno tylko ostrzega i niczego nie zatrzymuje. Liczba to przyrost od ostatniej tary, nie cały ciężar na wadze.
 - Program z oknem pamięta port, ramię, bieg, zęby łańcucha, rozmiar okna, ukrytą krzywą i duży wykres. Ramię i bieg pochodzą z ostatniego przyjętego Startu i mają dopisek „Wartość z poprzedniego razu”, dopóki operator ich nie zmieni albo nie zacznie pomiaru. Gdy brakuje zapamiętanego portu, okno prosi o wybór i nie zaznacza innego.
 - `hamownia-cli devices` wypisuje porty szeregowe z identyfikatorami USB bez otwierania portów.
 - `hamownia-cli probe <PORT>` słucha urządzenia i podaje format danych, liczbę linii oraz odstęp między nimi. Niczego nie wysyła.

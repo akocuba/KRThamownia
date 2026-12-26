@@ -907,6 +907,155 @@ fn fresh_load_counts_also_before_the_arm_is_known() {
     assert!(history.at(2200).load_missing);
 }
 
+/// Loads in kilograms, one frame every 200 ms from 1400 ms. `None` is a frame
+/// without a fresh load. Neither the arm nor the gear is set, and RPM is 0.
+fn weigh(loads: &[Option<f64>]) -> Vec<(Indication, Option<f64>)> {
+    let clock = Cell::new(Duration::ZERO);
+    let mut port = TestPort::ready(&clock);
+    let times = (0..loads.len() as u64).map(|index| 1400 + 200 * index);
+    for ((sequence, at), load) in (3..).zip(times.clone()).zip(loads) {
+        let line = match load {
+            Some(load) => ok(sequence, 0.0, 1000.0 * load),
+            None => frame(sequence, "STALE", 0.0, 0.0),
+        };
+        port = port.chunk(at, line);
+    }
+    let end = 1400 + 200 * loads.len() as u64;
+    let history = run_script(port, any_storage(), &[(end, Disconnect)]);
+    // The disconnection removes the warning at once.
+    assert_eq!(history.end().load_warning, None);
+    assert_eq!(history.end().load.now, None);
+    times
+        .map(|at| (history.at(at).load, history.at(at).load_warning))
+        .collect()
+}
+
+#[test]
+fn load_is_rounded_before_it_is_compared_with_the_limits() {
+    for (load, shown, warns) in [
+        (6.94, 6.9, false),
+        (6.96, 7.0, true),
+        (7.0, 7.0, true),
+        (8.94, 8.9, true),
+        (8.96, 9.0, true),
+        (9.3, 9.3, true),
+        (0.04, 0.0, false),
+    ] {
+        for sign in [1.0, -1.0] {
+            let (indication, warning) = weigh(&[Some(sign * load)])[0];
+            assert_eq!(indication, now(sign * shown), "{load}");
+            assert_eq!(warning, warns.then_some(shown), "{load}");
+            // Never "-0,0".
+            let value = indication.now.unwrap();
+            assert!(value != 0.0 || value.is_sign_positive());
+        }
+    }
+}
+
+#[test]
+fn trembling_load_turns_the_warning_on_and_off_once() {
+    let loads = [6.9, 7.0, 6.8, 7.1, 6.5, 6.4, 6.9, 7.0].map(Some);
+    let warnings: Vec<_> = weigh(&loads).into_iter().map(|(_, warns)| warns).collect();
+    let expected = [
+        None,
+        Some(7.0),
+        Some(6.8),
+        Some(7.1),
+        Some(6.5),
+        None,
+        None,
+        Some(7.0),
+    ];
+    assert_eq!(warnings, expected);
+}
+
+#[test]
+fn one_frame_without_a_load_removes_the_number_but_not_the_warning() {
+    let seen = weigh(&[Some(7.4), None, Some(7.4)]);
+    let expected = [now(7.4), past(7.4), now(7.4)].map(|load| (load, Some(7.4)));
+    assert_eq!(seen, expected);
+    // The last fresh one came exactly a second before the last frame here.
+    let seen = weigh(&[Some(7.4), None, None, None, None, None]);
+    let warnings = seen.iter().map(|(_, warning)| warning.is_some());
+    let warnings: Vec<_> = warnings.collect();
+    assert_eq!(warnings, [true, true, true, true, true, false]);
+    // After the break the same warning goes on.
+    let mut loads = vec![Some(7.4)];
+    loads.extend([None; 6]);
+    loads.push(Some(6.8));
+    let after = weigh(&loads).pop();
+    assert_eq!(after, Some((now(6.8), Some(6.8))));
+}
+
+#[test]
+fn silence_and_raw_data_alone_remove_the_load_after_a_second() {
+    for raw in [false, true] {
+        let clock = Cell::new(Duration::ZERO);
+        let mut port = TestPort::ready(&clock).chunk(1400, ok(3, 0.0, 7400.0));
+        for at in (1450..2600).step_by(50).filter(|_| raw) {
+            port = port.chunk(at, "W01C207BFB120 -182344*BE\r\n");
+        }
+        let history = run_script(port, any_storage(), &[(2600, Disconnect)]);
+        let before = history.at(2399);
+        assert_eq!((before.load, before.load_warning), (now(7.4), Some(7.4)));
+        let after = history.at(2420);
+        assert_eq!((after.load, after.load_warning), (past(7.4), None));
+        assert!(after.silent);
+    }
+}
+
+#[test]
+fn lost_port_removes_the_warning_at_once() {
+    let clock = Cell::new(Duration::ZERO);
+    let port = TestPort {
+        fails_at: Some(ms(1500)),
+        ..TestPort::ready(&clock).chunk(1400, ok(3, 0.0, 7400.0))
+    };
+    let history = run_script(port, any_storage(), &[]);
+    assert_eq!(history.at(1480).load_warning, Some(7.4));
+    for state in history.0.iter().filter(|state| state.at >= ms(1500)) {
+        assert_eq!((state.load, state.load_warning), (past(7.4), None));
+    }
+}
+
+#[test]
+fn tare_removes_the_warning_and_its_confirmation_the_load() {
+    let clock = Cell::new(Duration::ZERO);
+    let port = TestPort::ready(&clock)
+        .chunk(1400, ok(3, 0.0, 7400.0))
+        .chunk(1600, ok(4, 0.0, 7400.0))
+        .chunk(1800, frame(5, "TARING", 0.0, 0.0))
+        .chunk(3800, "TARE_OK\r\n")
+        .chunk(4000, ok(16, 0.0, 6800.0));
+    let requests = [(1400, Tare), (4100, Disconnect)];
+    let history = run_script(port, any_storage(), &requests);
+    // The device still weighs before it reads the request.
+    assert_eq!(history.at(1600).load_warning, Some(7.4));
+    let taring = history.at(1800);
+    assert_eq!((taring.load, taring.load_warning), (past(7.4), None));
+    let confirmed = history.at(3800);
+    assert_eq!(confirmed.load, Indication::default());
+    // With a new zero the warning starts from the beginning.
+    let next = history.at(4000);
+    assert_eq!((next.load, next.load_warning), (now(6.8), None));
+}
+
+#[test]
+fn settings_do_not_change_the_load() {
+    let clock = Cell::new(Duration::ZERO);
+    let port = TestPort::ready(&clock).chunk(1400, ok(3, 3000.0, 7400.0));
+    let requests = [
+        (0, SetArm(meters(0.5))),
+        (0, SetDrivetrain(direct())),
+        (1420, SetArm(meters(0.6))),
+        (1500, Disconnect),
+    ];
+    let history = run_script(port, any_storage(), &requests);
+    let state = history.at(1460);
+    assert_eq!(state.torque, Indication::default());
+    assert_eq!((state.load, state.load_warning), (now(7.4), Some(7.4)));
+}
+
 #[test]
 fn readiness_after_a_restart_is_remembered_until_the_next_start() {
     let clock = Cell::new(Duration::ZERO);
@@ -979,6 +1128,7 @@ fn old_firmware_shows_the_speed_only() {
         assert!(state.old_firmware);
         assert_eq!(state.rpm, now(3000.0));
         assert_eq!(state.torque, Indication::default());
+        assert_eq!(state.load, Indication::default());
         assert!(state.readiness.is_err());
     }
     assert_eq!(samples(history.end()), []);
@@ -989,8 +1139,8 @@ fn old_firmware_shows_the_speed_only() {
 fn reading_without_a_state_of_the_load_cell_withdraws_the_torque() {
     let clock = Cell::new(Duration::ZERO);
     let port = TestPort::ready(&clock)
-        .chunk(1400, ok(3, 3000.0, -1000.0))
-        .chunk(1600, "RPM:3100.0;G:-1000.0\r\n");
+        .chunk(1400, ok(3, 3000.0, -7400.0))
+        .chunk(1600, "RPM:3100.0;G:-7400.0\r\n");
     let requests = [
         (0, SetArm(meters(0.5))),
         (0, SetDrivetrain(direct())),
@@ -1001,6 +1151,8 @@ fn reading_without_a_state_of_the_load_cell_withdraws_the_torque() {
     assert!(before.torque.now.is_some() && !before.old_firmware);
     assert!(after.old_firmware);
     assert_eq!(after.rpm, now(3100.0));
+    assert_eq!((before.load, before.load_warning), (now(-7.4), Some(7.4)));
+    assert_eq!((after.load, after.load_warning), (past(-7.4), None));
     assert_eq!(
         (after.torque.now, after.torque.last),
         (None, before.torque.last)

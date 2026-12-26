@@ -3,7 +3,7 @@
 use crate::gear;
 use hamownia_core::{DisconnectReason, Drivetrain, MeasurementStatus, Meters, Rejection};
 use hamownia_infrastructure::live::{
-    CurvePoint, FailedRequest, Indication, MeasurementSummary, NotReady, Peak, Phase,
+    CurvePoint, FailedRequest, Indication, LOAD_LIMIT, MeasurementSummary, NotReady, Peak, Phase,
     RequestedTare, SessionState, StorageFailure,
 };
 use hamownia_infrastructure::session_file::SessionFileError;
@@ -12,6 +12,7 @@ use std::time::Duration;
 /// The storage normally saves everything within about a second.
 const LATE_STORAGE: Duration = Duration::from_secs(3);
 pub const NO_VALUE: &str = "–";
+const READY: &str = "Gotowy";
 const TARING: &str = "Nie obciążaj, trwa tara";
 /// A lost digit of the device time looks the same as a restart.
 const RESTARTED: &str = "przerwany: restart płytki albo uszkodzona linia";
@@ -34,6 +35,8 @@ pub enum Connection<'a> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Screen {
     pub status: Message,
+    /// The usual status, when a warning about the load took its place.
+    pub displaced: Option<String>,
     /// Why the last Start or tare had no effect.
     pub failed_request: Option<String>,
     pub storage: Option<Message>,
@@ -49,8 +52,10 @@ pub struct Screen {
     pub rpm: Number,
     pub torque: Number,
     pub power: Number,
-    /// The gear and the arm length used for the shown torque and power.
-    pub settings: Option<String>,
+    /// In kilograms.
+    pub load: Number,
+    pub load_limit: String,
+    pub warns_of_load: bool,
     /// Of the last measurement.
     pub maxima: Option<Maxima>,
     pub measurements: Vec<Row>,
@@ -115,8 +120,19 @@ pub fn describe(connection: Connection<'_>, has_settings: bool) -> Screen {
         }
         describe_number(indication, decimals)
     };
+    let warning = connected.and_then(|state| state.load_warning);
+    let usual = describe_status(connection);
+    let (status, displaced) = match warning {
+        // The button allows a Start also without this word.
+        Some(load) => {
+            let displaced = (usual.text != READY).then_some(usual.text);
+            (describe_load_warning(load), displaced)
+        }
+        None => (usual, None),
+    };
     Screen {
-        status: describe_status(connection),
+        status,
+        displaced,
         failed_request: connected
             .and_then(|state| state.failed_request)
             .map(describe_failed_request),
@@ -136,10 +152,9 @@ pub fn describe(connection: Connection<'_>, has_settings: bool) -> Screen {
         rpm: number(|state| state.rpm, 0),
         torque: number(|state| state.torque, 2),
         power: number(|state| state.power, 2),
-        settings: state.and_then(|state| {
-            let gear = state.drivetrain.map(gear::describe_briefly);
-            join_settings(gear, state.arm)
-        }),
+        load: number(|state| state.load, 1),
+        load_limit: format!("granica {} kg", decimal(LOAD_LIMIT)),
+        warns_of_load: warning.is_some(),
         maxima: (state.and_then(|state| state.measurements.last()))
             .map(|measurement| describe_maxima(measurement, broken)),
         measurements: state.map_or_else(Vec::new, |state| {
@@ -175,7 +190,7 @@ fn describe_status(connection: Connection<'_>) -> Message {
         (Phase::Connected, Some(active), _) => {
             Message::new(Tone::Good, format!("Pomiar {} trwa", active.number))
         }
-        (Phase::Connected, None, Ok(())) => Message::new(Tone::Good, "Gotowy"),
+        (Phase::Connected, None, Ok(())) => Message::new(Tone::Good, READY),
         (Phase::Connected, None, Err(_)) if state.old_firmware => Message::new(
             Tone::Error,
             "Ten program płytki nie pozwala na pomiar: nie potwierdza tary ani świeżości wagi",
@@ -201,6 +216,18 @@ fn describe_status(connection: Connection<'_>) -> Message {
             Message::new(Tone::Error, "Utracono połączenie z płytką")
         }
     }
+}
+
+/// Red would mean that something has ended.
+fn describe_load_warning(load: f64) -> Message {
+    let what = if load >= LOAD_LIMIT {
+        "osiągnął granicę"
+    } else {
+        "blisko granicy"
+    };
+    let (load, limit) = (rounded(load, 1), decimal(LOAD_LIMIT));
+    let text = format!("Nacisk {what}: {load} z {limit} kg");
+    Message::new(Tone::Warning, text)
 }
 
 fn describe_requested_tare(tare: Option<RequestedTare>) -> Message {
@@ -425,15 +452,10 @@ fn describe_row(state: &SessionState, measurement: &MeasurementSummary, broken: 
 }
 
 fn describe_settings(drivetrain: Option<Drivetrain>, arm: Meters) -> String {
-    join_settings(drivetrain.map(gear::describe), Some(arm)).unwrap_or_default()
-}
-
-/// "6. bieg, ramię 0,6 m", or only what is known.
-fn join_settings(gear: Option<String>, arm: Option<Meters>) -> Option<String> {
-    let arm = arm.map(|arm| format!("ramię {} m", decimal(arm.value())));
-    match (gear, arm) {
-        (Some(gear), Some(arm)) => Some(format!("{gear}, {arm}")),
-        (gear, arm) => gear.or(arm),
+    let arm = format!("ramię {} m", decimal(arm.value()));
+    match drivetrain.map(gear::describe) {
+        Some(gear) => format!("{gear}, {arm}"),
+        None => arm,
     }
 }
 
@@ -692,6 +714,127 @@ mod tests {
         assert_eq!(shown.now, "–");
     }
 
+    /// As `Indicators` describes a load rounded to one decimal.
+    fn loaded(load: f64) -> SessionState {
+        SessionState {
+            load: Indication {
+                now: Some(load),
+                last: Some(load),
+            },
+            load_warning: Some(load.abs()).filter(|load| *load >= 7.0),
+            ..ready()
+        }
+    }
+
+    #[test]
+    fn warning_agrees_with_the_shown_load() {
+        for (load, shown, text) in [
+            (6.9, "6,9", None),
+            (7.0, "7,0", Some("Nacisk blisko granicy: 7,0 z 9 kg")),
+            (8.3, "8,3", Some("Nacisk blisko granicy: 8,3 z 9 kg")),
+            (8.9, "8,9", Some("Nacisk blisko granicy: 8,9 z 9 kg")),
+            (9.0, "9,0", Some("Nacisk osiągnął granicę: 9,0 z 9 kg")),
+            (9.3, "9,3", Some("Nacisk osiągnął granicę: 9,3 z 9 kg")),
+        ] {
+            for (load, shown) in [(load, shown.to_owned()), (-load, format!("-{shown}"))] {
+                let screen = describe_session(&loaded(load));
+                assert_eq!(screen.load.now, shown);
+                assert_eq!(screen.warns_of_load, text.is_some(), "{shown}");
+                let status = match text {
+                    Some(text) => message(Tone::Warning, text),
+                    None => message(Tone::Good, "Gotowy"),
+                };
+                assert_eq!(screen.status, status);
+                // Only the button tells about the readiness.
+                assert!(screen.can_start && screen.displaced.is_none());
+                assert_eq!(screen.load_limit, "granica 9 kg");
+            }
+        }
+    }
+
+    #[test]
+    fn warning_keeps_every_other_state_below() {
+        let not_ready = |rejection| Err(NotReady::Session(rejection));
+        let interrupted = "Pomiar przerwany: restart płytki albo uszkodzona linia";
+        let states = [
+            (
+                SessionState {
+                    measurements: vec![measurement(2, MeasurementStatus::Active)],
+                    ..loaded(7.4)
+                },
+                "Pomiar 2 trwa",
+            ),
+            (
+                SessionState {
+                    readiness: not_ready(Rejection::ArmNotSet),
+                    ..loaded(7.4)
+                },
+                "Niegotowy: nie podano ramienia",
+            ),
+            (
+                SessionState {
+                    readiness: not_ready(Rejection::NoFreshReading),
+                    ..loaded(7.4)
+                },
+                "Niegotowy: nie ma świeżego odczytu wagi",
+            ),
+            (
+                SessionState {
+                    readiness: Err(NotReady::Taring),
+                    requested_tare: Some(RequestedTare::Awaited),
+                    ..loaded(7.4)
+                },
+                "Nie obciążaj, trwa tara",
+            ),
+            (
+                SessionState {
+                    readiness: Err(NotReady::Taring),
+                    requested_tare: Some(RequestedTare::Unconfirmed),
+                    ..loaded(7.4)
+                },
+                "Brak potwierdzenia tary. Odciąż i ponów Tarę",
+            ),
+            (
+                SessionState {
+                    readiness: not_ready(Rejection::NoFreshReading),
+                    measurements: vec![measurement(1, MeasurementStatus::DeviceRestarted)],
+                    ..loaded(7.4)
+                },
+                interrupted,
+            ),
+        ];
+        for (mut state, displaced) in states {
+            state.failed_request = Some(FailedRequest::TareNotSent);
+            state.storage.failed = true;
+            let screen = describe_session(&state);
+            assert_eq!(screen.status.text, "Nacisk blisko granicy: 7,4 z 9 kg");
+            assert_eq!(screen.displaced.as_deref(), Some(displaced));
+            assert_eq!(screen.can_stop, state.active_measurement().is_some());
+            assert!(screen.failed_request.is_some() && screen.storage.is_some());
+        }
+    }
+
+    #[test]
+    fn warning_ends_with_the_connection() {
+        let state = loaded(7.4);
+        let mut closed = loaded(7.4);
+        closed.phase = Phase::Closed(DisconnectReason::Requested);
+        for connection in [
+            Connection::Broken(&state),
+            Connection::Session(&closed),
+            Connection::Connecting {
+                previous: Some(&closed),
+                broken: false,
+            },
+        ] {
+            let screen = describe(connection, true);
+            assert!(!screen.status.text.starts_with("Nacisk"), "{connection:?}");
+            assert!(!screen.warns_of_load && screen.displaced.is_none());
+        }
+        let load = describe(Connection::Broken(&state), true).load;
+        assert_eq!(load.last.as_deref(), Some("ostatnio 7,4"));
+    }
+
     #[test]
     fn rows_and_maxima_describe_every_measurement() {
         let empty = MeasurementSummary {
@@ -708,7 +851,6 @@ mod tests {
         let screen = describe_session(&state);
         let first = &screen.measurements[0];
         assert_eq!(first.settings, "6. bieg, 14/52, ramię 0,5 m");
-        assert_eq!(screen.settings.as_deref(), Some("6. bieg, ramię 0,5 m"));
         assert_eq!(first.torque, "19,61 N·m przy 6000 RPM");
         assert_eq!(first.power, "24,43 KM przy 10000,5 RPM");
         assert_eq!(first.saved, message(Tone::Good, "zapisany"));

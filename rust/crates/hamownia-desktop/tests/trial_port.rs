@@ -154,6 +154,25 @@ fn maxima(state: &SessionState) -> Vec<String> {
 }
 
 #[test]
+fn large_load_shows_both_warnings_and_goes_back() {
+    let mut warnings: Vec<Option<String>> = Vec::new();
+    let mut without_engine = false;
+    run(Fault::LargeLoad, &[(43, Disconnect)], |state| {
+        let warning = state.load_warning.map(|load| format!("{load:.1}"));
+        if warnings.last() != Some(&warning) {
+            warnings.push(warning);
+        }
+        without_engine |= state.load_warning == Some(7.4) && state.rpm.now == Some(0.0);
+    });
+    assert!(without_engine);
+    let runs: Vec<_> = (warnings.split(Option::is_none))
+        .filter(|run| !run.is_empty())
+        .map(|run| run.iter().flatten().max().unwrap().as_str())
+        .collect();
+    assert_eq!(runs, ["7.4", "9.3"]);
+}
+
+#[test]
 fn tare_removes_the_drift_from_the_next_measurement() {
     // The ratio 1 keeps the small drift visible.
     let direct = Drivetrain::from_ratio(GearRatio::new(1.0).unwrap());

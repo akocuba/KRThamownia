@@ -386,7 +386,7 @@ impl<P: Ports + Send + Sync + 'static> App<P> {
             let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
             (ui.painter()).image(logo.id(), places.logo, whole, ORANGE);
         }
-        let problems = [&self.problem, &screen.failed_request];
+        let problems = [&screen.displaced, &self.problem, &screen.failed_request];
         let problems: Vec<_> = problems.into_iter().flatten().map(String::as_str).collect();
         draw_status(ui, places, screen, &problems);
 

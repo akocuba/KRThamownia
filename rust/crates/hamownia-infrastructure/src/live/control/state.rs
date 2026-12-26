@@ -4,7 +4,7 @@ use super::super::tare::RequestedTare;
 use crate::arduino_protocol::Message;
 use crate::recording::ReceivedLine;
 use hamownia_core::{
-    DeviceCommand, DisconnectReason, Drivetrain, FrameDecision, LoadStatus, MAX_READING_AGE,
+    DeviceCommand, DisconnectReason, Drivetrain, FrameDecision, Grams, LoadStatus, MAX_READING_AGE,
     Measurement, MeasurementStatus, Meters, Sample,
 };
 use std::sync::{Arc, Mutex, PoisonError};
@@ -12,6 +12,13 @@ use std::time::Duration;
 
 /// A line through a longer break would pretend that something was measured there.
 const MIN_CURVE_BREAK: Duration = Duration::from_secs(1);
+
+/// The highest load of the load cell agreed with the operators, in kilograms.
+/// Nothing stops at it.
+pub const LOAD_LIMIT: f64 = 9.0;
+const WARNING_START: f64 = 7.0;
+/// Below the start, so that a trembling load does not make the warning blink.
+const WARNING_END: f64 = 6.5;
 
 /// Passes the state of a session to the thread that draws it.
 #[derive(Debug, Default)]
@@ -52,6 +59,12 @@ pub struct SessionState {
     pub torque: Indication,
     /// In metric horsepower.
     pub power: Indication,
+    /// Since the last tare, with the sign from the device. In kilograms, rounded
+    /// to one decimal, so that no text or color can disagree with another.
+    pub load: Indication,
+    /// The size of the last load, while it is near [`LOAD_LIMIT`] or above. One
+    /// frame without a fresh load does not remove it, unlike `load.now`.
+    pub load_warning: Option<f64>,
     /// In order of Start. The last one may be active.
     pub measurements: Vec<MeasurementSummary>,
     /// Samples of the last measurement, in order.
@@ -182,6 +195,8 @@ impl Default for SessionState {
             rpm: Indication::default(),
             torque: Indication::default(),
             power: Indication::default(),
+            load: Indication::default(),
+            load_warning: None,
             measurements: Vec::new(),
             curve: Vec::new(),
             earlier_curves: Vec::new(),
@@ -299,6 +314,8 @@ pub struct Indicators {
     rpm: Reading,
     torque: Reading,
     power: Reading,
+    load: Reading,
+    near_limit: bool,
     /// When a fresh load came last.
     load_at: Option<Duration>,
 }
@@ -318,11 +335,14 @@ impl Indicators {
             self.rpm.set(at, rpm.value());
             self.torque.withdrawn = true;
             self.power.withdrawn = true;
+            self.withdraw_uncertain_load();
             return;
         }
         // The previous values were calculated with another zero.
         if line.line.content == Ok(Message::Confirmation(DeviceCommand::Tare)) {
-            self.forget_load();
+            self.forget_calculations();
+            self.load = Reading::default();
+            self.near_limit = false;
         }
         let (Ok(Message::Frame(frame)), Some(report)) = (line.line.content, line.report) else {
             return;
@@ -336,8 +356,13 @@ impl Indicators {
         }
         self.rpm.set(at, frame.rpm.value());
         // The preview needs also the settings, which may come later.
-        if matches!(frame.load, LoadStatus::Fresh(_)) {
-            self.load_at = Some(at);
+        match frame.load {
+            LoadStatus::Fresh(load) => {
+                self.load_at = Some(at);
+                self.set_load(at, load);
+            }
+            LoadStatus::Stale => self.load.withdrawn = true,
+            LoadStatus::Taring => self.withdraw_uncertain_load(),
         }
         if let Some(reading) = report.preview {
             let calculation = reading.calculation;
@@ -349,9 +374,28 @@ impl Indicators {
         }
     }
 
+    fn set_load(&mut self, at: Duration, load: Grams) {
+        // Adding zero turns -0 into 0.
+        let kilograms = (load.value() / 100.0).round() / 10.0 + 0.0;
+        self.load.set(at, kilograms);
+        let threshold = if self.near_limit {
+            WARNING_END
+        } else {
+            WARNING_START
+        };
+        self.near_limit = kilograms.abs() >= threshold;
+    }
+
+    /// The zero changes or nobody knows whether the load cell works, so the last
+    /// load is no reason for a warning.
+    fn withdraw_uncertain_load(&mut self) {
+        self.load.withdrawn = true;
+        self.near_limit = false;
+    }
+
     /// Values calculated with the previous settings or zero must not be shown
-    /// any more.
-    pub fn forget_load(&mut self) {
+    /// any more. The load itself does not depend on the settings.
+    pub fn forget_calculations(&mut self) {
         self.torque = Reading::default();
         self.power = Reading::default();
     }
@@ -366,6 +410,7 @@ impl Indicators {
             (&mut state.rpm, &self.rpm),
             (&mut state.torque, &self.torque),
             (&mut state.power, &self.power),
+            (&mut state.load, &self.load),
         ] {
             let current = |(received, _): &(Duration, f64)| {
                 connected && !reading.withdrawn && state.at - *received < MAX_READING_AGE
@@ -375,6 +420,8 @@ impl Indicators {
                 last: reading.last.map(|(_, value)| value),
             };
         }
+        let warns = connected && self.near_limit && !self.is_load_missing(state.at);
+        state.load_warning = state.load.last.filter(|_| warns).map(f64::abs);
     }
 }
 
